@@ -1,0 +1,2095 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Finance Management</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root { 
+      --bg: #1e1e2f;
+      --card: #2a2a3d;
+      --input-bg: #2f2f47;
+      --text: #e0e0e0;
+      --muted: #999;
+      --primary-dark: #3b9442;
+      --border: #444;
+      --hover: #33334d;
+      --button-bg: #009688;
+      --button-hover: #00796b;
+      --edit-hyperlink: #87ceeb;
+      --save-hyperlink: #FFD580;
+    }
+
+    body {
+      font-family: 'Inter', 'Segoe UI', Roboto, sans-serif;
+      background-color: var(--bg);
+      color: var(--text);
+      padding-bottom: 50px;
+      padding-top: 70px;
+    }
+
+    body.loading::before,
+    body.loading::after {
+      content: '';
+      position: fixed;
+      z-index: 13001;
+    }
+
+    body.loading::before {
+      top: 50%;
+      left: 50%;
+      width: 48px;
+      height: 48px;
+      margin: -24px;
+      border: 6px solid #333;
+      border-top: 6px solid var(--button-bg);
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+    }
+
+    body.loading::after {
+      inset: 0;
+      background: rgba(0, 0, 0, 0.6);
+      z-index: 13000;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    h2 {
+      text-align: center;
+    }
+
+    h2, h4 {
+      margin-bottom: 20px;
+      font-weight: 600;
+      color: var(--button-bg);
+    }
+
+    hr {
+      border: 0;
+      border-top: 1px solid var(--border);
+      margin: 20px 0;
+    }
+
+    .title {
+      font-size: 36px;
+      color: #009688;
+      font-weight: bold;
+      opacity: 0;
+      animation: fadeIn 2s forwards 1s;
+    }
+
+    select:focus, input:focus {
+      outline: none;
+    }
+
+    select, input, button, .center-span-row span {
+      font-size: 16px;
+      width: 260px;
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background-color: var(--input-bg) !important;
+      color: var(--text);
+      transition: all 0.2s ease-in-out;
+      box-sizing: border-box;
+    }
+
+    select:required:invalid {
+      color: var(--muted);
+    }
+
+    #sheet-name {
+      margin-top: 20px;
+      width: 35vw;
+    }
+
+    .center-span-row {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: 20px;
+      height: 100px;           
+    }
+
+    button, .center-span-row span {
+      background-color: var(--button-bg) !important;
+      color: white;
+      font-weight: 600;
+      border: none;
+      cursor: pointer;
+      transition: all 0.3s ease;
+    }
+
+    button:hover, .center-span-row span:hover {
+      background-color: var(--button-hover) !important;
+    }
+
+    #content-container {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      width: 100%;
+      padding-top: 10px;
+    }
+
+    #content-container select {
+      margin-top: 0;
+    }
+
+    #tableContainer {
+      margin-top: 5px;
+      overflow-x: auto;
+      padding-top: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background-color: var(--card);
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+      border: 1px solid black;
+    }
+
+    th, td {
+      padding: 32px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      color: var(--text);
+      border: 1px solid black;
+    }
+
+    tr:nth-child(odd) {
+      background-color: var(--card);
+    }
+
+    tr:nth-child(even) {
+      background-color: #242436;
+    }
+
+    tr:hover {
+      background-color: var(--hover);
+    }
+
+    td[contenteditable="true"] {
+      background-color: #44475a;
+      color: #fff;
+      font-weight: 500;
+      font-size: 14px;
+    }
+
+    #toast {
+      visibility: hidden;
+      max-width: 80%;
+      background-color: #111;
+      color: white;
+      text-align: center;
+      border-radius: 8px;
+      padding: 16px;
+      position: fixed;
+      z-index: 12000;
+      left: 50%;
+      bottom: 30px;
+      transform: translateX(-50%);
+      font-size: 16px;
+      opacity: 0;
+      transition: opacity 0.4s ease, bottom 0.4s ease;
+    }
+
+    #toast.show {
+      visibility: visible;
+      opacity: 1;
+      bottom: 50px;
+    }
+
+    .navbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 10000;
+      background-color: #2b2d42;
+      border-bottom: 1px solid #333;
+    }
+
+    .navbar h2 {
+      font-size: 1.5rem;
+      font-weight: bold;
+      padding-left: 20px;
+    }
+
+    .nav-links {
+      list-style: none;
+      display: flex;
+      gap: 20px;
+      align-items: center;
+      padding-right: 20px;
+    }
+
+    .nav-links li {
+      position: relative;
+    }
+
+    .nav-links a {
+      text-decoration: none;
+      cursor: pointer;
+      color: #e0e0e0;
+      font-weight: 500;
+      padding: 8px 14px;
+      border-radius: 6px;
+      transition: background 0.3s;
+    }
+
+    .nav-links a:hover {
+      background-color: #3a3c5c;
+    }
+
+    .dropdown-menu {
+      list-style: none;
+      display: none;
+      position: absolute;
+      top: 45px;
+      left: 0;
+      padding: 10px 0;
+      background-color: #2b2d42;
+      border: 1px solid #444;
+      border-radius: 6px;
+      min-width: 250px;
+      z-index: 10;
+      color: #f0f0f0;
+    }
+
+    .dropdown-menu li {
+      padding: 10px 20px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .dropdown-menu li:hover {
+      background-color: #3a3c5c;
+    }
+
+    .dropdown-menu.show {
+      display: block;
+    }
+
+    .form-group {
+      display: flex;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+
+    .form-group label {
+      width: 180px;
+      font-weight: bold;
+      margin-right: 10px;
+    }
+
+    .form-group input,
+    .form-group select {
+      flex: 1;
+      padding: 5px;
+    }
+
+    .popup input,
+    .popup select {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #444;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text);
+      font-size: 1rem;
+      box-sizing: border-box;
+    }
+
+    .popup {
+      position: relative;
+      padding: 20px;
+      border-radius: 8px;
+      max-width: 600px;
+      width: 95vw;
+      max-height: 90vh;
+      overflow-y: auto;
+      z-index: 11001;
+      background-color: var(--card);
+    }
+
+    #popupOverlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 11000;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+    }
+
+    .submit-button {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 10px;
+    }
+
+    .popup button {
+      background-color: var(--button-bg);
+      padding: 12px 24px;
+      font-size: 16px;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    .popup button:hover {
+      background-color: var(--button-hover);
+    }
+
+    .close-btn {
+      position: absolute;
+      top: 12px;
+      right: 20px;
+      font-size: 26px;
+      color: #ccc;
+      cursor: pointer;
+    }
+
+    .tab-header {
+      display: flex;
+      border-bottom: 1px solid #444;
+      margin-bottom: 10px;
+    }
+
+    .tab-header div {
+      flex: 1;
+      text-align: center;
+      padding: 12px;
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+      border-bottom: 3px solid transparent; 
+      transition: border-color 0.3s;
+    }
+
+    .tab-header div.active {
+      border-bottom-color: var(--button-bg);
+      font-weight: 700;
+      color: var(--button-bg);
+    }
+
+    .tab-header div i {
+      margin-right: 8px;
+    }
+
+    .tab-content {
+      display: none;
+      padding: 20px 0;
+      animation: fadeIn 0.3s ease-in;
+      width: 100%;             
+      box-sizing: border-box;  
+    }
+
+    .tab-content.active {
+      display: block;
+    }
+
+    @keyframes fadeIn {
+      from {
+        opacity: 0;
+        transform: scale(0.97);
+      }
+      to {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    .overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.6);
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 20px;
+      z-index: 1000;
+      overflow: hidden;
+      box-sizing: border-box;
+    }
+
+    footer {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background-color: var(--input-bg);
+      color: white;
+      text-align: center;
+      padding: 10px 0;
+      z-index: 10000;
+      border-top: 1px solid #333;
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 46px;
+      height: 26px;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: #44475a;
+      transition: 0.4s;
+      border-radius: 26px;
+    }
+
+    .slider:before {
+      position: absolute;
+      content: "";
+      height: 20px;
+      width: 20px;
+      left: 3px;
+      bottom: 3px;
+      background-color: var(--button-bg);
+      transition: 0.4s;
+      border-radius: 50%;
+    }
+
+    /* Toggle ON */
+    input:checked + .slider {
+      background-color: var(--button-bg);
+    }
+
+    input:checked + .slider:before {
+      transform: translateX(20px);
+      background-color: white;
+    }
+  </style>
+</head>
+<body>
+  <nav class="navbar">
+    <h2>Finance Management</h2>
+
+    <ul class="nav-links">
+      <li onclick="handleFilters();">
+        <a><i class="fas fa-eye"></i> View <i class="fas fa-caret-down"></i></a>
+
+        <ul class="dropdown-menu" id="filters-menu">
+          <li>
+            <span onclick="uncheckAllCheckboxes(); showGoldOverview(event);" id="chit-overview-button">Gold Transactions</span>
+          </li><hr/>
+
+          <li>
+            <label class="switch">
+              <input type="checkbox" id="filter-interest-sheets" onclick="uncheckAnotherCheckbox(event);loadSheetNames()" />
+              <span class="slider"></span>
+            </label>
+            <label for="filter-interest-sheets">Interest Transactions</label>
+          </li><hr/>
+
+          <li>
+            <label class="switch">
+              <input type="checkbox" id="filter-chit-sheets" onclick="uncheckAnotherCheckbox(event);loadSheetNames()" />
+              <span class="slider"></span>
+            </label>
+            <label for="filter-chit-sheets">Chit Transactions</label>
+          </li><hr/>
+
+          <li>
+            <label class="switch">
+              <input type="checkbox" id="filter-closed-sheets" onclick="loadSheetNames()" />
+              <span class="slider"></span>
+            </label>
+            <label for="filter-closed-sheets">Closed Transactions</label>
+          </li><hr/>
+
+          <li>
+            <label class="switch">
+              <input type="checkbox" id="filter-my-sheets" onclick="loadSheetNames()" />
+              <span class="slider"></span>
+            </label>
+            <label for="filter-my-sheets">My Transactions</label>
+          </li>
+        </ul>
+      </li>
+
+      <li onclick="handleSwitch();">
+        <a><i class="fas fa-chart-pie"></i> Summary <i class="fas fa-caret-down"></i></a>
+
+        <ul class="dropdown-menu" id="switch-menu">
+          <li onclick="uncheckAllCheckboxes(); generateGoldSummary();"><span>Gold</span></li><hr/>
+
+          <li onclick="uncheckAllCheckboxes(); showChitOverview(event);"><span>Chit</span></li><hr/>
+
+          <li id="auction-chit-overview-button" onclick="uncheckAllCheckboxes(); showAuctionChitOverview(event);"><span>Non-Auction Chit</span></li>
+        </ul>
+      </li>
+
+      <li><a onclick="openPopup('finance')"><i class="fas fa-plus-circle"></i> Add</a></li>
+    </ul>
+  </nav>
+
+  <div id="toast"></div>
+  
+  <div id="content-container">
+    <select id="sheet-name" onchange="loadSheetData()"></select>
+    <div id="info-container"></div>
+  </div>
+
+  <div id="tableContainer"></div>
+
+  <div class="overlay" id="popupOverlay" style="display: none">
+    <div class="popup">
+      <span class="close-btn" onclick="closePopup()">&times;</span>
+
+      <div class="tab-header">
+        <div onclick="switchTab('finance')" class="active"><i class="fas fa-wallet"></i> Finance</div>
+        <div onclick="switchTab('gold')"><i class="fas fa-coins"></i> Gold</div>
+      </div>
+
+      <form onsubmit="return false;" class="tab-content active" id="financeTab">
+        <div class="center-span-row">
+          <span id="interest-details-section" onclick="showSection(this)">Add Interest</span>
+          <span id="chit-details-section" onclick="showSection(this)">Add Chit</span>
+          <span id="chit-monthwise-amount-section" onclick="showSection(this); getFixedChitInputs()" style="display: none">Mark - Non Auction Chit</span>
+        </div>
+        <hr />
+
+        <div class="form-group">
+          <label for="date">Date <span style="color: red">*</span></label>
+          <input type="date" id="date" />
+        </div>
+
+        <div class="form-group">
+          <label for="owner">Owner <span style="color: red">*</span></label>
+          <select id="owner" required>
+            <option disabled selected></option>
+            <option value="Samydurai">Samydurai</option>
+            <option value="Sedippavun">Sedippavun</option>
+            <option value="Ashok">Ashok</option>
+            <option value="Aswanth">Aswanth</option>
+            <option value="Indumathi">Indumathi</option>
+          </select>
+        </div>
+        <hr />
+        
+        <h4>Buyer/Organiser Details</h4>
+
+        <div class="form-group">
+          <label for="name">Name <span style="color: red">*</span></label>
+          <input type="text" placeholder="Murugan" id="name" onchange="validateInputs(this); getFixedChitInputs()" required />
+        </div>
+
+        <div class="form-group">
+          <label for="living-area">Living Area <span style="color: red">*</span></label>
+          <input type="text" placeholder="Palani" id="living-area" required />
+        </div>
+
+        <div class="form-group">
+          <label for="contact-number">Contact Number</label>
+          <input type="tel" id="contact-number" pattern="^\+[1-9]\d{1,14}$" maxlength="15" placeholder="+919876543210" />
+        </div>
+
+        <div class="form-group">
+          <label for="email">Email</label>
+          <input type="email" id="email" placeholder="manager@financemanagement.com" />
+        </div>
+        <hr />
+        
+        <div id="interest-details" style="display: none">
+          <h4>Interest Details</h4>
+
+          <div class="form-group">
+            <label for="principal">Principal <span style="color: red">*</span></label>
+            <input type="number" placeholder="100000" id="principal" min="1000" step="1000" />
+          </div>
+
+          <div class="form-group">
+            <label for="interest">Interest Percentage <span style="color: red">*</span></label>
+            <input type="number" placeholder="1.25" id="interest" min="0.01" max="10" step="0.01" />
+          </div>
+
+          <div class="form-group">
+            <label for="interest-type">Interest amount will be paid <span style="color: red">*</span></label>
+            <select id="interest-type">
+              <option value="" disabled selected></option>
+              <option value="Monthly">Monthly</option>
+              <option value="Yearly">Yearly</option>
+            </select>
+          </div>
+          <hr />
+        </div>
+
+        <div id="chit-details" style="display: none">
+          <h4>Chit Details</h4>
+
+          <div class="form-group">
+            <label for="chit-duration">Duration <span style="color: red">*</span></label>
+            <input type="number" id="chit-duration" min="1" step="1" max="20" value="20" placeholder="Chit Duration" onchange="getFixedChitInputs()"/>
+          </div>
+
+          <div class="form-group">
+            <label for="chit-type">Value <span style="color: red">*</span></label>
+            <input type="number" value="500000" min="50000" step="10000" id="chit-type" onchange="getFixedChitInputs()" />
+          </div>
+
+          <div class="form-group">
+            <label for="chit-commission-percentage">Commission Percentage <span style="color: red">*</span></label>
+            <input type="number" value="5" min="1" max="10" step="1" id="chit-commission-percentage" />
+          </div>
+
+          <hr />
+        </div>
+
+        <div class="form-group" style="display: none" id="chit-term-inputs"></div>
+
+        <div class="submit-button">
+          <button onclick="createSheet()">Submit</button>
+        </div>
+      </form>
+
+      <form onsubmit="return false;" class="tab-content" id="goldTab">
+        <div class="form-group">
+          <label for="date">Date:</label>
+          <input type="date" id="gold-date" required />
+        </div>
+
+        <div class="form-group">
+          <label for="owner">Owner:</label>
+          <select id="owner" required>
+            <option value="" disabled selected></option>
+            <option value="Samydurai">Samydurai</option>
+            <option value="Sedippavun">Sedippavun</option>
+            <option value="Ashok">Ashok</option>
+            <option value="Indumathi">Indumathi</option>
+            <option value="Aswanth">Aswanth</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="type">Buy/Sell:</label>
+          <select id="type" required>
+            <option value="" disabled selected></option>
+            <option value="Buy">Buy</option>
+            <option value="Sell">Sell</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="carat">Carat:</label>
+          <select id="carat" required>
+            <option value="" disabled selected></option>
+            <option value="22K">22 K</option>
+            <option value="24K">24 K</option>
+            <option value="24K">18 K</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="gram">Gram:</label>
+          <input type="number" id="gram" placeholder="8" required />
+        </div>
+
+        <div class="form-group">
+          <label for="price">Total Price:</label>
+          <input type="number" id="price" min="1" step="1" placeholder="75000" required />
+        </div>
+        <hr />
+
+        <div class="submit-button">
+          <button onclick="submitGoldData()">Submit</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <footer>
+    <p style="margin:0;">&copy; <span id="year"></span> Finance Management Private Limited. All rights reserved.</p>
+  </footer>
+
+  <script>
+    function handleFilters() {
+      var filtersMenu = document.getElementById("filters-menu");
+
+      document.getElementById('switch-menu').classList.remove('show');
+      
+      if(filtersMenu.classList.contains('show')) {
+        filtersMenu.classList.remove('show');
+      }
+      else {
+        filtersMenu.classList.add('show');
+      }
+    }
+
+    function handleSwitch() {
+      var switchMenu = document.getElementById('switch-menu');
+
+      document.getElementById('filters-menu').classList.remove('show');
+      
+      if(switchMenu.classList.contains('show')) {
+        switchMenu.classList.remove('show');
+      }
+      else {
+        switchMenu.classList.add('show');
+      }
+    }
+
+    function uncheckAnotherCheckbox(event) {
+      if(event.target.id.includes("chit")) {
+        document.getElementById("filter-interest-sheets").checked = false;
+      }
+      else {
+        document.getElementById("filter-chit-sheets").checked = false;
+      }
+    }
+
+    function uncheckAllCheckboxes() {
+      ["filter-interest-sheets", "filter-chit-sheets", "filter-closed-sheets", "filter-my-sheets"].forEach(id => {
+        document.getElementById(id).checked = false;
+      });
+    }
+    
+    function loadSheetNames() {
+      if(!document.body.classList.contains("loading")) {
+        document.body.classList.add('loading');
+      }
+
+      var container = document.getElementById('tableContainer'),
+          dropdown = document.getElementById("sheet-name"),
+          infoContainer = document.getElementById("info-container"),
+          filteredSheetDetails = [];
+      
+      container.innerHTML = "";      
+      infoContainer.innerHTML = "";
+
+      google.script.run.withSuccessHandler((sheetDetails) => {
+        dropdown.innerHTML = "";
+
+        const data = JSON.parse(sheetDetails);
+
+        if(document.getElementById("filter-chit-sheets")?.checked) {
+          data.sheetNames.filter(name => name.isThisChitSheet).forEach((sheetName) => {
+            filteredSheetDetails.push(sheetName);
+          });
+        }
+        else if(document.getElementById("filter-interest-sheets")?.checked) {
+          data.sheetNames.filter(name => !name.isThisChitSheet).forEach((sheetName) => {
+            filteredSheetDetails.push(sheetName);
+          });
+        }
+        else {
+          data.sheetNames.forEach((sheetName) => {
+            filteredSheetDetails.push(sheetName);
+          });
+        }
+
+        if(document.getElementById("filter-closed-sheets")?.checked) {
+          filteredSheetDetails = filteredSheetDetails.filter(sheetname => sheetname.name.toString().toLowerCase().includes("closed"));
+        }
+        else {
+          filteredSheetDetails = filteredSheetDetails.filter(sheetname => !sheetname.name.toString().toLowerCase().includes("closed"));
+        }
+
+        if(document.getElementById("filter-my-sheets")?.checked) {
+          filteredSheetDetails = filteredSheetDetails.filter(sheetname => sheetname.owner.toLowerCase().includes(data.userFirstName));
+        }
+
+        filteredSheetDetails?.forEach((sheetName) => {
+          const [text, val] = sheetName.name.split(" & ");
+
+          var option = document.createElement('option');
+          option.value = val;
+
+          if(document.getElementById("filter-my-sheets").checked) {
+            option.textContent = text;
+          }
+          else {
+            option.textContent = text + " (" + sheetName.owner + ")";
+          }
+          dropdown.appendChild(option);
+        });
+      
+        if(filteredSheetDetails.length > 0) {
+          loadSheetData();
+        }
+        else {
+          dropdown.style.display = "none";
+
+          if(document.body.classList.contains("loading")) {
+            document.body.classList.remove('loading');
+          }
+          
+          container.innerHTML = "<p>No data found.</p>";
+        }
+      }).getSheetNames();
+    }
+
+    function loadSheetData() {
+      if(!document.body.classList.contains("loading")) {
+        document.body.classList.add('loading');
+      }
+
+      var dropdown = document.getElementById('sheet-name'),
+          sheetName = dropdown.value;
+
+      dropdown.style.display = "block";
+
+      if(!sheetName) {
+        renderTable(JSON.stringify(null));
+        return;
+      }
+
+      google.script.run.withSuccessHandler((data) => {
+        renderTable(data);
+
+        if(document.body.classList.contains("loading")) {
+          document.body.classList.remove('loading');
+        }
+      }).getSheetData(sheetName);
+    }
+
+    function renderTable(data) {
+      data = JSON.parse(data);
+
+      var container = document.getElementById('tableContainer'),
+          infoContainer = document.getElementById("info-container");
+
+      container.innerHTML = "";
+      infoContainer.innerHTML = "";
+
+      document.getElementById('sheet-name').style.display = "block";
+
+      if (!data || data.length === 0) {
+        container.innerHTML = "<p>No data found.</p>";
+        
+        if(document.body.classList.contains("loading")) {
+          document.body.classList.remove('loading');
+        }
+
+        document.getElementById('sheet-name').style.display = "none";
+        return;
+      }
+
+      var p = document.createElement("p");
+      p.textContent = "Owner : " + data[0][1];
+      infoContainer.appendChild(p);
+
+      var emailBody = "?subject=Chit%20amount%20for%20this%20month&body=Hi,%20please%20let%20me%20know%20how%20much%20I%20need%20to%20pay%20for%20this%20month.%20Thank%20you.";
+      
+      if(data[0][9]) {
+        var p = document.createElement("p");
+        p.textContent = "Interest amount will be paid : " + data[0][9];
+        infoContainer.appendChild(p);
+
+        emailBody = "?subject=Request%20for%20Payment&body=Hello%2C%0A%0ACould%20you%20please%20send%20the%20payment%20at%20your%20earliest%20convenience%3F%0A%0AThank%20you."
+      }
+
+      if(data[17][3] === "") {
+        if(data[15][3] !== "") {
+          var p = document.createElement("p");
+          p.textContent = "Current month interest till today : " + data[15][3].toLocaleString('en-IN', {style: 'currency', currency: 'INR'});
+          infoContainer.appendChild(p);
+        }
+
+        if(data[16][3] !== "") {
+          var p = document.createElement("p");
+          p.textContent = "Total pending amount till today : " + data[16][3].toLocaleString('en-IN', {style: 'currency', currency: 'INR'});
+          infoContainer.appendChild(p);
+        }
+      }
+
+      if(data[17][8] || data[18][8]) {
+        var p = document.createElement("p"), links = [];
+
+        if(data[17][8]) links.push(`<a href="tel:${data[17][8]}" style="color: var(--edit-hyperlink);">Call</a>`);
+        if(data[18][8]) links.push(`<a href="mailto:${data[18][8]}${emailBody}" style="color: var(--edit-hyperlink);">Email</a>`);
+
+        p.innerHTML = links.join(" | ");
+
+        infoContainer.appendChild(p);
+      }
+
+      if(data[17][3] !== "" && (data[17][5] === "Pending for Approval" || data[17][5] === "")) {
+        var hr = document.createElement("hr");
+        container.appendChild(hr);
+
+        var div = document.createElement("div");
+        div.classList.add("form-row");
+
+        var innerdiv = document.createElement("div");
+        innerdiv.classList.add("input-group");
+
+        var label = document.createElement("label");
+        label.textContent = "Sheet Close Date : ";
+        label.htmlFor = "sheet-close-date";
+        innerdiv.appendChild(label);
+
+        var input = document.createElement("input");
+        input.value = new Date(data[17][3]).toLocaleDateString('en-CA').split('T')[0];
+        input.max = new Date().toLocaleDateString('en-CA').split('T')[0];
+        input.type = "date";
+        input.id = "sheet-close-date";
+        innerdiv.appendChild(input);
+        div.appendChild(innerdiv);
+
+        var button = document.createElement("button");
+        button.textContent = "Approve"; 
+        button.onclick = changeSheetCloseDate;
+        div.appendChild(button);
+
+        container.appendChild(div);
+      }
+
+      var table = document.createElement('table');
+      
+      data.forEach((row, rowIndex) => {
+        if(rowIndex >= 1 && rowIndex <= 14) {
+          var tr = document.createElement('tr');
+
+          if(rowIndex - 2 === new Date().getMonth()) {
+            tr.style.backgroundColor = "#512da8";
+          }
+          
+          row.forEach((cell, columnIndex) => {
+            var td = document.createElement(rowIndex === 1 || rowIndex === 14 ? 'th' : 'td');
+
+            if(cell && (columnIndex === 10 || (rowIndex === 14 && columnIndex !== 0))) {
+              td.textContent = cell.toLocaleString('en-IN', {style: 'currency', currency: 'INR'});
+            }
+            else {
+              td.textContent = cell;
+            }
+
+            if(rowIndex === 1 || rowIndex === 14 || columnIndex === 0) {
+              td.style.color = "var(--edit-hyperlink)";
+
+              if(columnIndex === 0) {
+                td.style.fontWeight = "bold";
+              }
+            }
+
+            if(columnIndex === 10 && cell !== "") {
+              td.style.fontWeight = "bold";
+              
+              if(Number(cell) > 0) {
+                td.style.color = "red";
+              }
+              else if(Number(cell) === 0) {
+                td.style.color = "#90EE90";
+              }
+              else if(Number(cell) < 0) {
+                td.style.color = "orange";
+              }
+            }
+
+            tr.appendChild(td);
+          });
+
+          if(!document.getElementById("filter-closed-sheets")?.checked) {
+            if(rowIndex !== 1 && rowIndex !== 14) {
+              var td = document.createElement('td');
+              td.textContent = "Edit";
+              td.style.color = "var(--edit-hyperlink)";
+              td.style.cursor = "pointer";
+              tr.appendChild(td);
+            }
+            else if(rowIndex === 1) {
+              var th = document.createElement('th');
+              th.textContent = "Action";
+              th.style.color = "var(--edit-hyperlink)";
+              tr.appendChild(th);
+            }
+            else if(rowIndex === 14) {
+              var th = document.createElement('th');
+              tr.appendChild(th);
+            }
+          }
+
+          table.appendChild(tr);
+        }
+      });
+
+      container.appendChild(table);
+      
+      document.getElementById('sheet-name').disabled = false;
+
+      if(document.body.classList.contains("loading")) {
+        document.body.classList.remove('loading');
+      }
+    }
+
+    document.getElementById('content-container').addEventListener('click', function(event) {
+      document.getElementById('filters-menu').classList.remove('show');
+      document.getElementById('switch-menu').classList.remove('show');
+    });
+
+    document.getElementById('tableContainer').addEventListener('click', function(event) {
+      document.getElementById('filters-menu').classList.remove('show');
+      document.getElementById('switch-menu').classList.remove('show');
+
+      if(event.target.textContent === "Edit") {
+        event.target.parentNode.parentNode.querySelectorAll("tr").forEach(tr => {
+          tr.querySelectorAll("td").forEach((cell, columnIndex) => {
+            if(cell.getAttribute("contenteditable")) {
+              cell.setAttribute("contenteditable", false);
+            }
+
+            if(columnIndex === 11 && cell.textContent === "Save") {
+              cell.textContent = "Edit";
+              cell.style.color = "var(--edit-hyperlink)";
+            }
+          });
+        });
+
+        event.target.parentNode.querySelectorAll("td").forEach((cell, columnIndex) => {
+          if(columnIndex !== 0 && columnIndex !== 4 && columnIndex !== 5 && columnIndex !== 10 && columnIndex !== 11) {
+            cell.setAttribute("contenteditable", true);
+          }
+          else if(columnIndex == 11) {
+            cell.textContent = "Save";
+            cell.style.color = "var(--save-hyperlink)";
+          }
+        });
+
+        event.target.parentNode.style.backgroundColor = "";
+      }
+      else if(event.target.textContent === "Save") {
+        if(!document.body.classList.contains("loading")) {
+          document.body.classList.add('loading');
+        }
+
+        var data = [];
+        event.target.parentNode.querySelectorAll("td").forEach(cell => {
+          data.push(cell.textContent);
+        });
+        data.pop();
+
+        google.script.run.withSuccessHandler(function(response) {
+          showToast(response);
+
+          event.target.parentNode.querySelectorAll("td").forEach((cell, columnIndex) => {
+            if(cell.getAttribute("contenteditable")) {
+              cell.setAttribute("contenteditable", false);
+            }
+
+            if(columnIndex === 11) {
+              cell.textContent = "Edit";
+              cell.style.color = "var(--edit-hyperlink)";
+            }
+          });
+
+          if(response.toString().toLowerCase().includes("success")) {
+            loadSheetData();
+          }
+          else {
+            if(document.body.classList.contains("loading")) {
+              document.body.classList.remove('loading');
+            }
+          }
+
+          event.target.parentNode.style.backgroundColor = "#44475a";
+        }).saveEditedData(document.getElementById('sheet-name').value, data);
+      }
+    });
+
+    function showToast(message) {
+      var toast = document.getElementById("toast");
+          toast.className = "";
+          toast.innerText = message.toString().split(" - ")[1].trim(),
+          delayTime = 5000;
+
+      if(message.toString().toLowerCase().includes('success')) {
+        toast.style.backgroundColor = "var(--button-bg)";
+      }
+      else {
+        toast.style.backgroundColor = "red";
+        delayTime = 10000;
+      }
+
+      toast.classList.add('show');
+
+      setTimeout(function() {
+        toast.className = toast.className.replace('show', '');
+      }, delayTime);
+    }
+
+    function closePopup() {
+      document.getElementById('popupOverlay').style.display = 'none';
+    }
+
+    function showGoldOverview() {
+      if(!document.body.classList.contains("loading")) {
+        document.body.classList.add('loading');
+      }
+
+      google.script.run.withSuccessHandler((data) => {
+        data = JSON.parse(data);
+
+        document.getElementById("sheet-name").style.display = "none";
+
+        var container = document.getElementById('tableContainer'),
+            infoContainer = document.getElementById("info-container");
+
+        container.innerHTML = "";        
+        infoContainer.innerHTML = "";
+
+        const table1 = document.createElement("table"),
+              headerRow = document.createElement("tr"),
+              subHeaderRow = document.createElement("tr"),
+              contentRow = document.createElement("tr");
+
+        ["Standard Gold Rate (22 K)", "Pure Gold Rate (24 K)"].forEach(text => {
+          const td = document.createElement("th");
+          td.textContent = text;
+          td.colSpan = 2;
+          td.style.textAlign = "center";
+          td.style.color = "var(--edit-hyperlink)";
+          headerRow.appendChild(td);
+        });
+        table1.appendChild(headerRow);
+
+        ["1 Gram", "1 Sovereign (8 Grams)", "1 Gram", "1 Sovereign (8 Grams)"].forEach(text => {
+          const td = document.createElement("th");
+          td.textContent = text;
+          td.style.textAlign = "center";
+          td.style.color = "var(--edit-hyperlink)";
+          subHeaderRow.appendChild(td);
+        });
+        table1.appendChild(subHeaderRow);
+
+        const td1 = document.createElement("td");
+        td1.textContent = data[58][8];
+        td1.style.textAlign = "center";
+        contentRow.appendChild(td1);
+
+        const td2 = document.createElement("td");
+        td2.textContent = data[58][9];
+        td2.style.textAlign = "center";
+        contentRow.appendChild(td2);
+
+        const td3 = document.createElement("td");
+        td3.textContent = data[58][10];
+        td3.style.textAlign = "center";
+        contentRow.appendChild(td3);
+
+        const td4 = document.createElement("td");
+        td4.textContent = data[58][11];
+        td4.style.textAlign = "center";
+        contentRow.appendChild(td4);
+
+        table1.appendChild(contentRow);
+        table1.style.marginBottom = "20px";
+        container.appendChild(table1);
+
+        //Sheet Data
+        var table = document.createElement('table');
+
+        table.id = "content-table";
+        
+        data.forEach((row, rowIndex) => {
+          var tr = document.createElement('tr'),
+              gram = 0,
+              carat = "22K",
+              uniqueId = 0;
+          
+          if(row[1]) {
+            row.slice(0, 8).forEach((cell, columnIndex) => {
+              if(columnIndex === 0) {
+                uniqueId = cell;
+                return;
+              }
+
+              var td = document.createElement("td");
+
+              td.style.textAlign = "center";
+              
+              if(rowIndex !== 0 && columnIndex === 1) {
+                td.textContent = new Date(cell).toLocaleDateString('en-GB', {day: '2-digit', month: 'short', year: 'numeric'});
+              }
+              else if(rowIndex !== 0 && columnIndex === 6) {
+                const currentValue = carat === "22K" ? Number(data[58][8].replace(/[^0-9.-]+/g, '')) * Number(gram) : Number(data[58][10].replace(/[^0-9.-]+/g, '')) * Number(gram),
+                      diffValue = Number(cell) - Number(currentValue);
+
+                if(diffValue <= 0) {
+                  td.innerHTML = cell.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) + '<span style="color: green;">(' + Math.abs(diffValue) + '&#9650)</span>';
+                }
+                else {
+                  td.innerHTML = cell.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) + '<span style="color: red;">(' + Math.abs(diffValue) + '&#9660;)</span>';
+                }
+
+                td.style.fontWeight = "bold";
+              }
+              else if(columnIndex === 7) {
+                if(rowIndex === 0) {
+                  td.textContent = "Action";
+                }
+                else {
+                  td.textContent = "Delete";
+                  td.id = rowIndex + 1;
+                  td.style.cursor = "pointer";
+                  td.onclick = function(event) {
+                    deleteGoldTransaction(event);
+                  };
+                  td.style.color = "var(--edit-hyperlink)";
+                }
+              }
+              else if(columnIndex === 5) {
+                if(rowIndex === 0) {
+                  td.textContent = "Sovereigns (Grams)";
+                }
+                else {
+                  td.textContent = (Number(cell) / 8).toFixed(2) + " (" + Number(cell) + ")" ;
+                }
+              }
+              else {
+                td.textContent = cell;
+              }
+              
+              if(rowIndex !== 0 && columnIndex === 5) {
+                gram = Number(cell);
+              }
+              if(columnIndex === 4) {
+                carat = cell;
+              }
+
+              if(rowIndex === 0) {
+                td.style.fontWeight = "bold";
+                td.style.color = "var(--edit-hyperlink)";
+
+                if(columnIndex !== 6 && columnIndex !== 7) {
+                  var type;
+
+                  switch (columnIndex) {
+                    case 1:
+                      type = "date";
+                      break;
+                    case 5:
+                      type = "number";
+                      break;
+                    default:
+                      type = "text";
+                  }
+
+                  td.onclick = function(event) {
+                    sortTableByColumn(columnIndex - 1, type, this);
+                  };
+
+                  td.style.cursor = "pointer";
+                }
+              }
+              tr.appendChild(td);
+            });
+
+            table.appendChild(tr);
+          }
+        });
+
+        container.appendChild(table);
+        sortTableByColumn(0, 'date', document.querySelector('#content-table td'), false);
+
+        if(document.body.classList.contains("loading")) {
+          document.body.classList.remove('loading');
+        }
+      }).getSheetData("Omit Gold Overview");
+    }
+
+    function deleteGoldTransaction(event) {
+      if(!document.body.classList.contains("loading")) {
+        document.body.classList.add('loading');
+      }
+
+      google.script.run.withSuccessHandler((message) => {
+        showToast(message);
+
+        if(message.toString().toLowerCase().includes("success")) {
+          showGoldOverview();
+        }
+        else {
+          if(document.body.classList.contains("loading")) {
+            document.body.classList.remove('loading');
+          }
+        }
+      }).deleteGoldTransaction(event.target.id);
+    }
+
+    function generateGoldSummary() {
+      if(!document.body.classList.contains("loading")) {
+        document.body.classList.add('loading');
+      }
+
+      google.script.run.withSuccessHandler((data) => {
+        data = JSON.parse(data);
+
+        document.getElementById("sheet-name").style.display = "none";
+
+        var container = document.getElementById('tableContainer'),
+            infoContainer = document.getElementById("info-container");
+
+        container.innerHTML = "";
+        infoContainer.innerHTML = "";
+
+        const table1 = document.createElement("table"),
+              headerRow = document.createElement("tr"),
+              subHeaderRow = document.createElement("tr"),
+              contentRow = document.createElement("tr");
+
+        ["Standard Gold Rate (22 K)", "Pure Gold Rate (24 K)"].forEach(text => {
+          const td = document.createElement("th");
+          td.textContent = text;
+          td.colSpan = 2;
+          td.style.textAlign = "center";
+          td.style.color = "var(--edit-hyperlink)";
+          headerRow.appendChild(td);
+        });
+        table1.appendChild(headerRow);
+
+        ["1 Gram", "8 Grams", "1 Gram", "8 Grams"].forEach(text => {
+          const td = document.createElement("th");
+          td.textContent = text;
+          td.style.textAlign = "center";
+          td.style.color = "var(--edit-hyperlink)";
+          subHeaderRow.appendChild(td);
+        });
+        table1.appendChild(subHeaderRow);
+
+        const td1 = document.createElement("td");
+        td1.textContent = data[58][8];
+        td1.style.textAlign = "center";
+        contentRow.appendChild(td1);
+
+        const td2 = document.createElement("td");
+        td2.textContent = data[58][9];
+        td2.style.textAlign = "center";
+        contentRow.appendChild(td2);
+
+        const td3 = document.createElement("td");
+        td3.textContent = data[58][10];
+        td3.style.textAlign = "center";
+        contentRow.appendChild(td3);
+
+        const td4 = document.createElement("td");
+        td4.textContent = data[58][11];
+        td4.style.textAlign = "center";
+        contentRow.appendChild(td4);
+
+        table1.appendChild(contentRow);
+        table1.style.marginBottom = "20px";
+        container.appendChild(table1);
+
+        //Sheet Data
+        var table = document.createElement('table'),
+            headerRow1 = document.createElement("tr"),
+            subheaderRow1 = document.createElement("tr");
+
+        const td = document.createElement("th");
+        td.textContent = "Owner";
+        td.style.textAlign = "center";
+        td.style.color = "var(--edit-hyperlink)";
+        headerRow1.appendChild(td);
+
+        ["22 K", "24 K"].forEach(text => {
+          const td1 = document.createElement("th");
+          td1.textContent = text;
+          td1.style.textAlign = "center";
+          td1.colSpan = 2;
+          td1.style.color = "var(--edit-hyperlink)";
+          headerRow1.appendChild(td1);
+        });
+        table.appendChild(headerRow1);
+
+        subheaderRow1.appendChild(document.createElement("th"));
+
+        ["22 K", "24 K"].forEach(text => {
+          ["Sovereign (Grams)", "Price"].forEach(text => {
+            const td1 = document.createElement("th");
+            td1.textContent = text;
+            td1.style.textAlign = "center";
+            td1.style.color = "var(--edit-hyperlink)";
+            subheaderRow1.appendChild(td1);
+          });
+        });
+        table.appendChild(subheaderRow1);
+
+        var summaryArr = [
+          {
+            name: "Samydurai",
+            foundRow: false,
+            caratPrice: [
+              {
+                foundRow: false,
+                carat: "22K",
+                gram: 0,
+                price: 0
+              },
+              {
+                foundRow: false,
+                carat: "24K",
+                gram: 0,
+                price: 0
+              }
+            ]
+          },
+          {
+            name: "Sedippavun",
+            foundRow: false,
+            caratPrice: [
+              {
+                foundRow: false,
+                carat: "22K",
+                gram: 0,
+                price: 0
+              },
+              {
+                foundRow: false,
+                carat: "24K",
+                gram: 0,
+                price: 0
+              }
+            ]
+          },
+          {
+            name: "Ashok",
+            foundRow: false,
+            caratPrice: [
+              {
+                foundRow: false,
+                carat: "22K",
+                gram: 0,
+                price: 0
+              },
+              {
+                foundRow: false,
+                carat: "24K",
+                gram: 0,
+                price: 0
+              }
+            ]
+          },
+          {
+            name: "Indumathi",
+            foundRow: false,
+            caratPrice: [
+              {
+                foundRow: false,
+                carat: "22K",
+                gram: 0,
+                price: 0
+              },
+              {
+                foundRow: false,
+                carat: "24K",
+                gram: 0,
+                price: 0
+              }
+            ]
+          },
+          {
+            name: "Aswanth",
+            foundRow: false,
+            caratPrice: [
+              {
+                foundRow: false,
+                carat: "22K",
+                gram: 0,
+                price: 0
+              },
+              {
+                foundRow: false,
+                carat: "24K",
+                gram: 0,
+                price: 0
+              }
+            ]
+          }
+        ];
+        
+        data.forEach((row, rowIndex) => {          
+          if(row[1] && rowIndex !== 0) {
+            summaryArr.forEach(ownerObj => {
+              if(ownerObj.name === row[3]) {
+                ownerObj.caratPrice.forEach(caratObj => {
+                  if(caratObj.carat === row[4]) {
+                    caratObj.gram = row[2] === "Buy" ? Number(caratObj.gram) + Number(row[5]) : Number(caratObj.gram) - Number(row[5]);
+                    caratObj.price = row[2] === "Buy" ? Number(caratObj.price) + Number(row[6]) : Number(caratObj.price) - Number(row[6]);
+                    if(caratObj.gram > 0) {
+                      caratObj.foundRow = true;
+                      ownerObj.foundRow = true;
+                    }
+                  }
+                });
+              }
+            });
+          }
+        });
+
+        summaryArr.filter(obj => obj.foundRow).forEach(obj => {
+          var contentRow = document.createElement("tr");
+          
+          const td4 = document.createElement("td");
+          td4.textContent = obj.name;
+          td4.style.textAlign = "center";
+          contentRow.appendChild(td4);
+
+          obj.caratPrice.forEach((caratObj, columnIndex) => {
+            const td5 = document.createElement("td");
+            if(caratObj.foundRow) {
+              td5.textContent = (Number(caratObj.gram) / 8).toFixed(2) + " (" + caratObj.gram + ")";
+              td5.style.textAlign = "center";
+            }
+            contentRow.appendChild(td5);
+
+            const td6 = document.createElement("td");
+            if(caratObj.foundRow) {
+              td6.textContent = caratObj.price;
+              td6.style.textAlign = "center";
+
+              const currentValue = caratObj.carat === "22K" ? Number(data[58][8].replace(/[^0-9.-]+/g, '')) * Number(caratObj.gram) : Number(data[58][10].replace(/[^0-9.-]+/g, '')) * Number(caratObj.gram),
+                    diffValue = Number(caratObj.price) - Number(currentValue);
+
+              if(diffValue <= 0) {
+                td6.innerHTML = caratObj.price.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) + '<span style="color: green;">(' + Math.abs(diffValue) + '&#9650)</span>';
+              }
+              else {
+                td6.innerHTML = caratObj.price.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) + '<span style="color: red;">(' + Math.abs(diffValue) + '&#9660;)</span>';
+              }
+
+              td6.style.fontWeight = "bold";
+            }
+            contentRow.appendChild(td6);
+          });
+
+          table.appendChild(contentRow);
+        });
+
+        container.appendChild(table);
+
+        if(document.body.classList.contains("loading")) {
+          document.body.classList.remove('loading');
+        }
+      }).getSheetData("Omit Gold Overview");
+    }
+
+    function sortTableByColumn(columnIndex, type, thElement, forceDirection = null) {
+      const table = document.getElementById("content-table");
+      const rows = Array.from(table.querySelectorAll('tr')).slice(1);
+
+      let currentDirection = thElement.getAttribute('data-sort') === 'asc';
+      const ascending = forceDirection !== null ? forceDirection : !currentDirection;
+      thElement.setAttribute('data-sort', ascending ? 'asc' : 'desc');
+
+      const getValue = (row) => {
+        const text = row.children[columnIndex].textContent.trim();
+        if (type === 'number') return parseFloat(text) || 0;
+        if (type === 'date') return new Date(text);
+        return text.toLowerCase();
+      };
+
+      rows.sort((a, b) => {
+        const valA = getValue(a);
+        const valB = getValue(b);
+        if (valA < valB) return ascending ? -1 : 1;
+        if (valA > valB) return ascending ? 1 : -1;
+        return 0;
+      });
+
+      rows.forEach(row => table.appendChild(row));
+    }
+
+    function showChitOverview(event) {
+      if(!document.body.classList.contains("loading")) {
+        document.body.classList.add('loading');
+      }
+
+      google.script.run.withSuccessHandler((data) => {
+        data = JSON.parse(data);
+
+        document.getElementById("sheet-name").style.display = "none";
+
+        var container = document.getElementById('tableContainer'),
+            infoContainer = document.getElementById("info-container");
+
+        container.innerHTML = "";
+        infoContainer.innerHTML = "";
+
+        var table = document.createElement('table');
+        
+        data.forEach((row, rowIndex) => {
+          var tr = document.createElement('tr');
+          
+          row.forEach((cell, columnIndex) => {
+            var td = document.createElement("td");
+
+            if(rowIndex === 1 || rowIndex >= 27) {
+              td.textContent = row[columnIndex].value.toLocaleString('en-IN', {style: 'currency', currency: 'INR'})
+            }
+            else {
+              td.textContent = cell.value;
+            }
+
+            if(cell.background === "#ee82ee") {
+              td.style.backgroundColor = "#512da8";
+            }
+
+            if(columnIndex === 0 || rowIndex <= 4 || rowIndex >= 26) {
+              td.style.fontWeight = "bold";
+              td.style.color = "var(--edit-hyperlink)";
+            }
+            tr.appendChild(td);
+          });
+
+          table.appendChild(tr);
+        });
+
+        container.appendChild(table);
+
+        if(document.body.classList.contains("loading")) {
+          document.body.classList.remove('loading');
+        }
+      }).getSheetDataWithBackgrounds("Omit Chit Overview");
+    }
+
+    function showAuctionChitOverview(event) {
+      if(!document.body.classList.contains("loading")) {
+        document.body.classList.add('loading');
+      }
+
+      google.script.run.withSuccessHandler((data) => {
+        data = JSON.parse(data);
+
+        document.getElementById("sheet-name").style.display = "none";
+
+        var container = document.getElementById('tableContainer'),
+            infoContainer = document.getElementById("info-container");
+
+        container.innerHTML = "";
+        infoContainer.innerHTML = "";
+
+        var table = document.createElement('table');
+        
+        data.forEach((row, rowIndex) => {
+          var tr = document.createElement('tr');
+          
+          for(let columnIndex = 0; columnIndex < row.length; columnIndex++) {
+            var td = document.createElement("td");
+
+            if(rowIndex === 1 || rowIndex === 24) {
+              td.textContent = row[columnIndex].toLocaleString('en-IN', {style: 'currency', currency: 'INR'})
+            }
+            else {
+              td.textContent = row[columnIndex];
+            }
+
+            if(columnIndex === 0 || rowIndex === 1 || rowIndex == 0 || rowIndex >= 23) {
+              td.style.fontWeight = "bold";
+              td.style.color = "var(--edit-hyperlink)";
+            }
+            tr.appendChild(td);
+          };
+
+          table.appendChild(tr);
+        });
+
+        container.appendChild(table);
+
+        if(document.body.classList.contains("loading")) {
+          document.body.classList.remove('loading');
+        }
+      }).getSheetData("Omit Auction Chit Inputs");
+    }
+
+    function showSection(event) {
+      document.getElementById("name").style.border = "1px solid var(--border)";
+
+      if(event.id === "interest-details-section") {
+        if(event.textContent.includes("Add")) {
+          event.innerHTML = "Delete Interest";
+          document.getElementById("interest-details").style.display = "block";
+          
+          document.getElementById("interest-details").querySelectorAll("input, select").forEach(input => {
+            input.setAttribute("required", true);
+            input.style.border = "1px solid var(--border)";
+          });
+        }
+        else {
+          event.innerHTML = "Add Interest";
+          document.getElementById("interest-details").style.display = "none";
+
+          document.getElementById("interest-details").querySelectorAll("input, select").forEach(input => {
+            input.setAttribute("required", false);
+            input.style.border = "1px solid var(--border)";
+          });
+        }
+      }
+      else if(event.id === "chit-details-section") {
+        if(event.textContent.includes("Add")) {
+          document.getElementById("chit-details").style.display = "block";
+          document.getElementById("chit-monthwise-amount-section").style.display = "block";
+          event.innerHTML = "Delete Chit";
+
+          document.getElementById("chit-details").querySelectorAll("input").forEach(input => {
+            input.setAttribute("required", true);
+            input.style.border = "1px solid var(--border)";
+          });
+        }
+        else {
+          document.getElementById("chit-details").style.display = "none";
+          document.getElementById("chit-monthwise-amount-section").style.display = "none";
+          document.getElementById("chit-monthwise-amount-section").innerHTML = "Mark - Non Auction Chit";
+          event.innerHTML = "Add Chit";
+
+          document.getElementById("chit-details").querySelectorAll("input").forEach(input => {
+            input.setAttribute("required", false);
+            input.style.border = "1px solid var(--border)";
+          });
+
+          document.getElementById("chit-term-inputs").innerHTML = "";
+        }
+      }
+      else if(event.id === "chit-monthwise-amount-section") {
+        if(validateInputs(document.getElementById("name")) === "valid" && validateInputs(document.getElementById("chit-duration")) === "valid" && validateInputs(document.getElementById("chit-type")) === "valid") {
+          if(event.textContent.toLowerCase().includes("mark - non")) {
+            document.getElementById("chit-term-inputs").style.display = "block";
+            event.innerHTML = "Mark - Auction Chit";
+          }
+          else {
+            document.getElementById("chit-term-inputs").innerHTML = "";
+            event.innerHTML = "Mark - Non Auction Chit";
+          }
+        }
+        else {
+          showToast("Error - Please fill the name field");
+        }
+      }
+    }
+
+    function getFixedChitInputs() {
+      const chitDuration = document.getElementById("chit-duration"),
+            chitValue = document.getElementById("chit-type");
+      
+      if(document.getElementById("chit-monthwise-amount-section").textContent.toLowerCase().includes("mark - auction")) {
+        var parentElement = document.getElementById("chit-term-inputs");
+
+        parentElement.innerHTML = "";
+        parentElement.style.display = "none";
+
+        if(validateInputs(chitDuration) === "valid" && validateInputs(chitValue) === "valid") {
+          if(!document.body.classList.contains("loading")) {
+            document.body.classList.add('loading');
+          }
+          
+          google.script.run.withSuccessHandler((amtData) => {
+            const amountData = JSON.parse(amtData);
+
+            for(var i = 1; i <= Number(chitDuration.value); i++) {
+              var div = document.createElement("div");
+              div.setAttribute("class", "form-group");
+
+              var label = document.createElement("label");
+              label.setAttribute("for", "chit-term-" + i);
+              if(i === 1) {
+                var h4 = document.createElement("h4");
+                h4.textContent = "Fixed - Monthly Chit Amount Details";
+                parentElement.appendChild(h4);
+
+                label.textContent = "1st Term Amount ";
+              }
+              else if(i === 2) {
+                label.textContent = "2nd Term Amount ";
+              }
+              else if(i === 3) {
+                label.textContent = "3rd Term Amount ";
+              }
+              else {
+                label.textContent = i + "th Term Amount ";
+              }
+              var span = document.createElement("span");
+              span.style.color = "red";
+              span.textContent = "*";
+              label.appendChild(span);
+              div.appendChild(label);
+
+              var termInput = document.createElement("input");
+              termInput.type = "number";
+              termInput.id = "chit-term-" + i;
+              termInput.setAttribute("required", "true");
+              termInput.setAttribute("min", "1000");
+              termInput.setAttribute("step", "1000");
+              if(typeof amountData !== "string") {
+                termInput.value = amountData[i - 1];
+              }
+              div.appendChild(termInput);
+
+              parentElement.appendChild(div);
+            }
+
+            
+            parentElement.appendChild(document.createElement("hr"));
+            
+            parentElement.style.display = "block";
+
+            if(document.body.classList.contains("loading")) {
+              document.body.classList.remove('loading');
+            }
+          }).getChitTermAmount(document.getElementById("name").value.toLowerCase().trim(), chitValue.value);
+        }
+        else {
+          showToast("Error - Please review the highlighted fields");
+        }
+      }
+    }
+
+    function openPopup(defaultTab) {
+      document.getElementById("popupOverlay").style.display = "flex";
+      switchTab('finance');
+    }
+
+    function switchTab(tabId) {
+      const tabs = document.querySelectorAll('.tab-header div');
+      const contents = document.querySelectorAll('.tab-content');
+
+      tabs.forEach(tab => {
+        if (tab.textContent.trim().toLowerCase() === tabId.toLowerCase()) {
+          tab.classList.add('active');
+        } else {
+          tab.classList.remove('active');
+        }
+      });
+
+      contents.forEach(content => {
+        if (content.id === tabId + 'Tab') {
+          content.classList.add('active');
+        } else {
+          content.classList.remove('active');
+        }
+      });
+
+      const dateInput = document.getElementById('date'),
+            goldDateInput = document.getElementById("gold-date"),
+            today = new Date().toISOString().split('T')[0];
+      
+      dateInput.value = today;
+      goldDateInput.value = today;
+      dateInput.max = today;
+      goldDateInput.max = today;
+    }
+
+    function validateInputs(input) {
+      const nonRequiredFields = ["contact-number", "email"];
+
+      input.style.border = "1px solid var(--border)";
+
+      if(typeof input.value === "string") {
+        input.value = input.value.trim();
+      }
+
+      if(input.id === "name" && input.id === "living-area") {
+        input.value = input.value.replaceAll("-", "");
+        input.value = input.value.slice(0, 1).toUpperCase() + input.value.slice(1);
+      }
+
+      if(!input.value && !nonRequiredFields.includes(input.id)) {
+        input.style.border = "1px solid red";
+        return;
+      }
+      else if(input.value && !input.checkValidity()) {
+        input.style.border = "1px solid red";
+        return;
+      }
+
+      return "valid";
+    }
+
+    function createSheet() {
+      const buyer_OrganiserFields = ["name", "living-area", "contact-number", "email"],
+            interestFields = ["principal", "interest", "interest-type"],
+            chitFields = ["chit-duration", "chit-type", "chit-commission-percentage", "chit-term"];
+      
+      var errorExists = false,
+          newSheetDataObj = {};
+
+      for(const input of document.getElementById("financeTab").querySelectorAll('input:not([type="submit"]), select')) {
+        if(
+          input.id === "date" ||
+          input.id === "owner" ||
+          buyer_OrganiserFields.includes(input.id) ||
+          (
+            interestFields.includes(input.id) &&
+            document.getElementById("interest-details-section").textContent.toLowerCase().includes("delete")
+          ) ||
+          (
+            chitFields.includes(input.id) &&
+            document.getElementById("chit-details-section").textContent.toLowerCase().includes("delete")
+          ) ||
+          (
+            input.id.includes(chitFields[3]) &&
+            document.getElementById("chit-details-section").textContent.toLowerCase().includes("delete") &&
+            document.getElementById("chit-monthwise-amount-section").textContent.toLowerCase().includes("mark - auction")
+          )
+        ) {
+          if(validateInputs(input) !== "valid") {
+            errorExists = true;
+          }
+          else {
+            if(input.id === "date" || input.id === "owner") {
+              newSheetDataObj[input.id] = input.value;
+            }
+            else if(buyer_OrganiserFields.includes(input.id)) {
+              if(!newSheetDataObj.hasOwnProperty("buyer_OrganiserDetails")) {
+                newSheetDataObj.buyer_OrganiserDetails = {};
+              }
+              newSheetDataObj.buyer_OrganiserDetails[input.id.replaceAll("-","")] = input.value;
+            }
+            else if(interestFields.includes(input.id)) {
+              if(!newSheetDataObj.hasOwnProperty("interestDetails")) {
+                newSheetDataObj.interestDetails = {};
+              }
+              newSheetDataObj.interestDetails[input.id.replaceAll("-","")] = input.value;
+            }
+            else if(chitFields.includes(input.id)) {
+              if(!newSheetDataObj.hasOwnProperty("chitDetails")) {
+                newSheetDataObj.chitDetails = {};
+              }
+              newSheetDataObj.chitDetails[input.id.replaceAll("-","")] = input.value;
+            }
+            else if(input.id.includes(chitFields[3])) {
+              if(!newSheetDataObj.chitDetails.hasOwnProperty("chitTermAmount")) {
+                newSheetDataObj.chitDetails.chitTermAmount = [];
+              }
+              newSheetDataObj.chitDetails.chitTermAmount.push(input.value);
+            }
+          }
+        }
+      }
+      
+      if(!newSheetDataObj.hasOwnProperty("interestDetails") && !newSheetDataObj.hasOwnProperty("chitDetails")) {
+        showToast("Error - Please fill either interest or chit section");
+        return;
+      }
+
+      if(errorExists) return;
+
+      if(!document.body.classList.contains("loading")) {
+        document.body.classList.add('loading');
+      }
+      
+      google.script.run.withSuccessHandler((message) => {
+        showToast(message);
+
+        if(message.toString().toLowerCase().includes("success")) {
+          closePopup();
+
+          document.getElementById("financeTab").reset();
+
+          document.getElementById("interest-details-section").textContent = "Add Interest";
+          document.getElementById("interest-details").style.display = "none";
+
+          document.getElementById("chit-details-section").textContent = "Add Chit";
+          document.getElementById("chit-details").style.display = "none";
+
+          document.getElementById("chit-monthwise-amount-section").textContent = "Mark - Non Auction Chit";
+          document.getElementById("chit-monthwise-amount-section").style.display = "none";
+          document.getElementById("chit-term-inputs").innerHTML = "";
+          
+          loadSheetNames();
+        }
+        else {
+          if(document.body.classList.contains("loading")) {
+            document.body.classList.remove('loading');
+          }
+        }
+      }).createNewSheet(JSON.stringify(newSheetDataObj));
+    }
+
+    function submitGoldData() {
+      var newGoldDataObj = {},
+          errorExists = false;
+
+      document.getElementById("goldTab").querySelectorAll('input:not([type="submit"]), select').forEach(input => {
+        input.style.border = "1px solid #ccc";
+        
+        newGoldDataObj[input.id.toString().replaceAll("-","")] = input.value;     
+
+        if(!input.value && !input.checkValidity()) {
+          errorExists = true;
+          input.style.border = "1px solid red";
+        }
+      });
+      
+      if(errorExists) {
+        showToast("Error - Please review the errors highlighted");
+      }
+      else {
+        if(!document.body.classList.contains("loading")) {
+          document.body.classList.add('loading');
+        }
+        
+        google.script.run.withSuccessHandler((message) => {
+          showToast(message);
+
+          if(message.toString().toLowerCase().includes("success")) {
+            closePopup();
+
+            document.getElementById("goldTab").reset();
+            
+            showGoldOverview();
+          }
+          else {
+            if(document.body.classList.contains("loading")) {
+              document.body.classList.remove('loading');
+            }
+          }
+        }).submitGoldData(JSON.stringify(newGoldDataObj));
+      }
+    }
+
+    function changeSheetCloseDate() {
+      if(!document.body.classList.contains("loading")) {
+        document.body.classList.add('loading');
+      }
+
+      var sheetCloseDate = document.getElementById("sheet-close-date").value,
+          sheetName = document.getElementById('sheet-name').value;
+
+      google.script.run.withSuccessHandler((message) => {
+        showToast(message);
+
+        loadSheetData();
+      }).approveSheet(sheetCloseDate, sheetName);
+    }
+
+    window.onload = function () {
+      document.getElementById("year").textContent = new Date().getFullYear();
+
+      document.getElementById("auction-chit-overview-button").style.display = "block";
+
+      document.getElementById("filter-chit-sheets").checked = true;
+      document.getElementById("filter-my-sheets").checked = true;
+
+      loadSheetNames();
+    }
+  </script>
+</body>
+</html>
