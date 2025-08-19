@@ -1,0 +1,1232 @@
+const date = new Date(),
+      monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+      workbook = SpreadsheetApp.getActiveSpreadsheet().getSheets(),
+      omitSheets = ["closed", "omit"],
+      owners = ["samydurai","sedippavun","ashok","aswanth","indumathi"],
+      chitOverviewSheet = workbook.find(sheet => sheet.getName().toLowerCase().includes("chit overview"));
+
+function sendMail(subject, emailAddress, body, attachment) {
+  GmailApp.sendEmail(
+    "",
+    subject,
+    "This device is not supported to view this mail, please move to HTML supported Browser or Application inorder to view this mail",
+    {
+      name : "Finance Manager",
+      cc: emailAddress,
+      htmlBody : body,
+      attachments: attachment,
+      replyTo: emailAddress
+    }
+  );
+}
+
+function replyMail(emails, emailAddress, body, attachment) {
+  emails[emails.length - 1].reply("", {
+      name : "Finance Manager",
+      htmlBody : body,
+      attachments: attachment,
+      replyTo: emailAddress
+  });
+}
+
+function getDataForReport(owner) {
+  var filteredSheets = workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])), allInterestData = [], allSheetDataMap = {},
+      totalPrinciple = 0, totalActualInterestAmount = 0, totalChitType =0, totalChitAmount = 0, totalInterestAmountReceived = 0, totalInterestCurrentBalance = 0, totalChitAmountPaid = 0, totalPreviousMonthBalance = 0;
+
+  if(owner !== null) {
+    filteredSheets = filteredSheets.filter(sheet => sheet.getRange("B1").getValue().toString().toLowerCase().includes(owner));
+  }
+
+  filteredSheets.forEach(sheet => {
+    sheet.getRange(3,1,13,12).getValues().filter(row => row[0].toString().toLowerCase() === monthNames[date.getMonth()].toLowerCase()).forEach(row => {
+      var currMonthRow = {};
+
+      currMonthRow.name = sheet.getName().split('-')[0].trim();
+      currMonthRow.transactiondate = row[1];
+      currMonthRow.principle = row[2];
+      totalPrinciple += Number(row[2]);
+      currMonthRow.interest = Number(row[3]);
+      currMonthRow.actualinterestamount = Number(row[4]);
+      totalActualInterestAmount += Number(row[4]);
+      currMonthRow.previousmonthbalance = Number(row[5]);
+      totalPreviousMonthBalance += Number(row[5]);
+      currMonthRow.interestamountreceived = Number(row[6]);
+      totalInterestAmountReceived += Number(row[6]);
+      currMonthRow.chitmonth = Number(row[7]);
+      currMonthRow.chittype = Number(row[8]);
+      totalChitType += Number(row[8]);
+      currMonthRow.chitamount = Number(row[9]);
+      totalChitAmount  += Number(row[9]);
+      if((!(row[9] == null)) && row[6] < 0){
+        totalChitAmountPaid += Number(row[6]);
+      }
+      currMonthRow.currentbalance = Number(row[10]);
+      totalInterestCurrentBalance += Number(row[10]);
+      allInterestData.push(currMonthRow);
+    });
+  });
+  
+  allSheetDataMap.totalPrinciple = totalPrinciple;
+  allSheetDataMap.interest = allInterestData;
+  allSheetDataMap.totalActualInterestAmount = totalActualInterestAmount;
+  allSheetDataMap.totalPreviousMonthBalance = totalPreviousMonthBalance;
+  allSheetDataMap.totalInterestAmountReceived = totalInterestAmountReceived;
+  allSheetDataMap.totalChitAmountPaid = totalChitAmountPaid.toString().replace(/^-+/, '');
+  allSheetDataMap.totalChitType = totalChitType;
+  allSheetDataMap.totalChitAmount = totalChitAmount;
+  allSheetDataMap.totalInterestCurrentBalance = totalInterestCurrentBalance;
+  return allSheetDataMap;
+}
+
+function getAllChitSheetDetails() {
+  var chitSheetDetails = [];
+
+  workbook.filter(sheet => !sheet.getName().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])).forEach((sheet) => {
+    sheet.getRange("A3:K14").getValues().filter(row => row[0].toString().toLowerCase() === monthNames[date.getMonth()].toLowerCase()).forEach(row => {
+      if(row[7] != "") {
+        var chitDetail ={};
+
+        chitDetail.name = sheet.getName();
+        chitDetail.whosChitIsThis = sheet.getRange("B1").getValue().toString().toLowerCase();
+        chitDetail.chitValue = Number(row[8]);
+        chitDetail.auctionChit = sheet.getRange("J16").getValue();
+        chitDetail.commissionPercentage = sheet.getRange("I17").getValue();
+
+        chitSheetDetails.push(chitDetail);
+      }
+    });
+  });
+
+  chitSheetDetails.sort(function(a, b) {
+    var nameA = a.name.toUpperCase();
+    var nameB = b.name.toUpperCase();
+
+    if(nameA < nameB) {
+      return -1;
+    }
+    if(nameA > nameB) {
+      return 1;
+    }
+    return 0;
+  });
+
+  return chitSheetDetails;
+}
+
+/*function prepareMonthlyReport() {
+  var month = date.getMonth() + 1, year = date.getFullYear();
+
+  if(date.getDate() == (month == 2 ? year&3 || !(year%25) && year&15 ? 28 : 29 : 30 + (month + (month>>3) & 1))) {
+    var allSheetDataMap = getDataForReport(null), htmlPage;
+    
+    htmlPage = HtmlService.createTemplateFromFile("MonthlyReportMail");
+    htmlPage.dateAndTime = date.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+    htmlPage.totalPrinciple = allSheetDataMap.totalPrinciple;
+    htmlPage.interestData = allSheetDataMap.interest;
+    htmlPage.totalActualInterestAmount = allSheetDataMap.totalActualInterestAmount;
+    htmlPage.totalInterestAmountReceived = allSheetDataMap.totalInterestAmountReceived;
+    htmlPage.totalChitType = allSheetDataMap.totalChitType;
+    htmlPage.totalChitAmount = allSheetDataMap.totalChitAmount;
+    htmlPage.totalChitAmountPaid = allSheetDataMap.totalChitAmountPaid;
+    htmlPage.totalInterestCurrentBalance = allSheetDataMap.totalInterestCurrentBalance;
+    htmlPage.monthName = monthNames[date.getMonth()];
+    
+    const threads = GmailApp.search('subject: "Monthly Finance Report"');
+    var exactEmail = threads[0]?.getMessages().filter(email => email.getSubject() === "Monthly Finance Report");
+    if(exactEmail?.length > 0) {
+      replyMail(
+                exactEmail,
+                "myfamilyinfo@googlegroups.com",
+                htmlPage.evaluate().getContent(),
+                null
+              );
+    }
+    else {
+      sendMail(
+             "Monthly Finance Report",
+             "myfamilyinfo@googlegroups.com",
+             htmlPage.evaluate().getContent(),
+             null
+            );
+    }
+  }
+
+  //Send Owner Based Monthly Finance Report Mail
+  prepareOwnerMonthlyReport();
+}*/
+
+function prepareOwnerMonthlyReport() {
+  var month = date.getMonth() + 1, year = date.getFullYear();
+
+  if(date.getDate() == (month == 2 ? year&3 || !(year%25) && year&15 ? 28 : 29 : 30 + (month + (month>>3) & 1))) {
+    var ownerDataArr = [], htmlPage, totalPrinciple = 0, totalActualInterestAmount = 0, totalPreviousMonthBalance = 0, totalInterestAmountReceived = 0, totalChitType = 0, totalChitAmount = 0, totalChitAmountPaid = 0, totalInterestCurrentBalance = 0;
+
+    owners.forEach(owner => {
+      var ownerDataObj = {};
+      ownerDataObj.owner = owner;
+      ownerDataObj.monthData = getDataForReport(owner);
+      totalPrinciple += Number(ownerDataObj.monthData.totalPrinciple);
+      totalActualInterestAmount += Number(ownerDataObj.monthData.totalActualInterestAmount);
+      totalPreviousMonthBalance += Number(ownerDataObj.monthData.totalPreviousMonthBalance);
+      totalInterestAmountReceived += Number(ownerDataObj.monthData.totalInterestAmountReceived);
+      totalChitType += Number(ownerDataObj.monthData.totalChitType);
+      totalChitAmount += Number(ownerDataObj.monthData.totalChitAmount);
+      totalChitAmountPaid += Number(ownerDataObj.monthData.totalChitAmountPaid);
+      totalInterestCurrentBalance += Number(ownerDataObj.monthData.totalInterestCurrentBalance);
+      ownerDataArr.push(ownerDataObj);
+    });
+      
+    htmlPage = HtmlService.createTemplateFromFile("OwnerMonthlyReportMail");
+    htmlPage.dateAndTime = date.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+    htmlPage.totalPrinciple = totalPrinciple;
+    htmlPage.ownerDataArr = ownerDataArr;
+    htmlPage.totalActualInterestAmount = totalActualInterestAmount;
+    htmlPage.totalPreviousMonthBalance = totalPreviousMonthBalance;
+    htmlPage.totalInterestAmountReceived = totalInterestAmountReceived;
+    htmlPage.totalChitType = totalChitType;
+    htmlPage.totalChitAmount = totalChitAmount;
+    htmlPage.totalChitAmountPaid = totalChitAmountPaid;
+    htmlPage.totalInterestCurrentBalance = totalInterestCurrentBalance;
+    htmlPage.monthName = monthNames[date.getMonth()];
+    
+    const threads = GmailApp.search('subject: "Owner based Monthly Finance Report"');
+    var exactEmail = threads[0]?.getMessages().filter(email => email.getSubject() === "Owner based Monthly Finance Report");
+    if(exactEmail?.length > 0) {
+      replyMail(
+                exactEmail,
+                "aswanthkumarsamydurai@gmail.com",
+                htmlPage.evaluate().getContent(),
+                null
+              );
+    }
+    else {
+      sendMail(
+            "Owner based Monthly Finance Report",
+            "aswanthkumarsamydurai@gmail.com",
+            htmlPage.evaluate().getContent(),
+            null
+          );
+    }
+  }
+}
+
+function reminderForAssigningZero() {
+  var htmlBody = "Dear,<br><br>Please find the sheets missing with interest amount received and chit amount value for " + monthNames[date.getMonth()] + " " + date.getFullYear() + ".<br>", missingInterestBody = "<br><span style='font-weight: 'bold';'>Missing <i>Interest Amount Received</i> Sheets:</span><br><ol>", missingChitBody = "<br><span style='font-weight: 'bold';'>Missing <i>Chit Amount</i> Sheets:</span><br><ol>", addInterestInBody = false, addChitInBody = false;
+
+  workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])).forEach(sheet => {
+    var month = date.getMonth() + 3;
+
+    if(sheet.getRange(month,10,1,1).isBlank() && !sheet.getRange(month,9,1,1).isBlank()) {
+      addChitInBody = addChitInBody ? addChitInBody : true;
+      missingChitBody += "<li>" + sheet.getName() + "</li>";
+    }
+
+    if(sheet.getRange(month,7,1,1).isBlank()) {
+      addInterestInBody = addInterestInBody ? addInterestInBody : true;
+      missingInterestBody += "<li>" + sheet.getName() + "</li>";
+    }
+  });
+
+  if(addInterestInBody) {
+    missingInterestBody += "</ol>";
+    htmlBody += missingInterestBody;
+  }
+  if(addChitInBody) {
+    missingChitBody += "</ol>";
+    htmlBody += missingChitBody;
+  }
+
+  htmlBody += "<p style='color: gray; text-align: center;'>Disclaimer: It will auto assigned to zero, if you don't take any action in a day.</p>" + "<br><span style='font-weight: 'bold';'>Sincerely,<br>Team Finance Management</span>";
+
+  const threads = GmailApp.search('subject: "Missing Interest and Chit Amount"');
+  if(threads.length > 0) {
+    replyMail(
+                threads[0].getMessages(),
+                "myfamilyinfo@googlegroups.com",
+                htmlBody,
+                null
+              );
+  }
+  else {
+    sendMail(
+              "Missing Interest and Chit Amount",
+              "myfamilyinfo@googlegroups.com",
+              htmlBody,
+              null
+            );
+  }
+}
+
+function assignZeros() {
+  workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])).forEach(sheet => {
+    var month = date.getMonth() + 3, interestValue = sheet.getRange(month,7,1,1);
+
+    if(interestValue.isBlank()) {
+      interestValue.setValue("0");
+    }
+  });
+}
+
+function resetSheets() {
+  var isThisChitSheet, rowNumber, transactionDate, principle, interest, chitTerm, chitType,
+      totalActualInterestAmount = 0,
+      totalAmountReceived = 0,
+      totalChitAmount = 0,
+      totalCurrentBalance = 0,
+      hiddenSheets = [],
+      htmlBody = "Dear,<br><br>Please find the overview of interest amount & chit amount for the year of " + date.getFullYear() + ".<br><br><table border='1' style='width: 100%; border-collapse='collapse';'><thead><tr><th style='font-weight: bold; padding: 8px;'>Name</th><th style='font-weight: bold; padding: 8px;'>Total Actual Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Chit Amount</th><th style='font-weight: bold; padding: 8px;'>Balance</th></tr></thead><tbody>";
+
+  if(date.getMonth() === 11) {
+    //Backup Sheets
+    const originalSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    const clonedWorkbook= DriveApp.getFileById(originalSpreadsheet.getId()).makeCopy(originalSpreadsheet.getName() + " Backup");
+
+    //Unhide sheets to make it visible in the mail pdf attachment 
+    workbook.forEach(sheet => {
+      if(sheet.isSheetHidden()) {
+        hiddenSheets.push(sheet);
+        sheet.showSheet();
+      }
+    });
+
+    //Send Yearly Report Email
+    workbook.filter(sheet => !sheet.getName().toString().toLowerCase().includes(omitSheets[1])).forEach(sheet => {
+      var actualInterestAmount = Number(sheet.getRange("E15").getValue()),
+          amountReceived = Number(sheet.getRange("G15").getValue()),
+          chitAmount = Number(sheet.getRange("J15").getValue()),
+          currentBalance = Number(sheet.getRange("K15").getValue());
+      htmlBody += "<tr><th style='font-weight: bold; padding: 8px;'>" + sheet.getName() + "</th>";
+      htmlBody += "<th padding: 8px;'>" + actualInterestAmount + "</th>";
+      totalActualInterestAmount += actualInterestAmount;
+      htmlBody += "<th padding: 8px;'>" + amountReceived + "</th>";
+      totalAmountReceived += amountReceived;
+      htmlBody += "<th padding: 8px;'>" + chitAmount + "</th>";
+      totalChitAmount += chitAmount;
+      htmlBody += "<th padding: 8px;'>" + currentBalance + "</th></tr>";
+      totalCurrentBalance += currentBalance;
+    });
+
+    htmlBody += "<tr><th style='font-weight: bold; padding: 8px;'>Total</th>";
+    htmlBody += "<th style='font-weight: bold; padding: 8px;'>" + totalActualInterestAmount + "</th>";
+    htmlBody += "<th style='font-weight: bold; padding: 8px;'>" + totalAmountReceived + "</th>";
+    htmlBody += "<th style='font-weight: bold; padding: 8px;'>" + totalChitAmount + "</th>";
+    htmlBody += "<th style='font-weight: bold; padding: 8px;'>" + totalCurrentBalance + "</th></tr>";
+    htmlBody += "</tbody></table><br><b>" + date.getFullYear() + " Backup Sheet Url:</b> " + SpreadsheetApp.openById(clonedWorkbook.getId()).getUrl();
+    htmlBody += "<br><br><b><center>✨ Advance Happy New Year " + (date.getFullYear() + 1) + "!!! ✨</center></b><br><br><span>" + "Sincerely,<br>Team Finance Management</span>".bold();
+
+    const threads = GmailApp.search('subject: "Yearly Finance Report"');
+    if(threads.length > 0) {
+      replyMail(
+                  threads[0].getMessages(),
+                  "myfamilyinfo@googlegroups.com",
+                  htmlBody,
+                  [SpreadsheetApp.getActiveSpreadsheet().getAs(MimeType.PDF).setName(date.getFullYear() + " - Yearly Report.pdf")]
+                );
+    }
+    else {
+      sendMail(
+                "Yearly Finance Report",
+                "myfamilyinfo@googlegroups.com",
+                htmlBody,
+                [SpreadsheetApp.getActiveSpreadsheet().getAs(MimeType.PDF).setName(date.getFullYear() + " - Yearly Report.pdf")]
+              );
+    }
+
+    //Hide sheets after the email is sent
+    hiddenSheets.forEach(sheet => sheet.hideSheet());
+    
+    //Reset Sheets
+    workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])).forEach((sheet) => {
+      isThisChitSheet = false;
+      rowNumber = 2;
+
+      sheet.getRange(1,3,1,1).setValue(sheet.getRange(1,3,1,1).getValue().toString().replace(/\d+/g, '') + date.getFullYear());
+      transactionDate = sheet.getRange(14,2,1,1).getFormula();
+      principle = sheet.getRange(14,3,1,1).getValue();
+      interest = sheet.getRange(14,4,1,1).getValue();
+      
+      sheet.getRange(14,11,1,1).getValue() != "" ? sheet.getRange(3,6,1,1).setValue(sheet.getRange(14,11,1,1).getValue()) : sheet.getRange(3,6,1,1).setValue(0);
+
+      if(sheet.getRange(14,8,1,1).getValue() != "") {
+        isThisChitSheet = true;
+        chitTerm = Number(sheet.getRange(14,8,1,1).getValue());
+        chitType = sheet.getRange(14,9,1,1).getValue();
+      }
+      
+      sheet.getRange(3,7,12,4).clearContent();
+
+      sheet.getRange(3,2,12,1).getValues().forEach(() => {
+        ++rowNumber;
+        sheet.getRange(rowNumber,2,1,1).setFormula(transactionDate).setHorizontalAlignment("left");
+        sheet.getRange(rowNumber,3,1,1).setValue(principle).setHorizontalAlignment("center");
+        sheet.getRange(rowNumber,4,1,1).setValue(interest).setHorizontalAlignment("center");
+
+        if(isThisChitSheet) {
+          if(chitTerm === 20) {
+            chitTerm = 0;
+          }
+
+          sheet.getRange(rowNumber,8,1,1).setValue(++chitTerm).setHorizontalAlignment("center");
+          sheet.getRange(rowNumber,9,1,1).setValue(chitType).setHorizontalAlignment("center");
+          sheet.getRange(rowNumber,10,1,1).setValue("");
+        }
+      });
+    });
+  }
+}
+
+function refreshChitOverview() {
+  const chitSheetDetails = getAllChitSheetDetails(), totalColumns = chitOverviewSheet.getLastColumn() - 1, backupChitAmount = new Map();
+
+  for(var i = 2; i <= totalColumns + 1; i++) {
+    var chitName = chitOverviewSheet.getRange(1,i,1,1).getValue().toString().toLowerCase();
+
+    backupChitAmount.set(chitName, chitOverviewSheet.getRange(7,i,20,1).getValues());
+    chitOverviewSheet.getRange(1,i,29,1).clearContent();
+  }
+
+  chitSheetDetails.forEach(function(chitObj,columnIndex) {
+    chitOverviewSheet.getRange(1,columnIndex + 2,1,1).setValue(chitObj.name).setWrap(true).setVerticalAlignment("middle");
+    chitOverviewSheet.getRange(2,columnIndex + 2,1,1).setValue(chitObj.chitValue);
+    chitOverviewSheet.getRange(3,columnIndex + 2,1,1).setValue(chitObj.commissionPercentage);
+    chitOverviewSheet.getRange(4,columnIndex + 2,1,1).setValue(chitObj.auctionChit).insertCheckboxes();
+    chitOverviewSheet.getRange(5,columnIndex + 2,1,1).setValue(chitObj.whosChitIsThis.charAt(0)
+                      .toUpperCase() + chitObj.whosChitIsThis.slice(1))
+                      .setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(["Ashok","Aswanth","Samydurai","Sedippavun","Indumathi"]).setAllowInvalid(false).build());
+
+    backupChitAmount.forEach((value, key) => {
+      if(key === chitObj.name.toLowerCase()) {
+        value.forEach((chitAmount, index) => {
+          chitOverviewSheet.getRange(index + 7,columnIndex + 2,1,1).setValue(chitAmount);
+        });
+      }
+    });
+
+    chitOverviewSheet.getRange(28,columnIndex + 2,1,1).setFormula('=SUM(' + chitOverviewSheet.getRange(7, columnIndex + 2).getA1Notation() + ':' + chitOverviewSheet.getRange(26, columnIndex + 2).getA1Notation() + ')');
+    chitOverviewSheet.getRange(29,columnIndex + 2,1,1).setFormula('=' + chitOverviewSheet.getRange(2, columnIndex + 2).getA1Notation() + '*(' + chitOverviewSheet.getRange(3, columnIndex + 2).getA1Notation() + '/100)');
+    chitOverviewSheet.getRange(30,columnIndex + 2,1,1).setFormula('=IF(ISBLANK(' + chitOverviewSheet.getRange(1, columnIndex + 2).getA1Notation() + "),, " + chitOverviewSheet.getRange(2, columnIndex + 2).getA1Notation() + '-' + chitOverviewSheet.getRange(28, columnIndex + 2).getA1Notation() + '-' + chitOverviewSheet.getRange(29, columnIndex + 2).getA1Notation() + ")");
+  });
+
+  updateChitOverviewAmount();
+}
+
+function updateChitOverviewAmount() {
+  var chitSheetDetails = getAllChitSheetDetails();
+
+  chitSheetDetails.forEach(function(chitObj,index) {
+    const chitRow = workbook.find(sheet => sheet.getName().toLowerCase() === chitObj.name.toLowerCase()).getRange("A3:K14").getValues()
+                            .find(row => row[0].toString().toLowerCase() === monthNames[date.getMonth()].toLowerCase()),
+          overviewUpdate = chitOverviewSheet.getRange(Number(chitRow[7]) + 6,index + 2,1,1);
+    
+    chitOverviewSheet.getRange(1,index + 2,chitOverviewSheet.getLastRow(),1).setBackground(null);
+    overviewUpdate.setBackground("violet");
+
+    if(chitRow[8] !== "") {
+      overviewUpdate.setValue(chitRow[9]);
+      chitOverviewSheet.getRange(Number(chitRow[7]) + 7,index + 2,27 - Number(chitRow[7]) - 6,1).clearContent();
+    }
+  });
+}
+
+function sendInterestDueMail() {
+  const currMonth = date.getMonth(), currDate = date.getDate();
+  var htmlBody = "Dear,<br><br>Please find the today's interest due sheets.<br><br><table border='1' style='width: 100%; border-collapse='collapse';'><thead><tr><th style='font-weight: bold; padding: 8px;'>Name</th><th style='font-weight: bold; padding: 8px;'>Date</th><th style='font-weight: bold; padding: 8px;'>Principle</th><th style='font-weight: bold; padding: 8px;'>Interest</th><th style='font-weight: bold; padding: 8px;'>Actual Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Previous Month Balance</th><th style='font-weight: bold; padding: 8px;'>Total Balance(as of today)</th></tr></thead><tbody>", sendEmailFlag = false;
+
+  workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) &&
+                           !sheet.getName().toLowerCase().includes(omitSheets[1]) &&
+                           sheet.getRange(currMonth + 3,7,1,1).isBlank() &&
+                           sheet.getRange(currMonth + 3,8,1,1).isBlank()
+                )
+          .forEach((sheet) => {
+            const interestType = sheet.getRange(1,10,1,1).getValue(),
+                  transactionDate = new Date(sheet.getRange(currMonth + 3,2,1,1).getValue()),
+                  row = sheet.getRange(currMonth + 3,2,1,6).getValues().toString().split(",");
+
+            if(interestType === "Monthly" && transactionDate.getDate() === currDate) {
+              sendEmailFlag = true;
+
+              htmlBody += "<tr><td style='padding: 8px;'>" + sheet.getName() + "</td><td style='padding: 8px;'>" +
+                          row[0] + ", " + row[1] + "</td><td style='padding: 8px;'>" +
+                          row[2] + "</td><td style='padding: 8px;'>" +
+                          row[3] + "</td><td style='padding: 8px;'>" +
+                          row[4] + "</td><td style='padding: 8px;'>" +
+                          row[5] + "</td><td style='padding: 8px;'>" +
+                          Number(sheet.getRange("D16").getValue()).toFixed(2) + "</td></tr>";
+            }
+            else if(interestType === "Yearly" && transactionDate.getMonth() === currMonth && transactionDate.getDate() === currDate) {
+              sendEmailFlag = true;
+
+              htmlBody += "<tr><td style='padding: 8px;'>" + sheet.getName() + "</td><td style='padding: 8px;'>" +
+                          row[0] + ", " + row[1] + "</td><td>" +
+                          row[2] + "</td><td style='padding: 8px;'>" +
+                          row[3] + "</td><td style='padding: 8px;'>" +
+                          row[4] + "</td><td style='padding: 8px;'>" +
+                          row[5] + "</td><td style='padding: 8px;'>" +
+                          Number(sheet.getRange("D16").getValue()).toFixed(2) + "</td></tr>";
+            }
+          });
+
+  htmlBody += "</tbody></table><br>" + "Sincerely,<br>Team Finance Management".bold();
+  
+  if(sendEmailFlag) {
+    const threads = GmailApp.search('subject: "Interest Payment Due"');
+    if(threads.length > 0) {
+      replyMail(
+                threads[0].getMessages(),
+                "myfamilyinfo@googlegroups.com",
+                htmlBody,
+                null
+              );
+    }
+    else {
+      sendMail(
+            "Interest Payment Due",
+            "myfamilyinfo@googlegroups.com",
+            htmlBody,
+            null
+          );
+    }
+  }
+}
+
+/*function calcCurrBlnOfClosedSheets(sheet) {
+  const currMonth = date.getMonth();
+
+  var newCurrBlnce = Number(sheet.getRange(currMonth + 3,3,1,1).getValue()) + Number(sheet.getRange(currMonth + 3,5,1,1).getValue()) + Number(sheet.getRange(currMonth + 3,6,1,1).getValue()) - Number(sheet.getRange(currMonth + 3,7,1,1).getValue());
+
+  if(sheet.getRange(currMonth + 3,11,1,1).getValue() < newCurrBlnce) {
+    sheet.getRange(currMonth + 3,11,1,1).setValue(newCurrBlnce);
+  }
+  
+  if(11 - currMonth > 0) {
+    sheet.getRange(currMonth + 4,2,11 - currMonth,6).clearContent();
+    sheet.getRange(currMonth + 4,11,11 - currMonth,1).clearContent();
+  }
+}*/
+
+function sendInterestProfitMail(sheet) {
+  const currMonth = date.getMonth(), totalDays = Math.floor((Math.abs(date - new Date(sheet.getRange(currMonth + 3,2,1,1).getValue()))) / (1000 * 60 * 60 * 24));
+
+  var htmlBody = "Dear,<br><br>Please find <b><i>" + sheet.getName().replace("Closed ", "") + "'s </i></b>interest profit/loss details below.<br>";
+
+  htmlBody += "<br><b>Transaction Date:</b> " + sheet.getRange(currMonth + 3,2,1,1).getValue();
+  htmlBody += "<br><b>Principal:</b> " + sheet.getRange(currMonth + 3,3,1,1).getValue();
+  htmlBody += "<br><b>Amount to be received:</b> " + (Number(sheet.getRange(currMonth + 3,5,1,1).getValue()) + Number(sheet.getRange(currMonth + 3,6,1,1).getValue()));
+  htmlBody += "<br><b>Actual Amount received:</b> " + (Number(sheet.getRange(currMonth + 3,7,1,1).getValue()) - Number(sheet.getRange(currMonth + 3,3,1,1).getValue()));
+  if(Number(sheet.getRange(currMonth + 3,11,1,1).getValue()) > 0) {
+    htmlBody += "<br><span style='color: red'><b>Loss Amount: ";
+  }
+  else {
+    htmlBody += "<br><span style='color: green'><b>Profit Amount: ";
+  }
+  htmlBody += sheet.getRange(currMonth + 3,11,1,1).getValue() + "</b></span>";
+  htmlBody += "<br><br><b>Imaginary Scenarios(Daywise):</b>";
+  htmlBody += "<br><table border='1' style='width: 100%; border-collapse='collapse';'><thead><tr><th style='font-weight: bold; padding: 8px;'>Title</th><th style='font-weight: bold; padding: 8px;'>Result</th></tr></thead><tbody>";
+  htmlBody += "<tr><td style='padding: 8px;'>Total Days</td><td style='padding: 8px;'>" + totalDays + "</td></tr>";
+  htmlBody += "<tr><td style='padding: 8px;'>Total Actual Interest Amount</td><td style='padding: 8px;'>" + (Number(totalDays) * ((Number(sheet.getRange(currMonth + 3,3,1,1).getValue()) * (Number(sheet.getRange(currMonth + 3,4,1,1).getValue()) / 100)) / 30)).toFixed(2) + "</td></tr></tbody></table>";
+  htmlBody += "<br><br>" + "Sincerely,<br>Team Finance Management".bold();
+
+  const threads = GmailApp.search('subject: "Interest Profit Details"');
+  if(threads.length > 0) {
+    replyMail(
+              threads[0].getMessages(),
+              "myfamilyinfo@googlegroups.com",
+              htmlBody,
+              null
+            );
+  }
+  else {
+    sendMail(
+            "Interest Profit Details",
+            "myfamilyinfo@googlegroups.com",
+            htmlBody,
+            null
+          );
+  }
+}
+
+function sendMailToCloseSheets() {
+  const currMonth = date.getMonth();
+  
+  var htmlBody = "Dear,<br><br>", sendEmailFlag = false,
+      closedSheetList = "", approveSheetList = "";
+
+  workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[1]) && !sheet.getRange(currMonth + 3,7,1,1).isBlank() && sheet.getRange(currMonth + 3,8,1,1).isBlank() && sheet.getRange(currMonth + 3,7,1,1).getValue() >= sheet.getRange(currMonth + 3,3,1,1).getValue()).forEach((sheet) => {
+    if(sheet.getRange("F18").getValue() === "Pending for Approval" && sheet.getRange("D19").getValue() !== Utilities.formatDate(new Date(), "GMT+1", "dd/MM/yyyy")) {
+      approveSheetList += "<li><a href=https://docs.google.com/spreadsheets/d/1m588pqigOIbbjEqgKLBLxXenyv_4rgG1EjFYC_hA-0Y/edit#gid=" + sheet.getSheetId() + ">" + sheet.getName() + "</a></li></ol>";
+      sheet.getRange("D19").setValue(Utilities.formatDate(new Date(), "GMT+1", "dd/MM/yyyy")).setHorizontalAlignment("center");
+    }
+    else if(sheet.getRange("F18").isBlank() && !sheet.getName().toLowerCase().includes(omitSheets[0])) {
+      closedSheetList += "<li><a href=https://docs.google.com/spreadsheets/d/1m588pqigOIbbjEqgKLBLxXenyv_4rgG1EjFYC_hA-0Y/edit#gid=" + sheet.getSheetId() + ">" + sheet.getName() + "</a></li></ol>";
+      sheet.setName("Closed " + sheet.getName());
+      if(sheet.getRange("D18").isBlank()) {
+        sheet.getRange("D18").setFormula('=TEXT(DATE(' + date.getFullYear() + ',' + (Number(date.getMonth()) + 1) + ',' + date.getDate() + '),"mmm dd, yyyy")');
+      }
+      sheet.getRange("F18").setValue("Pending for Approval");
+    }
+    
+    /*if(sheet.getRange("F18").getValue() === "Pending for Approval") {
+      calcCurrBlnOfClosedSheets(sheet);
+    }*/
+
+    if(sheet.getRange("F18").getValue() === "Approved" && !sheet.getRange("F18").getValue() !== "Mail Sent") {
+      sendInterestProfitMail(sheet);
+      sheet.getRange("F18").setValue("Mail Sent");
+    }
+  });
+
+  if(closedSheetList != "") {
+    sendEmailFlag = true;
+    htmlBody += "<b><u>Closed Sheets</u></b><br><br>The following sheets were closed,<br><ol>" + closedSheetList;
+  }
+  if(approveSheetList != "") {
+    sendEmailFlag = true;
+
+    if(closedSheetList != "") {
+      htmlBody += "<br><br>";
+    }
+
+    htmlBody += "<b><u>Approval Pending Sheets</u></b><br><br><a href='mailto:ashokkumar091094@gmail.com'>Ashok</a>/<a href='mailto:aswanthkumarsamydurai@gmail.com'>Aswanth</a>, Verify all the details in the sheet, and please <b>Approve</b> each of the following sheets.<br><ol>" + approveSheetList;
+  }
+
+  htmlBody += "<b>**The sheet closed date was automatically populated as today (if not filled manually already) for all the above sheets; change the date if required.**</b><br><br>Sincerely,<br>Team Finance Management".bold();
+
+  if(sendEmailFlag) {
+    const threads = GmailApp.search('subject: "Action Required: Closed Sheets"');
+    if(threads.length > 0) {
+      replyMail(
+              threads[0].getMessages(),
+              "myfamilyinfo@googlegroups.com",
+              htmlBody,
+              null
+            );
+    }
+    else {
+      sendMail(
+            "Action Required: Closed Sheets",
+            "myfamilyinfo@googlegroups.com",
+            htmlBody,
+            null
+          );
+    }
+  }
+}
+
+function compareHeaderWithName() {
+  var htmlBody = "Dear,<br><br>Please change the header(first row) for the following sheets.<br><ol>", sendEmailFlag = false;
+
+  workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[1])).forEach((sheet) => {
+    if(!sheet.getRange(1,3,1,1).getValue().toString().toLowerCase().includes(sheet.getName().toLowerCase().split("-")[0].replace("closed", "").trim())) {
+      sendEmailFlag = true;
+      htmlBody += "<li><a href=https://docs.google.com/spreadsheets/d/1m588pqigOIbbjEqgKLBLxXenyv_4rgG1EjFYC_hA-0Y/edit#gid=" + sheet.getSheetId() + ">" + sheet.getName() + "</a></li>";
+    }
+  });
+
+  if(sendEmailFlag) {
+    const threads = GmailApp.search('subject: "Mismatch between Sheet Name and Header"');
+    if(threads.length > 0) {
+      replyMail(
+                threads[0].getMessages(),
+                "aswanthkumarsamydurai@gmail.com",
+                htmlBody,
+                null
+              );
+    }
+    else {
+      sendMail(
+              "Mismatch between Sheet Name and Header",
+              "aswanthkumarsamydurai@gmail.com",
+              htmlBody,
+              null
+            );
+    }
+  }
+}
+
+function estimatedChitAmount() {
+  const chitDetails = getAllChitSheetDetails(), currMonth = monthNames[date.getMonth()];
+  var estimatedDataArr = [], organisers = [], uniqueOrganisers = new Set(), grandTotal = 0, sediWithdrawAmt = 0;
+
+  chitDetails.forEach(chit => {
+    organisers.push(chit.name);
+    uniqueOrganisers.add(chit.name.toLowerCase().split("-")[0].trim());
+  });
+
+  owners.forEach(owner => {
+    var estimatedDataObj = {}, organiserDetailArr = [], ownerTotal = 0;
+    estimatedDataObj.name = owner.charAt(0).toUpperCase() + owner.slice(1);
+
+    uniqueOrganisers.forEach(organiser => {
+      var organiserDetailObj = {}, amountDataArr = [], totalLastChit  = 0, totalCurrChit = 0, totalInterest = 0, totalPayableAmount = 0;
+
+      chitDetails.filter(chitObj => chitObj.whosChitIsThis.toLowerCase() === owner.toLowerCase() && chitObj.name.toLowerCase().split("-")[0].trim() === organiser.toLowerCase()).forEach(chitObj => {
+        organiserDetailObj.name = organiser.replace(/\b\w/g, (match) => match.toUpperCase());
+        var chitRow = workbook.find(sheet => sheet.getName().toLowerCase() === chitObj.name.toLowerCase()).getRange("A3:K14").getValues().find(row => row[0].toString().toLowerCase() === monthNames[date.getMonth()].toLowerCase());
+
+        var amountDataObj = {};
+        
+        amountDataObj.chitTerm = Number(chitRow[7]);
+        amountDataObj.lastChit = Number(chitRow[9]);
+
+        amountDataObj.lastChit = Number(chitOverviewSheet.getRange(amountDataObj.chitTerm + 5,organisers.findIndex(name => name.toLowerCase() === chitObj.name.toLowerCase()) + 2,1,1).getValue());
+        
+        if(chitObj?.auctionChit) {
+          amountDataObj.currChit = amountDataObj.lastChit + 250;
+        }
+        else {
+          const currChitArr = JSON.parse(getChitTermAmount(JSON.stringify(organiser), JSON.stringify(chitRow[8])));
+
+          amountDataObj.currChit = Number(currChitArr[amountDataObj.chitTerm]);
+        }
+        //}
+        amountDataObj.interest = Number(chitRow[4]);
+        amountDataObj.payableAmount = amountDataObj.interest - amountDataObj.currChit;
+        amountDataArr.push(amountDataObj);
+        totalLastChit += amountDataObj.lastChit;
+        totalCurrChit += amountDataObj.currChit;
+        totalInterest += amountDataObj.interest;
+        totalPayableAmount += amountDataObj.payableAmount;
+      });
+      organiserDetailObj.amountData = amountDataArr;
+      organiserDetailObj.totalLastChit = totalLastChit;
+      organiserDetailObj.totalCurrChit = totalCurrChit;
+      organiserDetailObj.totalInterest = totalInterest;
+      organiserDetailObj.totalPayableAmount = totalPayableAmount;
+      organiserDetailObj.subTotal = organiserDetailObj.totalInterest - organiserDetailObj.totalCurrChit;
+      ownerTotal += organiserDetailObj.subTotal;
+      organiserDetailArr.push(organiserDetailObj);
+    });
+    estimatedDataObj.organiserDetail = organiserDetailArr;
+    estimatedDataObj.ownerTotal = ownerTotal;
+    grandTotal += estimatedDataObj.ownerTotal;
+    if(owner.toLowerCase() === "ashok" || owner.toLowerCase() === "aswanth") {
+      sediWithdrawAmt += ownerTotal;
+    }
+    estimatedDataArr.push(estimatedDataObj);
+  });
+
+  var htmlPage;
+  htmlPage = HtmlService.createTemplateFromFile("EstimatedChitAmountMail");
+  if(date.getMonth() === 0) {
+    htmlPage.lastMonth = monthNames[monthNames.length - 1];
+  }
+  else {
+    htmlPage.lastMonth = monthNames[date.getMonth() - 1];
+  }
+  htmlPage.currMonth = currMonth;
+  htmlPage.estimatedDataArr = estimatedDataArr;
+  htmlPage.grandTotal = grandTotal;
+  htmlPage.sediWithdrawAmt = sediWithdrawAmt;
+  htmlPage.dateAndTime = date.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+  
+  const threads = GmailApp.search('subject: "Estimated Chit Amount"');
+  if(threads.length > 0) {
+    replyMail(
+      threads[0].getMessages(),
+      "myfamilyinfo@googlegroups.com",
+      //"aswanthkumarsamydurai@gmail.com",
+      htmlPage.evaluate().getContent(),
+      null
+    );
+  }
+  else {
+    sendMail(
+      "Estimated Chit Amount",
+      "myfamilyinfo@googlegroups.com",
+      //"aswanthkumarsamydurai@gmail.com",
+      htmlPage.evaluate().getContent(),
+      null
+    );
+  }
+}
+
+function sendChitProfitMail() {
+  var month = date.getMonth() + 1, year = date.getFullYear();
+
+  if(date.getDate() == (month == 2 ? year&3 || !(year%25) && year&15 ? 28 : 29 : 30 + (month + (month>>3) & 1))) {
+    var endingChitsIndex = [];
+
+    chitOverviewSheet.getRange(26,2,1,chitOverviewSheet.getLastColumn()).getBackgrounds()[0].forEach(function(cell, index) {
+      const chit = chitOverviewSheet.getRange(1,index + 2,1,1).getValue();
+
+      if(cell.toString().toLowerCase() === "#ee82ee" && chitOverviewSheet.getRange(26,index + 2,1,1) !== "" &&  chit !== "") {
+        endingChitsIndex.push(index + 2);
+      }
+    });
+
+    if(endingChitsIndex.length > 0) {
+      var htmlBody = "Dear,<br><br>The following chits are ending in " + monthNames[date.getMonth()] + " " + date.getFullYear() + ". Please find its profit details below.<center><h3>Chit Details</h3></center>", chitName;
+
+      endingChitsIndex.forEach(index => {
+        chitName = chitOverviewSheet.getRange(1,index,1,1).getValue();
+
+        var organiser = chitName.split("-")[0].trim(), type = chitOverviewSheet.getRange(4,index,1,1).getValue() === true ? "Auction" : "Non-Auction",
+            paidChitAmt = chitOverviewSheet.getRange(7,index,20,1).getValues().flat(),
+            totalPaidAmt = chitOverviewSheet.getRange(28,index,1,1).getValue().toFixed(2),
+            profitAmt = chitOverviewSheet.getRange(30, index, 1, 1).getValue(),
+            interestForChitAmt_008Per = paidChitAmt.map((value, index) => Number((value * 0.008 * (paidChitAmt.length - index)).toFixed(2))),
+            interestForChitAmt_009Per = paidChitAmt.map((value, index) => Number((value * 0.009 * (paidChitAmt.length - index)).toFixed(2))),
+            interestForChitAmt_100Per = paidChitAmt.map((value, index) => Number((value * 0.01 * (paidChitAmt.length - index)).toFixed(2))),
+            interestForChitAmt_125Per = paidChitAmt.map((value, index) => Number((value * 0.0125 * (paidChitAmt.length - index)).toFixed(2))),
+            interestForChitAmt_Approximate, i;
+        
+        htmlBody += "<b><i><u>" + chitName + "</u></i></b>";
+        htmlBody += "<br><br><b>Owner:</b> " + chitOverviewSheet.getRange(5,index,1,1).getValue();
+        htmlBody += "<br><b>Organiser:</b> " + organiser;
+        htmlBody += "<br><b>Value:</b> " + chitOverviewSheet.getRange(2,index,1,1).getValue();
+        htmlBody += "<br><b>Type:</b> " + type;
+        htmlBody += "<br><b>Commission Percentage:</b> " + chitOverviewSheet.getRange(3,index,1,1).getValue();
+        htmlBody += "<br><b>Commission Amount:</b> " + chitOverviewSheet.getRange(29,index,1,1).getValue();
+        htmlBody += "<br><b>Paid Amount:</b> [" + paidChitAmt.join(", ");
+        htmlBody += "]<br><b>Total Paid Amount:</b> " + totalPaidAmt;
+        htmlBody += "<br><b>Profit:</b> " + profitAmt;
+
+        for (i = 80; i < 100; i += 0.001) {
+          let profitSum = paidChitAmt.reduce((acc, value, index) => 
+            acc + value * (i / 10000) * (paidChitAmt.length - index), 0
+          );
+
+          if (Math.abs(profitAmt - profitSum) < 1) {
+            interestForChitAmt_Approximate = paidChitAmt.map((value, index) => Number((value * (i /10000) * (paidChitAmt.length - index)).toFixed(2)))
+            htmlBody += `<br><b>Profit Interest Percentage(approximately):</b> ${(i / 100).toFixed(5)}%`;
+            break;
+          }
+        }
+        
+        htmlBody += "<br><br><b>Imaginary Scenarios:</b>"
+        htmlBody += "<br><table border='1' style='width: 100%; border-collapse='collapse';'><thead><tr><th style='font-weight: bold; padding: 8px;'>Chit Term</th><th style='font-weight: bold; padding: 8px;'>Paid Amount</th><th cellspacing='10' style='font-weight: bold; padding: 8px;'>" + i.toFixed(3) + "% Interest</th><th style='font-weight: bold; padding: 8px;'>0.8% Interest</th><th style='font-weight: bold; padding: 8px;'>0.9% Interest</th><th style='font-weight: bold; padding: 8px;'>1% Interest</th><th style='font-weight: bold; padding: 8px;'>1.25% Interest</th></tr></thead><tbody>";
+        
+        for(var i = 0; i < 20; i++) {
+          htmlBody += "<tr><td style='padding: 8px;'>" + (i + 1) + "</td>";
+          htmlBody += "<td style='padding: 8px;'>" + paidChitAmt[i] + "</td>";
+          htmlBody += "<td cellspacing='10' style='padding: 8px;'>" + interestForChitAmt_Approximate[i] + "</td>";
+          htmlBody += "<td style='padding: 8px;'>" + interestForChitAmt_008Per[i] + "</td>";
+          htmlBody += "<td style='padding: 8px;'>" + interestForChitAmt_009Per[i] + "</td>";
+          htmlBody += "<td style='padding: 8px;'>" + interestForChitAmt_100Per[i] + "</td>";
+          htmlBody += "<td style='padding: 8px;'>" + interestForChitAmt_125Per[i] + "</td></tr>";
+        }
+        
+        htmlBody += "<tr><td style='font-weight: bold; padding: 8px;'>Total</td>";
+        htmlBody += "<td style='font-weight: bold; padding: 8px;'>" + totalPaidAmt + "</td>";
+        htmlBody += "<td cellspacing='10' style='font-weight: bold; padding: 8px;'>" + interestForChitAmt_Approximate.reduce((acc, curr) => acc + curr, 0).toFixed(2) + "</td>";
+        htmlBody += "<td style='font-weight: bold; padding: 8px;'>" + interestForChitAmt_008Per.reduce((acc, curr) => acc + curr, 0).toFixed(2) + "</td>";
+        htmlBody += "<td style='font-weight: bold; padding: 8px;'>" + interestForChitAmt_009Per.reduce((acc, curr) => acc + curr, 0).toFixed(2) + "</td>";
+        htmlBody += "<td style='font-weight: bold; padding: 8px;'>" + interestForChitAmt_100Per.reduce((acc, curr) => acc + curr, 0).toFixed(2) + "</td>";
+        htmlBody += "<td style='font-weight: bold; padding: 8px;'>" + interestForChitAmt_125Per.reduce((acc, curr) => acc + curr, 0).toFixed(2) + "</td></tr>";
+
+        htmlBody += "</tbody></table><br><hr>";
+      });
+
+      htmlBody += "<br>" + "Sincerely,<br>Team Finance Management".bold();
+
+      const threads = GmailApp.search('subject: "Chit Profit Details"');
+      if(threads.length > 0) {
+        replyMail(
+                threads[0].getMessages(),
+                "myfamilyinfo@googlegroups.com",
+                htmlBody,
+                null
+              );
+      }
+      else {
+        sendMail(
+                "Chit Profit Details",
+                "myfamilyinfo@googlegroups.com",
+                htmlBody,
+                null
+              );
+      }
+    }
+  }
+}
+
+//WebApp Code Changes Start
+const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+
+function doGet() {
+  return HtmlService.createTemplateFromFile('WebPage').evaluate().setTitle("FFM");
+}
+
+function getSheetNames() {
+  const data = {
+          sheetNames: [],
+          userFirstName: ""
+        },
+        formatter = new Intl.NumberFormat('en-IN', {
+          style: 'currency',
+          currency: 'INR',
+          minimumFractionDigits: 0,
+          maximumFractionDigits: 2
+        });
+
+  workbook.filter(sheet => !sheet.getName().toString().toLowerCase().includes("omit"))
+              .forEach(function(sheet) {
+                var sheetDetailObj = {};
+
+                sheetDetailObj.name = sheet.getName().replace("Closed", "").trim().split(" - ")[0] + " - " + formatter.format(sheet.getRange("C14").getValue().toString()) + " & " + sheet.getName();
+                sheetDetailObj.isThisChitSheet = sheet.getRange(date.getMonth() + 3, 8, 1, 1).getValue() ? true : false;
+                sheetDetailObj.owner = sheet.getRange("B1").getValue();
+
+                data.sheetNames.push(sheetDetailObj);
+              });
+
+  data.userFirstName = Session.getActiveUser().getEmail().slice(0,4).toLowerCase();
+
+  return JSON.stringify(data);
+}
+
+function getSheetData(sheetName) {
+  var sheet = spreadsheet.getSheetByName(sheetName);
+  
+  if(!sheet) return [];
+
+  return JSON.stringify(sheet.getDataRange().getValues());
+}
+
+function getSheetDataWithBackgrounds(sheetName) {
+  const sheet = spreadsheet.getSheetByName(sheetName);
+  
+  if(!sheet) return [];
+
+  const range = sheet.getDataRange(),
+      values = range.getValues(),
+      backgrounds = range.getBackgrounds();
+  
+  var data = [];
+
+  for (var i = 0; i < values.length; i++) {
+    var row = [];
+    
+    for (var j = 0; j < values[i].length; j++) {
+      row.push({
+        value: values[i][j],
+        background: backgrounds[i][j]
+      });
+    }
+    data.push(row);
+  }
+  console.log(data);
+  return JSON.stringify(data);
+}
+
+function saveEditedData(sheetName, data) {
+  const sheet = spreadsheet.getSheetByName(sheetName);
+
+  if(sheet) {
+    var anythingToSave = false;
+
+    try {
+      sheet.getRange("A3:K14").getValues().forEach((row, rowIndex) => {
+        if(row[0] === data[0]) {
+          data.forEach((newValue, columnIndex) => {
+            if(columnIndex + 1 !== 1 && columnIndex + 1 !== 5 && columnIndex + 1 !== 6 && columnIndex + 1 !== 11) {
+              if(sheet.getRange(rowIndex + 3, columnIndex + 1, 1, 1).getValue() != newValue) {
+                if(columnIndex + 1 !== 2) {
+                  sheet.getRange(rowIndex + 3, columnIndex + 1, 1, 1).setValue(newValue);
+                }
+                else {
+                  var transactionDate = new Date(Date.parse(newValue));
+
+                  sheet.getRange(rowIndex + 3, columnIndex + 1, 1, 1).setFormula('=TEXT(DATE(' + transactionDate.getFullYear() + ',' + (transactionDate.getMonth() + 1) + ',' + transactionDate.getDate() + '),"mmm dd, yyyy")');
+                }
+                anythingToSave = true;
+
+                if(columnIndex + 1 === 3 || columnIndex + 1 === 4 || columnIndex + 1 === 9) {
+                  for(var i = rowIndex + 4; i <= 14; i++) {
+                    sheet.getRange(i, columnIndex + 1, 1, 1).setValue(newValue);
+                  }
+                }
+                else if(columnIndex + 1 === 2) {
+                  var transactionDate = new Date(Date.parse(newValue));
+
+                  for(var i = rowIndex + 4; i <= 14; i++) {
+                    sheet.getRange(i, columnIndex + 1, 1, 1).setValue('=TEXT(DATE(' + transactionDate.getFullYear() + ',' + (transactionDate.getMonth() + 1) + ',' + transactionDate.getDate() + '),"mmm dd, yyyy")');
+                  }
+                }
+                else if(columnIndex + 1 === 8 && newValue) {
+                  var chitTerm = newValue;
+
+                  for(var i = rowIndex + 4; i <= 14; i++) {
+                    if(chitTerm > 19) {
+                      chitTerm = 0;
+                    }
+
+                    sheet.getRange(i, columnIndex + 1, 1, 1).setValue(++chitTerm);
+                  }
+                }
+              }
+            }
+          });
+        }
+      });
+
+      if(anythingToSave == true) return "Success - Data saved successfully";
+      return "Error - Nothing to save";
+    }
+    catch(e) {
+      return "Error - occurred while saving data - " + e;
+    }
+  }
+
+  return "Error - Unable to find sheet";
+}
+
+function createNewSheet(inputData) {
+  const newSheetData = Object.create(JSON.parse(inputData));
+  
+  try {
+    const matchingSheetNames = JSON.parse(getSheetNames()).filter(sheetName => 
+                                sheetName.name.toString().toLowerCase().split(" & ")[1].split(" - ")[0] === newSheetData.buyer_OrganiserDetails.name.toString().toLowerCase()
+                              );
+
+    var sheet = spreadsheet.getSheetByName("Omit Template"),
+        copiedSheet = sheet.copyTo(spreadsheet),
+        transactionDate = new Date(newSheetData.date),
+        foundMonth = false,
+        chitTerm = 1;
+    
+    if(matchingSheetNames) {
+      copiedSheet.setName(newSheetData.buyer_OrganiserDetails.name.toString().slice(0, 1).toUpperCase() + newSheetData.buyer_OrganiserDetails.name.toString().slice(1) + ' - ' + (matchingSheetNames.length + 1));
+    }
+    else {
+      copiedSheet.setName(newSheetData.buyer_OrganiserDetails.name.toString().slice(0, 1).toUpperCase() + newSheetData.buyer_OrganiserDetails.name.toString().slice(1));
+    }
+
+    copiedSheet.getRange("B1").setValue(newSheetData.owner);
+
+    if(newSheetData.owner.toString().toLowerCase().includes("ashok")) {
+      copiedSheet.setTabColor("red");
+    }
+    else if(newSheetData.owner.toString().toLowerCase().includes("aswanth")) {
+      copiedSheet.setTabColor("green");
+    }
+    else if(newSheetData.owner.toString().toLowerCase().includes("sedippavun")) {
+      copiedSheet.setTabColor("yellow");
+    }
+    else if(newSheetData.owner.toString().toLowerCase().includes("indumathi")) {
+      copiedSheet.setTabColor("orange");
+    }
+
+    copiedSheet.getRange("C1").setValue(newSheetData.buyer_OrganiserDetails.name + " " + newSheetData.buyer_OrganiserDetails.livingarea + " - " + date.getFullYear());
+    copiedSheet.getRange("I18").setValue(newSheetData.buyer_OrganiserDetails?.contactnumber || "");
+    copiedSheet.getRange("I19").setValue(newSheetData.buyer_OrganiserDetails?.email || "");
+
+    if("interestDetails" in newSheetData) {
+      copiedSheet.getRange("J1").setValue(newSheetData.interestDetails.interesttype);
+    }
+
+    if("chitDetails" in newSheetData) {
+      copiedSheet.getRange("J16").setValue(!newSheetData.chitDetails.hasOwnProperty("chitTermAmount"));
+      copiedSheet.getRange("I17").setValue(newSheetData.chitDetails.chitcommissionpercentage);
+    }
+
+    copiedSheet.showSheet();
+
+    copiedSheet.getRange("A3:K14").getValues().forEach((row, rowIndex) => {
+      if(row[0] === transactionDate.toLocaleString('default', { month: 'long' }) || foundMonth) {
+        foundMonth = true;
+
+        if("interestDetails" in newSheetData) {
+          copiedSheet.getRange(rowIndex + 3, 2, 1, 1).setFormula('=TEXT(DATE(' + transactionDate.getFullYear() + ',' + (transactionDate.getMonth() + 1) + ',' + transactionDate.getDate() + '),"mmm dd, yyyy")');
+          copiedSheet.getRange(rowIndex + 3, 3, 1, 1).setValue(newSheetData.interestDetails.principal);
+          copiedSheet.getRange(rowIndex + 3, 4, 1, 1).setValue(newSheetData.interestDetails.interest);
+        }
+
+        if("chitDetails" in newSheetData) {
+          if(chitTerm > newSheetData.chitDetails.chitduration) {
+            chitTerm = 1;
+          }
+
+          copiedSheet.getRange(rowIndex + 3, 8, 1, 1).setValue(chitTerm++);
+          copiedSheet.getRange(rowIndex + 3, 9, 1, 1).setValue(newSheetData.chitDetails.chittype);
+        }
+      }
+    });
+
+    if("chitDetails" in newSheetData && "chitTermAmount" in newSheetData.chitDetails) {
+      const chitInputs = spreadsheet.getSheetByName("Omit Auction Chit Inputs");
+      var columnInd = -1;
+
+      chitInputs.getDataRange().getValues().forEach(row => {
+        row.forEach((column, columnIndex) => {
+          if(column === newSheetData.buyer_OrganiserDetails.name) {
+            columnInd = columnIndex;
+          }
+        });
+      });
+
+      if(columnInd === -1) {
+        columnInd = 1;
+        chitInputs.insertColumnBefore(2);
+        chitInputs.getRange("B1:B").clearContent();
+        chitInputs.getRange("B1").setValue(newSheetData.buyer_OrganiserDetails.name);
+        chitInputs.getRange("B2").setValue(newSheetData.chitDetails.chittype);
+        chitInputs.getRange("B25").setFormula("=SUM(B4:B23)");
+      }
+
+      for(let i = 4; i <= 23; i++) {
+        var cell = chitInputs.getRange(i, columnInd + 1, 1, 1),
+            val = newSheetData.chitDetails.chitTermAmount[i - 4];
+        
+        if(cell.getValue() !== val) {
+          cell.setValue(val);
+        }
+      }
+    }
+
+    //Sort Sheets based on its name
+    var sortedSheets = SpreadsheetApp.getActiveSpreadsheet().getSheets()
+                      .filter(
+                        sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) &&
+                        !sheet.getName().toLowerCase().includes(omitSheets[1])
+                      ).slice().sort((a, b) =>
+                        a.getName().localeCompare(b.getName())
+                      );
+
+    for (var i = 0; i < sortedSheets.length; i++) {
+      spreadsheet.setActiveSheet(sortedSheets[i]);
+      spreadsheet.moveActiveSheet(i + 1);
+    }
+
+    return "Success - Data inserted successfully";
+  }
+  catch(e) {
+    console.log(e);
+    return "Error - The following error occurred when saving the data: " + e;
+  }
+}
+
+function submitGoldData(newSheetData) {
+  newSheetData = JSON.parse(newSheetData);
+  
+  try {
+    var sheet = spreadsheet.getSheetByName("Omit Gold Overview"),
+        lastEmptyRow;
+    
+    sheet.getDataRange().getValues().forEach((row, rowIndex) => {
+      if(!lastEmptyRow && (row[0] === "" || row[0] === null)) {
+        lastEmptyRow = rowIndex;
+      }
+    });
+
+    sheet.getRange(lastEmptyRow + 1, 1, 1, 1).setValue(lastEmptyRow + 1);
+    sheet.getRange(lastEmptyRow + 1, 2, 1, 1).setValue(newSheetData.golddate);
+    sheet.getRange(lastEmptyRow + 1, 3, 1, 1).setValue(newSheetData.type);
+    sheet.getRange(lastEmptyRow + 1, 4, 1, 1).setValue(newSheetData.owner);
+    sheet.getRange(lastEmptyRow + 1, 5, 1, 1).setValue(newSheetData.carat);
+    sheet.getRange(lastEmptyRow + 1, 6, 1, 1).setValue(newSheetData.gram);
+    sheet.getRange(lastEmptyRow + 1, 7, 1, 1).setValue(newSheetData.price);
+
+    return "Success - Data inserted successfully";
+  }
+  catch(e) {
+    console.log(e);
+    return "Error - The following error occurred when saving the data: " + e;
+  }
+}
+
+function deleteGoldTransaction(rowNumber) {
+  try {
+    var sheet = spreadsheet.getSheetByName("Omit Gold Overview"),
+        matchRowNumber;
+
+    sheet.getDataRange().getValues().forEach((row, rowIndex) => {
+      if(!matchRowNumber && row[0] == rowNumber) {
+        matchRowNumber = rowIndex;
+      }
+    });
+
+    sheet.getRange(matchRowNumber + 1, 1, 1, 1).setValue("");
+    sheet.getRange(matchRowNumber + 1, 2, 1, 1).setValue("");
+    sheet.getRange(matchRowNumber + 1, 3, 1, 1).setValue("");
+    sheet.getRange(matchRowNumber + 1, 4, 1, 1).setValue("");
+    sheet.getRange(matchRowNumber + 1, 5, 1, 1).setValue("");
+    sheet.getRange(matchRowNumber + 1, 6, 1, 1).setValue("");
+    sheet.getRange(matchRowNumber + 1, 7, 1, 1).setValue("");
+
+    return "Success - Delete successful";
+  }
+  catch(e) {
+    console.log(e);
+    return "Error - The following error occurred when deleting the transaction: " + e;
+  }
+}
+
+function getChitTermAmount(columnName, value) {
+  const data = spreadsheet.getSheetByName("Omit Auction Chit Inputs").getDataRange().getValues(),
+        headerRows = data.slice(0, 2);
+  
+  var colIndex = -1;
+        
+  for(let col = 0; col < headerRows[0].length; col++) {
+    if(
+      headerRows[0][col].toString().toLowerCase().trim() == columnName &&
+      Number(headerRows[1][col]) == Number(value)) {
+      colIndex = col;
+    }
+  };
+
+  if (colIndex === -1) {
+    return (JSON.stringify("Error - No match found"));
+  }
+
+  return JSON.stringify(data.slice(2).map(row => row[colIndex]));
+}
+
+function approveSheet(closedDate, sheetName) {
+  try {
+    const date = new Date(closedDate),
+          formattedDate = `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`;
+    
+    var sheet = spreadsheet.getSheetByName(sheetName);
+
+    if(formattedDate != sheet.getRange("D18").getValue()) {
+      sheet.getRange("D18").setValue(formattedDate);
+    }
+
+    sheet.getRange("F18").setValue("Approved");
+
+    return "Success - Approve successful";
+  }
+  catch(e) {
+    console.log(e);
+    return "Error - The following error occurred when approving the sheet: " + e;
+  }
+}
+
+/*function sendInterestTillToday() {
+  const dateFormat = {
+                  day: 'numeric',
+                  month: 'long',
+                  year: 'numeric'
+                };
+  var htmlBody = "Dear,<br><br>Please find the current interest balance as of " + new Date().toLocaleDateString('en-GB', dateFormat)  + ".<br><br><table border='1' style='width: 100%; border-collapse='collapse';'><thead><tr><th style='font-weight: bold; padding: 8px;'>Name</th><th style='font-weight: bold; padding: 8px;'>Date</th><th style='font-weight: bold; padding: 8px;'>Principal</th><th style='font-weight: bold; padding: 8px;'>Balance</th></tr></thead><tbody>";
+
+  workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])).forEach((sheet) => {
+    if(!sheet.getRange("B14").isBlank()) {
+      htmlBody += "<tr><td style='padding: 8px;'><b>" + sheet.getName() + "</b></td><td style='padding: 8px;'>" + sheet.getRange("B14").getValue() + "</td><td style='padding: 8px;'>" + sheet.getRange("C14").getValue() + "</td><td style='padding: 8px;'>" + sheet.getRange("D17").getValue().toFixed(2) + "</td></tr>";
+    }
+  });
+
+  htmlBody += "</tbody></table><br><span style='font-weight: 'bold';'>Sincerely,<br>Team Finance Management</span>";
+
+  const threads = GmailApp.search('subject: "Interest Balance Till Today"');
+  if(threads.length > 0) {
+    replyMail(
+              threads[0].getMessages(),
+              "myfamilyinfo@googlegroups.com",
+              //"aswanthkumarsamydurai@gmail.com",
+              htmlBody,
+              null
+            );
+  }
+  else {
+    sendMail(
+            "Interest Balance Till Today",
+            "myfamilyinfo@googlegroups.com",
+            //"aswanthkumarsamydurai@gmail.com",
+            htmlBody,
+            null
+          );
+  }
+}*/
