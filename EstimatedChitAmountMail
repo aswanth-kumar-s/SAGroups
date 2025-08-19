@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <style>
+      .aligncenter {
+        text-align: center;
+      }
+      table {
+        width: 100%;
+        text-align: center;
+        border: 2px solid #FFFFFF;
+        border-radius: 25px;
+      }
+      table, td {
+        border: 0px solid white;
+      }
+      table tr
+      {
+        font-size: 12px;
+      }
+      thead td{
+        background-color: #1E90FF;
+        font-weight: bold;
+        font-style: italic;
+        height: 50px;
+      }
+      tbody td {
+        background-color: #6A5ACD;
+        color: #FFFFFF;
+        height: 25px;
+      }
+      .total td {
+        background-color: #FF1493;
+        font-weight: bold;
+      }
+      #lastmonthdetails {
+        background-color: white;
+        color: black;
+      }
+      #chitdetails {
+        background-color: #008080;
+      }
+      #grandtotalred {
+        background-color: #FF0000;
+      }
+      #grandtotalgreen {
+        background-color: #4CBB17;
+      }
+      #grandtotalorange {
+        background-color: #FF8C00;
+      }
+      small {
+        color: gray;
+      }
+    </style>
+  </head>
+
+  <body>      
+    <p>Dear,<br><br>Please find the estimated chit amount for <?=currMonth?>.</p>
+    <div>
+      <?estimatedDataArr.forEach(owner => {?>
+        <h3 class="aligncenter"><?=owner.name.toUpperCase()?></h3>
+
+        <?owner.organiserDetail.forEach(organiser => {?>
+          <?if(organiser.hasOwnProperty("name")) {?>
+            <h3>
+              <u>
+                <i><?=organiser.name?></i>
+              </u>
+            </h3>
+            
+            <table>
+              <thead>
+                <tr>
+                  <td id="lastmonthdetails"><?=lastMonth?> Chit Amount</td>
+                  <td>Chit Term</td>
+                  <td><?=currMonth?> Chit Amount</td>
+                  <td>Interest Amount</td>
+                  <td>Payable Amount</td>
+                </tr>
+              </thead>
+
+              <tbody>
+                <?organiser.amountData.forEach(cell => {?>
+                  <tr>
+                    <td id="lastmonthdetails"><?=cell.lastChit?></td>
+                    <td id="chitdetails"><?=cell.chitTerm?></td>
+                    <td id="chitdetails"><?=cell.currChit?></td>
+                    <td><?=cell.interest?></td>
+                    <td><?=cell.payableAmount?></td>
+                  </tr>
+                <?});?>
+                <tr class="total">
+                  <td id="lastmonthdetails"><?=organiser.totalLastChit?></td>
+                  <td>Total</td>
+                  <td><?=organiser.totalCurrChit?></td>
+                  <td><?=organiser.totalInterest?></td>
+                  <td><?=organiser.totalPayableAmount?></td>
+                </tr>
+                <tr class="total">
+                  <td id="lastmonthdetails"></td>
+                  <td colspan="2">Sub Total</td>
+                  <?if(organiser.subTotal < 0) {?>
+                    <td id="grandtotalorange" colspan="2"><?=organiser.subTotal?></td>
+                  <?}?>
+                  <?if(organiser.subTotal > 0) {?>
+                    <td id="grandtotalred" colspan="2"><?=organiser.subTotal?></td>
+                  <?}?>
+                  <?if(organiser.subTotal == 0) {?>
+                    <td id="grandtotalgreen" colspan="2"><?=organiser.subTotal?></td>
+                  <?}?>
+                </tr>
+              </tbody>
+            </table>
+          <?}?>
+        <?});?>
+
+        <h3>
+          <?=owner.name?>'s Total Amount: <?=owner.ownerTotal?>
+        </h3>
+        <hr>
+      <?});?>
+
+      <h3>
+        Grand Total: <?=grandTotal?>
+      </h3>
+      <h3>
+        Ashok & Aswanth's total amount that needs to be paid: Rs. <?=sediWithdrawAmt?>
+      </h3>
+      <hr>
+
+      <p>
+        <b>
+          Sincerely,<br>Team Finance Management
+        </b>
+      </p>
+    </div>
+
+    <footer>
+      <small>
+        <p class="aligncenter">**The above data are generated as of <?=dateAndTime?>**</p>
+      </small>
+    </footer>
+  </body>
+</html>
