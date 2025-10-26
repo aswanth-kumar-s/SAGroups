@@ -1247,15 +1247,7 @@ function saveEditedData(sheetName, rowData) {
       }
     }
 
-    let colARange, colAFormulas;
-
-    if(matchingIndex > 0) {
-      colARange = sheet.getRange(3, 2, matchingIndex, 1);
-      colAFormulas = colARange.getFormulas();
-    }
-
     mainRange.setValues(values);
-    if(colARange) colARange.setFormulas(colAFormulas);
     colERange.setFormulas(colEFormulas);
     colFRange.setFormulas(colFFormulas);
 
