@@ -1917,8 +1917,8 @@
         const th = document.createElement("th"),
               value = data[i][1],
               change = data[i][3],
-              arrow = change.includes("+") || change === 0 ? "&#9650;" : "&#9660;",
-              color = change.includes("+") || change === 0 ? "green" : "red";
+              arrow = String(change).includes("+") || change === 0 ? "&#9650;" : "&#9660;",
+              color = String(change).includes("+") || change === 0 ? "green" : "red";
 
         th.innerHTML = `${value.toLocaleString("en-IN", currencyFormat)}
           <span style="color: ${color};">
