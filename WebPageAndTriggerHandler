@@ -2,8 +2,8 @@ const date = new Date(),
       monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
       spreadsheet = SpreadsheetApp.getActiveSpreadsheet(),
       workbook = spreadsheet.getSheets(),
-      usersSheet = SpreadsheetApp.openByUrl("https://docs.google.com/spreadsheets/d/1Uk7Mm-NnSOxB_gP6aULuqymU_FB29V3sMyJmxcJ7kAs/edit")
-                                 .getSheetByName("Users"),
+      usersWorkbook = SpreadsheetApp.openByUrl("https://docs.google.com/spreadsheets/d/1Uk7Mm-NnSOxB_gP6aULuqymU_FB29V3sMyJmxcJ7kAs/edit"),
+      usersSheet = usersWorkbook.getSheetByName("Users"),
       goldWorkbook = SpreadsheetApp.openByUrl("https://docs.google.com/spreadsheets/d/1Fb9iKxC0xWD-gKnb92bfYnY63wYQK6BzpDXp5UiQuLE/edit"),
       goldSheet = goldWorkbook.getSheetByName("Transactions"),
       personalWorkbook = SpreadsheetApp.openByUrl("https://docs.google.com/spreadsheets/d/1YaVJMjynUPbN0g2Q7GCBO0FItJy4OXsJY2jJpGgrts4/edit"),
@@ -824,6 +824,8 @@ function doGet() {
   }
 
   htmlContent.usersData = JSON.stringify(userData);
+  htmlContent.userForgotPassword = usersWorkbook.getSheetByName("Forgot Password History").getDataRange().getValues()
+                                                .find(row => row[0] === loggedInUserEmail && row[3] === "Requested") ? "true" : "false";
 
   let uniqueNameSet = new Set();
 
@@ -854,7 +856,7 @@ function doGet() {
                             )
                           );
   
-  return htmlContent.evaluate().setTitle("FM");
+  return htmlContent.evaluate().setTitle("Finance Management");
 }
 
 function saveNewUser(data) {
@@ -876,33 +878,46 @@ function saveNewUser(data) {
 
 function saveUserDetails(data) {
   const userData = JSON.parse(data),
-        allUsers = usersSheet.getDataRange().getValues(),
-        matchingIndex = allUsers.findIndex(row => row[1] === loggedInUserEmail) + 1,
-        uuid = usersSheet.getRange(matchingIndex, 5).getValue(),
-        oldPIN = usersSheet.getRange(matchingIndex, 6).getValue(),
-        status = usersSheet.getRange(matchingIndex, 3).getValue(),
-        newPIN = userData["loggeduserpin"],
+        matchingIndex = usersSheet.getDataRange().getValues().findIndex(row => row[1] === loggedInUserEmail) + 1,
         encryptedPIN = Utilities.computeDigest(
-          Utilities.DigestAlgorithm.SHA_256,
-          newPIN + uuid
-        ).map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join("");
+                                                Utilities.DigestAlgorithm.SHA_256,
+                                                userData["loggeduserpin"] + usersSheet.getRange(matchingIndex, 5).getValue()
+                      ).map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join(""),
+        FORGOT_PASSWORD_SHEET = usersWorkbook.getSheetByName("Forgot Password History");
+  
+  if("loggeduserotp" in userData) {
+    const FORGOT_MATCHING_INDEX = FORGOT_PASSWORD_SHEET.getDataRange().getValues()
+                                                .findIndex(row => row[0] === loggedInUserEmail && row[3] === "Requested") + 1;
 
-  if("loggedusername" in userData) {
-    usersSheet.getRange(matchingIndex, 1).setValue(userData["loggedusername"]);
+    if(!FORGOT_MATCHING_INDEX) {
+      return "Error - Invalid OTP";
+    }
+    else if(decryptValue(FORGOT_PASSWORD_SHEET.getRange(FORGOT_MATCHING_INDEX, 2, 1, 1).getValue()) !== userData.loggeduserotp) {
+      return "Error - Invalid OTP";
+    }
+
+    FORGOT_PASSWORD_SHEET.getRange(FORGOT_MATCHING_INDEX, 4, 1, 1).setValue("Expired");
   }
-
-  if(oldPIN === encryptedPIN) {
+  
+  if(usersSheet.getRange(matchingIndex, 6).getValue() === encryptedPIN) {
     return "Error - Old PIN and New PIN cannot be same";
+  }
+  else if("loggedusername" in userData) {
+    usersSheet.getRange(matchingIndex, 1).setValue(userData["loggedusername"]);
   }
 
   usersSheet.getRange(matchingIndex, 6).setValue(encryptedPIN);
   usersSheet.getRange(matchingIndex, 7).setValue(new Date());
 
-  if(status === "Pending") {
+  if(usersSheet.getRange(matchingIndex, 3).getValue() === "Pending") {
     return "Error - User pending for approval";
   }
-
-  return "Success - User data inserted successfully";
+  else if("loggeduserotp" in userData) {
+    return "Success - User data updated successfully";
+  }
+  else {
+    return "Success - User data inserted successfully";
+  }
 }
 
 function validateUser(value) {
@@ -932,20 +947,29 @@ function validateUser(value) {
     : "Error - Invalid PIN";
 }
 
-function fetchPendingUsers() {
-  return JSON.stringify(
-    usersSheet.getDataRange().getValues().filter(row => row[2] === "Pending")
-  );
+function getUsers() {
+  const userSheetValues = usersSheet.getDataRange().getValues();
+
+  userSheetValues.forEach(row => {
+    row.splice(4, 2);
+  });
+
+  return JSON.stringify( userSheetValues );
 }
 
-function handleUserApprovalSave(data) {
+function updateUser(data) {
   const userData = JSON.parse(data),
         matchingIndex = usersSheet.getDataRange().getValues().findIndex(row => row[1] === userData.email) + 1;
 
-  usersSheet.getRange(matchingIndex,4,1,1).setValue(userData.role);
-  usersSheet.getRange(matchingIndex,3,1,1).setValue(userData.status);
+  console.log(userData);
+  console.log(matchingIndex);
+  
+  if(userData.hasOwnProperty("name")) usersSheet.getRange(matchingIndex,1,1,1).setValue(userData.name);
+  if(userData.hasOwnProperty("status")) usersSheet.getRange(matchingIndex,3,1,1).setValue(userData.status);
+  if(userData.hasOwnProperty("role")) usersSheet.getRange(matchingIndex,4,1,1).setValue(userData.role);
+  if(userData.hasOwnProperty("lastpinchangedate")) usersSheet.getRange(matchingIndex,7,1,1).setValue(userData.lastpinchangedate);
 
-  return fetchPendingUsers();
+  return "Success - User updated successfully";
 }
 
 function saveAccountDetails(data) {
@@ -1615,6 +1639,35 @@ function approveSheet(closedDate, sheetName) {
     console.log(e);
     return "Error - The following error occurred when approving the sheet: " + e;
   }
+}
+
+function handleForgotPIN() {
+  const OTP = Math.floor(100000 + Math.random() * 900000).toString(),
+        HTML_BODY = "Dear,<br><br>You requested an OTP to change your PIN. (If you didn't request this, you can ignore this email.)<br>OTP: " + OTP + "<br><br><b><i>Sincerely,<br>Team Finance Management</i></b>",
+        MATCHING_INDEX = usersSheet.getDataRange().getValues().findIndex(row => row[1] === loggedInUserEmail) + 1,
+        FORGOT_PASSWORD_SHEET = usersWorkbook.getSheetByName("Forgot Password History");
+
+  sendMail(
+    "Reset Password Instructions",
+    loggedInUserEmail,
+    HTML_BODY
+  );
+
+  FORGOT_PASSWORD_SHEET.getDataRange().getValues().forEach((row, rowIndex) => {
+    if(row[0] === loggedInUserEmail && row[3] === "Requested") {
+      FORGOT_PASSWORD_SHEET.getRange(rowIndex + 1, 4, 1, 1).setValue("Expired");
+    }
+  });
+  FORGOT_PASSWORD_SHEET.insertRowBefore(2);
+  FORGOT_PASSWORD_SHEET.getRange(2, 1, 1, 4).setValues(
+    [
+      [loggedInUserEmail, encryptValue(OTP), date, "Requested"]
+    ]
+  );
+
+  usersSheet.getRange(MATCHING_INDEX, 6, 1, 1).setValue("");
+
+  return "Success - Password reset OTP has been sent to your registered email.";
 }
 
 function getInterestSummary() {
