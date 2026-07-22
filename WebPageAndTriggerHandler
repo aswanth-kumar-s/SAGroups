@@ -1,156 +1,284 @@
-const date = new Date(),
-      monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
-      spreadsheet = SpreadsheetApp.getActiveSpreadsheet(),
-      workbook = spreadsheet.getSheets(),
-      usersSheet = SpreadsheetApp.openByUrl("https://docs.google.com/spreadsheets/d/1Uk7Mm-NnSOxB_gP6aULuqymU_FB29V3sMyJmxcJ7kAs/edit")
-                                 .getSheetByName("Users"),
-      goldWorkbook = SpreadsheetApp.openByUrl("https://docs.google.com/spreadsheets/d/1Fb9iKxC0xWD-gKnb92bfYnY63wYQK6BzpDXp5UiQuLE/edit"),
-      goldSheet = goldWorkbook.getSheetByName("Transactions"),
-      personalWorkbook = SpreadsheetApp.openByUrl("https://docs.google.com/spreadsheets/d/1YaVJMjynUPbN0g2Q7GCBO0FItJy4OXsJY2jJpGgrts4/edit"),
-      omitSheets = ["closed", "omit"],
-      chitOverviewSheet = workbook.find(sheet => sheet.getName().toLowerCase().includes("chit overview")),
-      loggedInUserEmail = Session.getActiveUser().getEmail(),
-      tz = Session.getScriptTimeZone();
+/**
+ * ============================================================================
+ * 1. GLOBAL VARIABLES & CONFIGURATION
+ * ============================================================================
+ */
+const date = new Date();
+const monthNames = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 
-function sendMail(subject, emailAddress, body, attachment = null, ccEmail = null, bccEmail = null) {
-  GmailApp.sendEmail(
-    emailAddress,
+const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+const workbook = spreadsheet.getSheets();
+
+const USERS_SPREADSHEET_URL =
+    "https://docs.google.com/spreadsheets/d/1Uk7Mm-NnSOxB_gP6aULuqymU_FB29V3sMyJmxcJ7kAs/edit";
+const usersWorkbook = SpreadsheetApp.openByUrl(USERS_SPREADSHEET_URL);
+const usersSheet = usersWorkbook.getSheetByName("Users");
+
+const GOLD_SPREADSHEET_URL =
+    "https://docs.google.com/spreadsheets/d/1Fb9iKxC0xWD-gKnb92bfYnY63wYQK6BzpDXp5UiQuLE/edit";
+const goldWorkbook = SpreadsheetApp.openByUrl(GOLD_SPREADSHEET_URL);
+const goldSheet = goldWorkbook.getSheetByName("Transactions");
+
+const omitSheets = ["closed", "omit"];
+const chitOverviewSheet = workbook.find((sheet) =>
+    sheet.getName().toLowerCase().includes("chit overview")
+);
+const loggedInUserEmail = Session.getActiveUser().getEmail();
+const tz = Session.getScriptTimeZone();
+
+/**
+ * Helper: Check if a sheet is a valid data sheet (not omitted/closed)
+ */
+function isValidDataSheet(sheetName) {
+    const lowerName = sheetName.toLowerCase();
+    return !omitSheets.some((omit) => lowerName.includes(omit));
+}
+
+/**
+ * ============================================================================
+ * 2. EMAIL UTILITIES
+ * ============================================================================
+ */
+function sendMail(
     subject,
-    "This device is not supported to view this mail, please move to HTML supported Browser or Application inorder to view this mail",
-    {
-      name : "Finance Manager",
-      htmlBody : body,
-      attachments: attachment,
-      replyTo: emailAddress,
-      cc: ccEmail,
-      bcc: bccEmail,
+    emailAddress,
+    body,
+    attachment = null,
+    ccEmail = null,
+    bccEmail = null
+) {
+    try {
+        GmailApp.sendEmail(
+            emailAddress,
+            subject,
+            "This device is not supported to view this mail. Please use an HTML supported client.",
+            {
+                name: "Finance Manager",
+                htmlBody: body,
+                attachments: attachment,
+                replyTo: emailAddress,
+                cc: ccEmail,
+                bcc: bccEmail,
+            }
+        );
+    } catch (e) {
+        console.error(`Failed to send email to ${emailAddress}:`, e);
     }
-  );
 }
 
 function replyMail(emails, emailAddress, body, attachment = null) {
-  emails[emails.length - 1].replyAll("This device is not supported to view this mail, please move to HTML supported Browser or Application inorder to view this mail", {
-      name : "Finance Manager",
-      htmlBody : body,
-      attachments: attachment,
-      replyTo: emailAddress
-  });
+    try {
+        emails[emails.length - 1].replyAll(
+            "This device is not supported to view this mail. Please use an HTML supported client.",
+            {
+                name: "Finance Manager",
+                htmlBody: body,
+                attachments: attachment,
+                replyTo: emailAddress,
+            }
+        );
+    } catch (e) {
+        console.error(`Failed to reply to thread:`, e);
+    }
 }
 
+/**
+ * ============================================================================
+ * 8. AUTOMATED TRIGGERS & REPORTING
+ * ============================================================================
+ */
+
 function getDataForReport(owner) {
-  var filteredSheets = workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])), allInterestData = [], allSheetDataMap = {},
-      totalPrinciple = 0, totalActualInterestAmount = 0, totalChitType =0, totalChitAmount = 0, totalInterestAmountReceived = 0, totalInterestCurrentBalance = 0, totalChitAmountPaid = 0, totalPreviousMonthBalance = 0;
+    let filteredSheets = workbook.filter((sheet) =>
+        isValidDataSheet(sheet.getName())
+    );
 
-  if(owner !== null) {
-    filteredSheets = filteredSheets.filter(sheet => sheet.getRange("B1").getValue().toString().toLowerCase().includes(owner));
-  }
+    if (owner !== null) {
+        filteredSheets = filteredSheets.filter((sheet) =>
+            sheet.getRange("B1").getValue().toString().toLowerCase().includes(owner)
+        );
+    }
 
-  filteredSheets.forEach(sheet => {
-    sheet.getRange(3,1,13,12).getValues().filter(row => row[0].toString().toLowerCase() === monthNames[date.getMonth()].toLowerCase()).forEach(row => {
-      var currMonthRow = {};
+    let allInterestData = [];
+    let totals = {
+        totalPrinciple: 0,
+        totalActualInterestAmount: 0,
+        totalPreviousMonthBalance: 0,
+        totalInterestAmountReceived: 0,
+        totalChitType: 0,
+        totalChitAmount: 0,
+        totalChitAmountPaid: 0,
+        totalInterestCurrentBalance: 0,
+    };
 
-      currMonthRow.name = sheet.getName().split('-')[0].trim();
-      currMonthRow.transactiondate = row[1];
-      currMonthRow.principle = row[2];
-      totalPrinciple += Number(row[2]);
-      currMonthRow.interest = row[3];
-      currMonthRow.actualinterestamount = row[4];
-      totalActualInterestAmount += Number(row[4]);
-      currMonthRow.previousmonthbalance = row[5];
-      totalPreviousMonthBalance += Number(row[5]);
-      currMonthRow.interestamountreceived = row[6];
-      totalInterestAmountReceived += Number(row[6]);
-      currMonthRow.chitmonth = row[7];
-      currMonthRow.chittype = row[8];
-      totalChitType += Number(row[8]);
-      currMonthRow.chitamount = row[9];
-      totalChitAmount  += Number(row[9]);
-      if((!(row[9] == null)) && row[6] < 0){
-        totalChitAmountPaid += Number(row[6]);
-      }
-      currMonthRow.currentbalance = Number(row[10]);
-      totalInterestCurrentBalance += Number(row[10]);
-      allInterestData.push(currMonthRow);
+    const currMonthName = monthNames[date.getMonth()].toLowerCase();
+
+    filteredSheets.forEach((sheet) => {
+        // Read the chunk of data at once
+        const dataRange = sheet.getRange(3, 1, 13, 12).getValues();
+        const row = dataRange.find(
+            (r) => r[0].toString().toLowerCase() === currMonthName
+        );
+
+        if (row) {
+            const currMonthRow = {
+                name: sheet.getName().split("-")[0].trim(),
+                transactiondate: row[1]
+                    ? new Date(row[1]).toLocaleDateString("en-US", {
+                        month: "short",
+                        day: "2-digit",
+                        year: "numeric",
+                    })
+                    : "",
+                principle: row[2],
+                interest: row[3],
+                actualinterestamount: row[4],
+                previousmonthbalance: row[5],
+                interestamountreceived: row[6],
+                chitmonth: row[7],
+                chittype: row[8],
+                chitamount: row[9],
+                currentbalance: Number(row[10]),
+            };
+
+            totals.totalPrinciple += Number(row[2]);
+            totals.totalActualInterestAmount += Number(row[4]);
+            totals.totalPreviousMonthBalance += Number(row[5]);
+            totals.totalInterestAmountReceived += Number(row[6]);
+            totals.totalChitType += Number(row[8]);
+            totals.totalChitAmount += Number(row[9]);
+
+            if (row[9] != null && row[6] < 0) {
+                totals.totalChitAmountPaid += Number(row[6]);
+            }
+            totals.totalInterestCurrentBalance += Number(row[10]);
+
+            allInterestData.push(currMonthRow);
+        }
     });
-  });
-  
-  allSheetDataMap.totalPrinciple = totalPrinciple;
-  allSheetDataMap.interest = allInterestData;
-  allSheetDataMap.totalActualInterestAmount = totalActualInterestAmount;
-  allSheetDataMap.totalPreviousMonthBalance = totalPreviousMonthBalance;
-  allSheetDataMap.totalInterestAmountReceived = totalInterestAmountReceived;
-  allSheetDataMap.totalChitAmountPaid = totalChitAmountPaid.toString().replace(/^-+/, '');
-  allSheetDataMap.totalChitType = totalChitType;
-  allSheetDataMap.totalChitAmount = totalChitAmount;
-  allSheetDataMap.totalInterestCurrentBalance = totalInterestCurrentBalance;
-  return allSheetDataMap;
+
+    return {
+        interest: allInterestData,
+        totalPrinciple: totals.totalPrinciple,
+        totalActualInterestAmount: totals.totalActualInterestAmount,
+        totalPreviousMonthBalance: totals.totalPreviousMonthBalance,
+        totalInterestAmountReceived: totals.totalInterestAmountReceived,
+        totalChitAmountPaid: totals.totalChitAmountPaid
+            .toString()
+            .replace(/^-+/, ""),
+        totalChitType: totals.totalChitType,
+        totalChitAmount: totals.totalChitAmount,
+        totalInterestCurrentBalance: totals.totalInterestCurrentBalance,
+    };
 }
 
 function getAllChitSheetDetails() {
-  let chitSheetDetails = [];
+    const chitSheetDetails = [];
+    const currMonthName = monthNames[date.getMonth()].toLowerCase();
 
-  workbook.filter(sheet => !sheet.getName().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])).forEach((sheet) => {
-    sheet.getRange("A3:K14").getValues().filter(row => row[0].toString().toLowerCase() === monthNames[date.getMonth()].toLowerCase()).forEach(row => {
-      if(row[7] != "") {
-        var chitDetail ={};
+    workbook
+        .filter((sheet) => isValidDataSheet(sheet.getName()))
+        .forEach((sheet) => {
+            const dataRange = sheet.getRange("A3:K14").getValues();
+            const row = dataRange.find(
+                (r) => r[0].toString().toLowerCase() === currMonthName
+            );
 
-        chitDetail.name = sheet.getName();
-        chitDetail.whosChitIsThis = sheet.getRange("B1").getValue();
-        chitDetail.chitValue = Number(row[8]);
-        chitDetail.auctionChit = sheet.getRange("J16").getValue();
-        chitDetail.commissionPercentage = sheet.getRange("I17").getValue();
+            if (row && row[7] !== "") {
+                chitSheetDetails.push({
+                    name: sheet.getName(),
+                    whosChitIsThis: sheet.getRange("B1").getValue(),
+                    chitValue: Number(row[8]),
+                    auctionChit: sheet.getRange("J16").getValue(),
+                    commissionPercentage: sheet.getRange("I17").getValue(),
+                });
+            }
+        });
 
-        chitSheetDetails.push(chitDetail);
-      }
-    });
-  });
-
-  chitSheetDetails.sort(function(a, b) {
-    var nameA = a.name.toUpperCase();
-    var nameB = b.name.toUpperCase();
-
-    if(nameA < nameB) {
-      return -1;
-    }
-    if(nameA > nameB) {
-      return 1;
-    }
-    return 0;
-  });
-
-  return chitSheetDetails;
+    return chitSheetDetails.sort((a, b) =>
+        a.name.toUpperCase().localeCompare(b.name.toUpperCase())
+    );
 }
 
 function prepareOwnerMonthlyReport() {
-  var month = date.getMonth() + 1, year = date.getFullYear();
+    const month = date.getMonth() + 1;
+    const year = date.getFullYear();
+    const isEndOfMonth =
+        date.getDate() ==
+        (month == 2
+            ? year & 3 || (!(year % 25) && year & 15)
+                ? 28
+                : 29
+            : 30 + ((month + (month >> 3)) & 1));
 
-  if(date.getDate() == (month == 2 ? year&3 || !(year%25) && year&15 ? 28 : 29 : 30 + (month + (month>>3) & 1))) {
-    var ownerDataArr = [], htmlPage, totalPrinciple = 0, totalActualInterestAmount = 0, totalPreviousMonthBalance = 0, totalInterestAmountReceived = 0, totalChitType = 0, totalChitAmount = 0, totalChitAmountPaid = 0, totalInterestCurrentBalance = 0;
+    if (!isEndOfMonth) return;
 
-    [...new Set(
-        workbook
-          .filter(sheet =>
-            !sheet.getName().toLowerCase().includes(omitSheets[0].toLowerCase()) &&
-            !sheet.getName().toLowerCase().includes(omitSheets[1].toLowerCase())
-          )
-          .map(sheet => usersSheet.getRange("A2:B").getValues().find(row => row[1] === sheet.getRange("B1").getValue().toString().toLowerCase())[0])
-      )].forEach(owner => {
-      var ownerDataObj = {};
-      ownerDataObj.owner = owner;
-      ownerDataObj.monthData = getDataForReport(usersSheet.getRange("A2:B").getValues().find(row => row[0] === owner)[1]);
-      totalPrinciple += Number(ownerDataObj.monthData.totalPrinciple);
-      totalActualInterestAmount += Number(ownerDataObj.monthData.totalActualInterestAmount);
-      totalPreviousMonthBalance += Number(ownerDataObj.monthData.totalPreviousMonthBalance);
-      totalInterestAmountReceived += Number(ownerDataObj.monthData.totalInterestAmountReceived);
-      totalChitType += Number(ownerDataObj.monthData.totalChitType);
-      totalChitAmount += Number(ownerDataObj.monthData.totalChitAmount);
-      totalChitAmountPaid += Number(ownerDataObj.monthData.totalChitAmountPaid);
-      totalInterestCurrentBalance += Number(ownerDataObj.monthData.totalInterestCurrentBalance);
-      ownerDataArr.push(ownerDataObj);
+    let totalPrinciple = 0,
+        totalActualInterestAmount = 0,
+        totalPreviousMonthBalance = 0;
+    let totalInterestAmountReceived = 0,
+        totalChitType = 0,
+        totalChitAmount = 0;
+    let totalChitAmountPaid = 0,
+        totalInterestCurrentBalance = 0;
+
+    const ownerDataArr = [];
+    const usersData = usersSheet.getRange("A2:B").getValues();
+
+    const validSheets = workbook.filter((sheet) =>
+        isValidDataSheet(sheet.getName())
+    );
+    const uniqueOwners = [
+        ...new Set(
+            validSheets
+                .map((sheet) => {
+                    const b1 = sheet.getRange("B1").getValue().toString().toLowerCase();
+                    const match = usersData.find(
+                        (row) => row[1].toString().toLowerCase() === b1
+                    );
+                    return match ? match[0] : null;
+                })
+                .filter(Boolean)
+        ),
+    ];
+
+    uniqueOwners.forEach((owner) => {
+        const ownerEmail = usersData.find((row) => row[0] === owner)[1];
+        const monthData = getDataForReport(ownerEmail);
+
+        ownerDataArr.push({ owner, monthData });
+
+        totalPrinciple += Number(monthData.totalPrinciple);
+        totalActualInterestAmount += Number(monthData.totalActualInterestAmount);
+        totalPreviousMonthBalance += Number(monthData.totalPreviousMonthBalance);
+        totalInterestAmountReceived += Number(
+            monthData.totalInterestAmountReceived
+        );
+        totalChitType += Number(monthData.totalChitType);
+        totalChitAmount += Number(monthData.totalChitAmount);
+        totalChitAmountPaid += Number(monthData.totalChitAmountPaid);
+        totalInterestCurrentBalance += Number(
+            monthData.totalInterestCurrentBalance
+        );
     });
-      
-    htmlPage = HtmlService.createTemplateFromFile("OwnerMonthlyReportMail");
-    htmlPage.dateAndTime = date.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+
+    const htmlPage = HtmlService.createTemplateFromFile("OwnerMonthlyReportMail");
+    htmlPage.dateAndTime = date.toLocaleString("en-US", {
+        timeZone: "Asia/Kolkata",
+    });
     htmlPage.totalPrinciple = totalPrinciple;
     htmlPage.ownerDataArr = ownerDataArr;
     htmlPage.totalActualInterestAmount = totalActualInterestAmount;
@@ -161,1520 +289,1856 @@ function prepareOwnerMonthlyReport() {
     htmlPage.totalChitAmountPaid = totalChitAmountPaid;
     htmlPage.totalInterestCurrentBalance = totalInterestCurrentBalance;
     htmlPage.monthName = monthNames[date.getMonth()];
-    
-    const threads = GmailApp.search('subject: "Monthly Finance Report" from:me in:sent');
-    var exactEmail = threads[0]?.getMessages().filter(email => email.getSubject() === "Monthly Finance Report");
-    
-    if(exactEmail?.length > 0) {
-      replyMail(
-                exactEmail,
-                "myfamilyinfo@googlegroups.com",
-                htmlPage.evaluate().getContent()
-              );
-    }
-    else {
-      sendMail(
+
+    const threads = GmailApp.search(
+        'subject: "Monthly Finance Report" from:me in:sent'
+    );
+    const exactEmail = threads[0]
+        ?.getMessages()
+        .filter((email) => email.getSubject() === "Monthly Finance Report");
+
+    if (exactEmail?.length > 0) {
+        replyMail(
+            exactEmail,
+            "myfamilyinfo@googlegroups.com",
+            htmlPage.evaluate().getContent()
+        );
+    } else {
+        sendMail(
             "Monthly Finance Report",
             "myfamilyinfo@googlegroups.com",
             htmlPage.evaluate().getContent()
-          );
+        );
     }
-  }
 }
 
 function reminderForAssigningZero() {
-  let htmlBody = "Dear,<br><br>Please find the sheets missing with interest amount received and chit amount value for " + monthNames[date.getMonth()] + " " + date.getFullYear() + ".<br>", missingInterestBody = "<br><span style='font-weight: 'bold';'>Missing <i>Interest Amount Received</i> Sheets:</span><br><ol>", missingChitBody = "<br><span style='font-weight: 'bold';'>Missing <i>Chit Amount</i> Sheets:</span><br><ol>", addInterestInBody = false, addChitInBody = false;
+    let missingInterestBody =
+        "<br><span style='font-weight: bold;'>Missing <i>Interest Amount Received</i> Sheets:</span><br><ol>";
+    let missingChitBody =
+        "<br><span style='font-weight: bold;'>Missing <i>Chit Amount</i> Sheets:</span><br><ol>";
+    let addInterestInBody = false;
+    let addChitInBody = false;
 
-  workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])).forEach(sheet => {
-    let month = date.getMonth() + 3;
+    workbook
+        .filter((sheet) => isValidDataSheet(sheet.getName()))
+        .forEach((sheet) => {
+            const monthIndex = date.getMonth() + 3; // Shifted for header offsets
+            const chitReceivedCell = sheet.getRange(monthIndex, 10).getValue();
+            const chitTypeCell = sheet.getRange(monthIndex, 9).getValue();
 
-    if(sheet.getRange(month,10,1,1).isBlank() && !sheet.getRange(month,9,1,1).isBlank()) {
-      addChitInBody = addChitInBody ? addChitInBody : true;
-      missingChitBody += "<li>" + sheet.getName() + "</li>";
-    }
+            if (chitReceivedCell === "" && chitTypeCell !== "") {
+                addChitInBody = true;
+                missingChitBody += "<li>" + sheet.getName() + "</li>";
+            }
 
-    if(
-      (
-        sheet.getRange("J1").getValue() === "Monthly" &&
-        sheet.getRange(month,7,1,1).isBlank()
-      ) ||
-      (
-        sheet.getRange("J1").getValue() === "Yearly" &&
-        new Date(sheet.getRange(month,2,1,1).getValue()).getMonth() === month - 3 &&
-        sheet.getRange(month,7,1,1).isBlank()
-      )
-    ) {
-      addInterestInBody = addInterestInBody ? addInterestInBody : true;
-      missingInterestBody += "<li>" + sheet.getName() + "</li>";
-    }
-  });
+            const interestType = sheet.getRange("J1").getValue();
+            const interestReceivedCell = sheet.getRange(monthIndex, 7).getValue();
+            const transDateCell = sheet.getRange(monthIndex, 2).getValue();
 
-  if(addInterestInBody) {
-    missingInterestBody += "</ol>";
-    htmlBody += missingInterestBody;
-  }
-  if(addChitInBody) {
-    missingChitBody += "</ol>";
-    htmlBody += missingChitBody;
-  }
+            if (
+                (interestType === "Monthly" && interestReceivedCell === "") ||
+                (interestType === "Yearly" &&
+                    new Date(transDateCell).getMonth() === monthIndex - 3 &&
+                    interestReceivedCell === "")
+            ) {
+                addInterestInBody = true;
+                missingInterestBody += "<li>" + sheet.getName() + "</li>";
+            }
+        });
 
-  htmlBody += "<p style='color: gray; text-align: center;'>Disclaimer: It will auto assigned to zero, if you don't take any action in a day.</p>" + "<br><span style='font-weight: 'bold';'>Sincerely,<br>Team Finance Management</span>";
+    if (addChitInBody || addInterestInBody) {
+        let htmlBody = `Dear,<br><br>Please find the sheets missing with interest amount received and chit amount value for ${monthNames[date.getMonth()]} ${date.getFullYear()}.<br>`;
+        if (addInterestInBody) htmlBody += missingInterestBody + "</ol>";
+        if (addChitInBody) htmlBody += missingChitBody + "</ol>";
 
-  if(addChitInBody || addInterestInBody) {
-    const threads = GmailApp.search('subject: "Missing Interest and Chit Amount" from:me in:sent');
-    if(threads.length > 0) {
-      replyMail(
-                  threads[0].getMessages(),
-                  "myfamilyinfo@googlegroups.com",
-                  htmlBody
-                );
-    }
-    else {
-      sendMail(
+        htmlBody +=
+            "<p style='color: gray; text-align: center;'>Disclaimer: It will auto assigned to zero, if you don't take any action in a day.</p><br><span style='font-weight: bold;'>Sincerely,<br>Team Finance Management</span>";
+
+        const threads = GmailApp.search(
+            'subject: "Missing Interest and Chit Amount" from:me in:sent'
+        );
+        if (threads.length > 0) {
+            replyMail(
+                threads[0].getMessages(),
+                "myfamilyinfo@googlegroups.com",
+                htmlBody
+            );
+        } else {
+            sendMail(
                 "Missing Interest and Chit Amount",
                 "myfamilyinfo@googlegroups.com",
                 htmlBody
-              );
+            );
+        }
     }
-  }
 }
 
 function assignZeros() {
-  workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])).forEach(sheet => {
-    var month = date.getMonth() + 3, interestValue = sheet.getRange(month,7,1,1);
-
-    if(interestValue.isBlank()) {
-      interestValue.setValue("0");
-    }
-  });
+    workbook
+        .filter((sheet) => isValidDataSheet(sheet.getName()))
+        .forEach((sheet) => {
+            const interestValue = sheet.getRange(date.getMonth() + 3, 7);
+            if (interestValue.isBlank()) {
+                interestValue.setValue("0");
+            }
+        });
 }
 
 function resetSheets() {
-  var isThisChitSheet, rowNumber, transactionDate, principle, interest, chitTerm, chitType,
-      totalActualInterestAmount = 0,
-      totalAmountReceived = 0,
-      totalChitAmount = 0,
-      totalCurrentBalance = 0,
-      hiddenSheets = [],
-      htmlBody = "Dear,<br><br>Please find the overview of interest amount & chit amount for the year of " + date.getFullYear() + ".<br><br><table border='1' style='width: 100%; border-collapse='collapse';'><thead><tr><th style='font-weight: bold; padding: 8px;'>Name</th><th style='font-weight: bold; padding: 8px;'>Total Actual Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Chit Amount</th><th style='font-weight: bold; padding: 8px;'>Balance</th></tr></thead><tbody>";
+    if (date.getMonth() !== 11) return; // Only run in December
 
-  if(date.getMonth() === 11) {
     const originalSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
-    const clonedWorkbook= DriveApp.getFileById(originalSpreadsheet.getId()).makeCopy(originalSpreadsheet.getName() + " Backup");
+    const clonedWorkbook = DriveApp.getFileById(
+        originalSpreadsheet.getId()
+    ).makeCopy(originalSpreadsheet.getName() + " Backup");
 
-    workbook.forEach(sheet => {
-      if(sheet.isSheetHidden()) {
-        hiddenSheets.push(sheet);
-        sheet.showSheet();
-      }
-    });
+    let hiddenSheets = [];
+    let totalActualInterestAmount = 0,
+        totalAmountReceived = 0,
+        totalChitAmount = 0,
+        totalCurrentBalance = 0;
 
-    workbook.filter(sheet => !sheet.getName().toString().toLowerCase().includes(omitSheets[1])).forEach(sheet => {
-      var actualInterestAmount = Number(sheet.getRange("E15").getValue()),
-          amountReceived = Number(sheet.getRange("G15").getValue()),
-          chitAmount = Number(sheet.getRange("J15").getValue()),
-          currentBalance = Number(sheet.getRange("K15").getValue());
-      htmlBody += "<tr><th style='font-weight: bold; padding: 8px;'>" + sheet.getName() + "</th>";
-      htmlBody += "<th padding: 8px;'>" + actualInterestAmount + "</th>";
-      totalActualInterestAmount += actualInterestAmount;
-      htmlBody += "<th padding: 8px;'>" + amountReceived + "</th>";
-      totalAmountReceived += amountReceived;
-      htmlBody += "<th padding: 8px;'>" + chitAmount + "</th>";
-      totalChitAmount += chitAmount;
-      htmlBody += "<th padding: 8px;'>" + currentBalance + "</th></tr>";
-      totalCurrentBalance += currentBalance;
-    });
+    let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${date.getFullYear()}.<br><br><table border='1' style='width: 100%; border-collapse: collapse;'><thead><tr><th style='font-weight: bold; padding: 8px;'>Name</th><th style='font-weight: bold; padding: 8px;'>Total Actual Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Chit Amount</th><th style='font-weight: bold; padding: 8px;'>Balance</th></tr></thead><tbody>`;
 
-    htmlBody += "<tr><th style='font-weight: bold; padding: 8px;'>Total</th>";
-    htmlBody += "<th style='font-weight: bold; padding: 8px;'>" + totalActualInterestAmount + "</th>";
-    htmlBody += "<th style='font-weight: bold; padding: 8px;'>" + totalAmountReceived + "</th>";
-    htmlBody += "<th style='font-weight: bold; padding: 8px;'>" + totalChitAmount + "</th>";
-    htmlBody += "<th style='font-weight: bold; padding: 8px;'>" + totalCurrentBalance + "</th></tr>";
-    htmlBody += "</tbody></table><br><b>" + date.getFullYear() + " Backup Sheet Url:</b> " + SpreadsheetApp.openById(clonedWorkbook.getId()).getUrl();
-    htmlBody += "<br><br><b><center>✨ Advance Happy New Year " + (date.getFullYear() + 1) + "!!! ✨</center></b><br><br><span>" + "Sincerely,<br>Team Finance Management</span>".bold();
-
-    const threads = GmailApp.search('subject: "Yearly Finance Report" from:me in:sent');
-    if(threads.length > 0) {
-      replyMail(
-                  threads[0].getMessages(),
-                  "myfamilyinfo@googlegroups.com",
-                  htmlBody,
-                  [SpreadsheetApp.getActiveSpreadsheet().getAs(MimeType.PDF).setName(date.getFullYear() + " - Yearly Report.pdf")]
-                );
-    }
-    else {
-      sendMail(
-                "Yearly Finance Report",
-                "myfamilyinfo@googlegroups.com",
-                htmlBody,
-                [SpreadsheetApp.getActiveSpreadsheet().getAs(MimeType.PDF).setName(date.getFullYear() + " - Yearly Report.pdf")]
-              );
-    }
-
-    hiddenSheets.forEach(sheet => sheet.hideSheet());
-    
-    workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) && !sheet.getName().toLowerCase().includes(omitSheets[1])).forEach((sheet) => {
-      isThisChitSheet = false;
-      rowNumber = 2;
-
-      sheet.getRange(1,3,1,1).setValue(sheet.getRange(1,3,1,1).getValue().toString().replace(/\d+/g, '') + date.getFullYear());
-      transactionDate = sheet.getRange(14,2,1,1).getFormula();
-      principle = sheet.getRange(14,3,1,1).getValue();
-      interest = sheet.getRange(14,4,1,1).getValue();
-      
-      sheet.getRange(14,11,1,1).getValue() != "" ? sheet.getRange(3,6,1,1).setValue(sheet.getRange(14,11,1,1).getValue()) : sheet.getRange(3,6,1,1).setValue(0);
-
-      if(sheet.getRange(14,8,1,1).getValue() != "") {
-        isThisChitSheet = true;
-        chitTerm = Number(sheet.getRange(14,8,1,1).getValue());
-        chitType = sheet.getRange(14,9,1,1).getValue();
-      }
-      
-      sheet.getRange(3,7,12,4).clearContent();
-
-      sheet.getRange(3,2,12,1).getValues().forEach(() => {
-        ++rowNumber;
-        sheet.getRange(rowNumber,2,1,1).setFormula(transactionDate).setHorizontalAlignment("left");
-        sheet.getRange(rowNumber,3,1,1).setValue(principle).setHorizontalAlignment("center");
-        sheet.getRange(rowNumber,4,1,1).setValue(interest).setHorizontalAlignment("center");
-
-        if(isThisChitSheet) {
-          if(chitTerm === 20) {
-            chitTerm = 0;
-          }
-
-          sheet.getRange(rowNumber,8,1,1).setValue(++chitTerm).setHorizontalAlignment("center");
-          sheet.getRange(rowNumber,9,1,1).setValue(chitType).setHorizontalAlignment("center");
-          sheet.getRange(rowNumber,10,1,1).setValue("");
+    workbook.forEach((sheet) => {
+        if (sheet.isSheetHidden()) {
+            hiddenSheets.push(sheet);
+            sheet.showSheet();
         }
-      });
     });
-  }
+
+    workbook
+        .filter(
+            (sheet) =>
+                !sheet.getName().toString().toLowerCase().includes(omitSheets[1])
+        )
+        .forEach((sheet) => {
+            const actualInterestAmount = Number(sheet.getRange("E15").getValue());
+            const amountReceived = Number(sheet.getRange("G15").getValue());
+            const chitAmount = Number(sheet.getRange("J15").getValue());
+            const currentBalance = Number(sheet.getRange("K15").getValue());
+
+            htmlBody += `<tr><td style='padding: 8px;'>${sheet.getName()}</td><td style='padding: 8px;'>${actualInterestAmount}</td><td style='padding: 8px;'>${amountReceived}</td><td style='padding: 8px;'>${chitAmount}</td><td style='padding: 8px;'>${currentBalance}</td></tr>`;
+
+            totalActualInterestAmount += actualInterestAmount;
+            totalAmountReceived += amountReceived;
+            totalChitAmount += chitAmount;
+            totalCurrentBalance += currentBalance;
+        });
+
+    htmlBody += `<tr><th style='font-weight: bold; padding: 8px;'>Total</th><th style='font-weight: bold; padding: 8px;'>${totalActualInterestAmount}</th><th style='font-weight: bold; padding: 8px;'>${totalAmountReceived}</th><th style='font-weight: bold; padding: 8px;'>${totalChitAmount}</th><th style='font-weight: bold; padding: 8px;'>${totalCurrentBalance}</th></tr></tbody></table><br><b>${date.getFullYear()} Backup Sheet Url:</b> ${SpreadsheetApp.openById(clonedWorkbook.getId()).getUrl()}`;
+    htmlBody += `<br><br><b><center>✨ Advance Happy New Year ${date.getFullYear() + 1}!!! ✨</center></b><br><br><span>Sincerely,<br>Team Finance Management</span>`;
+
+    const threads = GmailApp.search(
+        'subject: "Yearly Finance Report" from:me in:sent'
+    );
+    const attachment = [
+        originalSpreadsheet
+            .getAs(MimeType.PDF)
+            .setName(`${date.getFullYear()} - Yearly Report.pdf`),
+    ];
+
+    if (threads.length > 0) {
+        replyMail(
+            threads[0].getMessages(),
+            "myfamilyinfo@googlegroups.com",
+            htmlBody,
+            attachment
+        );
+    } else {
+        sendMail(
+            "Yearly Finance Report",
+            "myfamilyinfo@googlegroups.com",
+            htmlBody,
+            attachment
+        );
+    }
+
+    hiddenSheets.forEach((sheet) => sheet.hideSheet());
+
+    // Reset Logic Optimized via Arrays
+    workbook
+        .filter((sheet) => isValidDataSheet(sheet.getName()))
+        .forEach((sheet) => {
+            const headerTitle =
+                sheet.getRange("C1").getValue().toString().replace(/\d+/g, "") +
+                date.getFullYear();
+            sheet.getRange("C1").setValue(headerTitle);
+
+            const decemberData = sheet.getRange(14, 2, 1, 10).getValues()[0];
+            const transactionDate = decemberData[0];
+            const principle = decemberData[1];
+            const interest = decemberData[2];
+
+            // Carry over balance
+            sheet
+                .getRange(3, 6)
+                .setValue(decemberData[9] !== "" ? decemberData[9] : 0);
+
+            let isThisChitSheet = false;
+            let chitTerm = 0;
+            let chitType = "";
+
+            if (decemberData[6] !== "") {
+                isThisChitSheet = true;
+                chitTerm = Number(decemberData[6]);
+                chitType = decemberData[7];
+            }
+
+            sheet.getRange(3, 7, 12, 4).clearContent();
+
+            // Prepare array for bulk write
+            const newValues = [];
+            for (let i = 0; i < 12; i++) {
+                let currentChitTerm = "";
+                let currentChitType = "";
+                if (isThisChitSheet) {
+                    if (chitTerm >= 20) chitTerm = 0;
+                    currentChitTerm = ++chitTerm;
+                    currentChitType = chitType;
+                }
+                newValues.push([
+                    transactionDate,
+                    principle,
+                    interest,
+                    "",
+                    "",
+                    "",
+                    currentChitTerm,
+                    currentChitType,
+                    "",
+                    "",
+                ]);
+            }
+
+            // Set 12 months of data in one call
+            sheet.getRange(3, 2, 12, 10).setValues(newValues);
+        });
+
+    DriveApp.getFileById(originalSpreadsheet.getId()).setName(
+        originalSpreadsheet
+            .getName()
+            .replace(date.getFullYear(), date.getFullYear() + 1)
+    );
 }
 
 function refreshChitOverview() {
-  const chitSheetDetails = getAllChitSheetDetails(), totalColumns = chitOverviewSheet.getLastColumn() - 1, backupChitAmount = new Map();
+    const chitSheetDetails = getAllChitSheetDetails();
+    const totalColumns = chitOverviewSheet.getLastColumn() - 1;
+    const backupChitAmount = new Map();
 
-  for(var i = 2; i <= totalColumns + 1; i++) {
-    var chitName = chitOverviewSheet.getRange(1,i,1,1).getValue().toString().toLowerCase();
+    // Cache existing data to not lose manually entered chit info
+    for (let i = 2; i <= totalColumns + 1; i++) {
+        const chitName = chitOverviewSheet
+            .getRange(1, i)
+            .getValue()
+            .toString()
+            .toLowerCase();
+        backupChitAmount.set(
+            chitName,
+            chitOverviewSheet.getRange(7, i, 20, 1).getValues()
+        );
+        chitOverviewSheet.getRange(1, i, 29, 1).clearContent();
+    }
 
-    backupChitAmount.set(chitName, chitOverviewSheet.getRange(7,i,20,1).getValues());
-    chitOverviewSheet.getRange(1,i,29,1).clearContent();
-  }
+    chitSheetDetails.forEach((chitObj, columnIndex) => {
+        const targetCol = columnIndex + 2;
 
-  chitSheetDetails.forEach(function(chitObj,columnIndex) {
-    chitOverviewSheet.getRange(1,columnIndex + 2,1,1).setValue(chitObj.name).setWrap(true).setVerticalAlignment("middle");
-    chitOverviewSheet.getRange(2,columnIndex + 2,1,1).setValue(chitObj.chitValue);
-    chitOverviewSheet.getRange(3,columnIndex + 2,1,1).setValue(chitObj.commissionPercentage);
-    chitOverviewSheet.getRange(4,columnIndex + 2,1,1).setValue(chitObj.auctionChit).insertCheckboxes();
-    chitOverviewSheet.getRange(5,columnIndex + 2,1,1).setValue(chitObj.whosChitIsThis);
+        // Bulk write headers
+        chitOverviewSheet
+            .getRange(1, targetCol, 5, 1)
+            .setValues([
+                [chitObj.name],
+                [chitObj.chitValue],
+                [chitObj.commissionPercentage],
+                [chitObj.auctionChit],
+                [chitObj.whosChitIsThis],
+            ]);
 
-    backupChitAmount.forEach((value, key) => {
-      if(key === chitObj.name.toLowerCase()) {
-        value.forEach((chitAmount, index) => {
-          chitOverviewSheet.getRange(index + 7,columnIndex + 2,1,1).setValue(chitAmount);
-        });
-      }
+        chitOverviewSheet
+            .getRange(1, targetCol)
+            .setWrap(true)
+            .setVerticalAlignment("middle");
+        chitOverviewSheet.getRange(4, targetCol).insertCheckboxes();
+
+        // Restore backup
+        const backupData = backupChitAmount.get(chitObj.name.toLowerCase());
+        if (backupData) {
+            chitOverviewSheet.getRange(7, targetCol, 20, 1).setValues(backupData);
+        }
+
+        const colLet = chitOverviewSheet
+            .getRange(1, targetCol)
+            .getA1Notation()
+            .replace(/[0-9]/g, "");
+        chitOverviewSheet
+            .getRange(28, targetCol)
+            .setFormula(`=SUM(${colLet}7:${colLet}26)`);
+        chitOverviewSheet
+            .getRange(29, targetCol)
+            .setFormula(`=${colLet}2*(${colLet}3/100)`);
+        chitOverviewSheet
+            .getRange(30, targetCol)
+            .setFormula(
+                `=IF(ISBLANK(${colLet}1),, ${colLet}2-${colLet}28-${colLet}29)`
+            );
     });
 
-    chitOverviewSheet.getRange(28,columnIndex + 2,1,1).setFormula('=SUM(' + chitOverviewSheet.getRange(7, columnIndex + 2).getA1Notation() + ':' + chitOverviewSheet.getRange(26, columnIndex + 2).getA1Notation() + ')');
-    chitOverviewSheet.getRange(29,columnIndex + 2,1,1).setFormula('=' + chitOverviewSheet.getRange(2, columnIndex + 2).getA1Notation() + '*(' + chitOverviewSheet.getRange(3, columnIndex + 2).getA1Notation() + '/100)');
-    chitOverviewSheet.getRange(30,columnIndex + 2,1,1).setFormula('=IF(ISBLANK(' + chitOverviewSheet.getRange(1, columnIndex + 2).getA1Notation() + "),, " + chitOverviewSheet.getRange(2, columnIndex + 2).getA1Notation() + '-' + chitOverviewSheet.getRange(28, columnIndex + 2).getA1Notation() + '-' + chitOverviewSheet.getRange(29, columnIndex + 2).getA1Notation() + ")");
-  });
-
-  updateChitOverviewAmount();
+    updateChitOverviewAmount();
 }
 
 function updateChitOverviewAmount() {
-  var chitSheetDetails = getAllChitSheetDetails();
+    const chitSheetDetails = getAllChitSheetDetails();
 
-  chitSheetDetails.forEach(function(chitObj,index) {
-    const chitRow = workbook.find(sheet => sheet.getName().toLowerCase() === chitObj.name.toLowerCase()).getRange("A3:K14").getValues()
-                            .find(row => row[0].toString().toLowerCase() === monthNames[date.getMonth()].toLowerCase()),
-          overviewUpdate = chitOverviewSheet.getRange(Number(chitRow[7]) + 6,index + 2,1,1);
-    
-    chitOverviewSheet.getRange(1,index + 2,chitOverviewSheet.getLastRow(),1).setBackground(null);
-    overviewUpdate.setBackground("violet");
+    chitSheetDetails.forEach((chitObj, index) => {
+        const targetCol = index + 2;
+        const chitSheet = workbook.find(
+            (sheet) => sheet.getName().toLowerCase() === chitObj.name.toLowerCase()
+        );
 
-    if(chitRow[8] !== "") {
-      overviewUpdate.setValue(chitRow[9]);
-      chitOverviewSheet.getRange(Number(chitRow[7]) + 7,index + 2,27 - Number(chitRow[7]) - 6,1).clearContent();
-    }
-  });
+        if (!chitSheet) return;
+
+        const chitRow = chitSheet
+            .getRange("A3:K14")
+            .getValues()
+            .find(
+                (row) =>
+                    row[0].toString().toLowerCase() ===
+                    monthNames[date.getMonth()].toLowerCase()
+            );
+
+        if (chitRow) {
+            chitOverviewSheet
+                .getRange(1, targetCol, chitOverviewSheet.getLastRow(), 1)
+                .setBackground(null);
+
+            const updateRowIndex = Number(chitRow[7]) + 6;
+            const overviewUpdate = chitOverviewSheet.getRange(
+                updateRowIndex,
+                targetCol
+            );
+            overviewUpdate.setBackground("violet");
+
+            if (chitRow[8] !== "") {
+                overviewUpdate.setValue(chitRow[9]);
+                const clearRowsCount = 27 - Number(chitRow[7]) - 6;
+                if (clearRowsCount > 0) {
+                    chitOverviewSheet
+                        .getRange(Number(chitRow[7]) + 7, targetCol, clearRowsCount, 1)
+                        .clearContent();
+                }
+            }
+        }
+    });
 }
 
 function sendInterestProfitMail(sheet) {
-  const lastNonEmptyRow = sheet.getRange("B3:B14").getValues().map(r => r[0]).reduceRight((i, val, idx) => i === -1 && val ? idx : i, -1);
+    const lastNonEmptyRow = sheet
+        .getRange("B3:B14")
+        .getValues()
+        .map((r) => r[0])
+        .reduceRight((i, val, idx) => (i === -1 && val ? idx : i), -1);
+    let rangeData;
 
-  let rangeData;
+    if (lastNonEmptyRow !== -1) {
+        rangeData = sheet.getRange(lastNonEmptyRow + 3, 2, 1, 10).getValues()[0];
+        const transactionDate = rangeData[0];
+        const principal = Number(rangeData[1]);
+        const rate = Number(rangeData[2]);
+        const totalExpected = Number(rangeData[3]) + Number(rangeData[4]);
+        const actualReceived = Number(rangeData[6]) - principal;
+        const profitOrLoss = Math.abs(Number(rangeData[9]));
+        const totalDays =
+            Math.floor(
+                Math.abs(date - new Date(transactionDate)) / (1000 * 60 * 60 * 24)
+            ) + 2;
+        const interestAmount = (
+            totalDays *
+            ((principal * (rate / 100)) / 30)
+        ).toFixed(2);
 
-  if(lastNonEmptyRow !== -1) {
-    rangeData = sheet.getRange(lastNonEmptyRow + 3, 2, 1, 10).getValues()[0];
+        let htmlBody = `Dear,<br><br>Please find <b><i>${sheet.getName().replace("Closed ", "")}'s </i></b>interest profit/loss details below.<br><br>`;
+        htmlBody += `<b>Transaction Date:</b> ${new Date(transactionDate).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })}<br>`;
+        htmlBody += `<b>Principal:</b> ${principal}<br><b>Amount to be received:</b> ${totalExpected}<br><b>Actual Amount received:</b> ${actualReceived}<br>`;
+        htmlBody +=
+            profitOrLoss > 0
+                ? `<span style='color: red'><b>Loss Amount: `
+                : `<span style='color: green'><b>Profit Amount: `;
+        htmlBody += `${profitOrLoss}</b></span><br><br><b>Imaginary Scenarios (Daywise):</b><br>`;
 
-    const transactionDate = rangeData[0],
-          principal = Number(rangeData[1]),
-          rate = Number(rangeData[2]),
-          totalExpected = Number(rangeData[3]) + Number(rangeData[4]),
-          actualReceived = Number(rangeData[6]) - principal,
-          profitOrLoss = Math.abs(Number(rangeData[9])),
-          totalDays = Math.floor(Math.abs(date - new Date(transactionDate)) / (1000 * 60 * 60 * 24)) + 2,
-          interestAmount = (totalDays * ((principal * (rate / 100)) / 30)).toFixed(2);
-
-    let htmlBody = "Dear,<br><br>";
-    htmlBody += `Please find <b><i>${sheet.getName().replace("Closed ", "")}'s </i></b>interest profit/loss details below.<br><br>`;
-    htmlBody += `<b>Transaction Date:</b> ${transactionDate}<br>`;
-    htmlBody += `<b>Principal:</b> ${principal}<br>`;
-    htmlBody += `<b>Amount to be received:</b> ${totalExpected}<br>`;
-    htmlBody += `<b>Actual Amount received:</b> ${actualReceived}<br>`;
-
-    htmlBody += profitOrLoss > 0
-      ? `<span style='color: red'><b>Loss Amount: `
-      : `<span style='color: green'><b>Profit Amount: `;
-    htmlBody += `${profitOrLoss}</b></span><br><br>`;
-
-    htmlBody += `<b>Imaginary Scenarios (Daywise):</b><br>`;
-    htmlBody += `
-      <table style="
-        width: 100%;
-        border-collapse: collapse;
-        font-family: Arial, sans-serif;
-        font-size: 14px;
-        margin-top: 10px;
-      ">
-        <thead>
-          <tr style="background-color: #f2f2f2;">
-            <th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Title</th>
-            <th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Result</th>
-          </tr>
-        </thead>
+        htmlBody += `<table style="width: 100%; border-collapse: collapse; font-family: Arial, sans-serif; font-size: 14px; margin-top: 10px;">
+        <thead><tr style="background-color: #f2f2f2;"><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Title</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Result</th></tr></thead>
         <tbody>
-          <tr>
-            <td style="padding: 10px; border: 1px solid #ddd;">Total Days</td>
-            <td style="padding: 10px; border: 1px solid #ddd;">${totalDays}</td>
-          </tr>
-          <tr>
-            <td style="padding: 10px; border: 1px solid #ddd;">Total Actual Interest Amount</td>
-            <td style="padding: 10px; border: 1px solid #ddd;">${interestAmount}</td>
-          </tr>
-        </tbody>
-      </table>
-    `;
+          <tr><td style="padding: 10px; border: 1px solid #ddd;">Total Days</td><td style="padding: 10px; border: 1px solid #ddd;">${totalDays}</td></tr>
+          <tr><td style="padding: 10px; border: 1px solid #ddd;">Total Actual Interest Amount</td><td style="padding: 10px; border: 1px solid #ddd;">${interestAmount}</td></tr>
+        </tbody></table><br><strong>Sincerely,<br>Team Finance Management</strong>`;
 
-    htmlBody += `<br><strong>Sincerely,<br>Team Finance Management</strong>`;
+        const email =
+            sheet.getRange("B1").getValue() ?? "myfamilyinfo@googlegroups.com";
+        const threads = GmailApp.search(
+            `subject:"Interest Earnings Report" to:${email} from:me in:sent`
+        );
 
-    const email = sheet.getRange("B1").getValue() || "myfamilyinfo@googlegroups.com",
-          threads = GmailApp.search(`subject:"Interest Earnings Report" to:${email} from:me in:sent`);
-
-    if(threads.length > 0) {
-      replyMail(
-        threads[0].getMessages(),
-        email,
-        htmlBody
-      );
+        if (threads.length > 0) {
+            replyMail(threads[0].getMessages(), email, htmlBody);
+        } else {
+            sendMail(
+                "Interest Earnings Report",
+                email,
+                htmlBody,
+                null,
+                "myfamilyinfo@googlegroups.com"
+            );
+        }
     }
-    else {
-      sendMail(
-        "Interest Earnings Report",
-        email,
-        htmlBody,
-        null,
-        "myfamilyinfo@googlegroups.com"
-      );
+
+    sheet.getRange("D19").setValue(true);
+    if (
+        !rangeData ||
+        !rangeData[6] ||
+        (Number(rangeData[6]) >= 20 &&
+            !sheet.getRange(lastNonEmptyRow + 4, 8).getValue())
+    ) {
+        sheet.setName("Closed " + sheet.getName());
     }
-  }
 
-  sheet.getRange("D19").setValue(true);
-  if(!rangeData || !rangeData[6] || (Number(rangeData[6]) >= 20 && !sheet.getRange(lastNonEmptyRow + 4, 8, 1, 1).getValue())) {
-    sheet.setName("Closed " + sheet.getName());
-  }
-
-  return sheet.getName();
+    return sheet.getName();
 }
 
-async function sendMailToCloseSheets(sheet) {
-  let htmlBody = "Dear,<br><br>",
-      closedSheetList = {};
+function sendMailToCloseSheets(sheet) {
+    if (sheet.getRange("E18").getValue()) return; // Already emailed
 
-  const name = sheet.getName(),
-        owner = usersSheet.getRange("A2:B").getValues().find(row => row[1] === sheet.getRange("B1").getValue())[0];
+    const name = sheet.getName();
+    const ownerEmailMatch = usersSheet
+        .getRange("A2:B")
+        .getValues()
+        .find((row) => row[1] === sheet.getRange("B1").getValue());
+    const owner = ownerEmailMatch ? ownerEmailMatch[0] : "Unknown";
 
-  if(!sheet.getRange("E18").getValue()) {
-    if(!closedSheetList[owner]) closedSheetList[owner] = "";
-    closedSheetList[owner] += "<li>" + name + "</li>";
+    sheet.getRange("D18").setValue(
+        new Intl.DateTimeFormat("en-US", {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+        }).format(date)
+    );
 
-    sheet.getRange("D18").setValue(date.toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' }));
-  }
+    const email = ownerEmailMatch
+        ? ownerEmailMatch[1]
+        : "myfamilyinfo@googlegroups.com";
+    const htmlBody = `Dear,<br><br>Kindly review and approve the below closed transactions details,<br><ol><li>${name}</li></ol><center style='color: red;'>The closing date for all the above transactions has been auto-filled as today. Please update it if necessary.</center><br><strong>Sincerely,<br>Team Finance Management</strong>`;
 
-  if(Object.keys(closedSheetList).length > 0) {
-    for(const [key, value] of Object.entries(closedSheetList)) {
-      const userEmail = usersSheet.getDataRange().getValues().find(row => row[0].toString().toLowerCase().trim().includes(key.toString().toLowerCase())),
-            email = userEmail ? (userEmail[1] ?? "myfamilyinfo@googlegroups.com") : "myfamilyinfo@googlegroups.com";
-
-      htmlBody += "Kindly review and approve the below closed transactions details,<br><ol>" + value + "</ol><center style='color: red;'>The closing date for all the above transactions has been auto-filled as today. Please update it if necessary.</center><br><strong>Sincerely,<br>Team Finance Management</strong>";
-     
-      const threads = GmailApp.search(`subject:"Pending Approvals for Transactions Closure" to:${email} from:me in:sent`);
-
-      if(threads.length > 0) {
-        replyMail(
-          threads[0].getMessages(),
-          email,
-          htmlBody
-        );
-      }
-      else {
+    const threads = GmailApp.search(
+        `subject:"Pending Approvals for Transactions Closure" to:${email} from:me in:sent`
+    );
+    if (threads.length > 0) {
+        replyMail(threads[0].getMessages(), email, htmlBody);
+    } else {
         sendMail(
-          "Pending Approvals for Transactions Closure",
-          email,
-          htmlBody,
-          null,
-          "myfamilyinfo@googlegroups.com"
+            "Pending Approvals for Transactions Closure",
+            email,
+            htmlBody,
+            null,
+            "myfamilyinfo@googlegroups.com"
         );
-      }
     }
-  }
 }
 
 function estimatedChitAmount() {
-  const data = chitOverviewSheet.getDataRange().getValues(),
-        organiserRow = data[0],
-        usersSheetValues = usersSheet.getDataRange().getValues(),
-        ownersRow = data[4].map(value => {
-          const matchingRow = usersSheetValues.find(row => row[1] === value);
-          return matchingRow ? matchingRow[0] : null;
-        }),
-        chitDataRows = data.slice(6),
-        currentMonth = monthNames[date.getMonth()],
-        chitSheetData = new Map(
-          workbook.map(sheet => {
-            const row = sheet.getDataRange().getValues().find(r => r[0] === currentMonth);
-                  
-            return [sheet.getName(), row || null];
-          }).filter(([_, row]) => row)
-        );
-
-  let ownersData = {
-    grandTotal : 0
-  };
-
-  for(let col = 1; col < organiserRow.length; col++) {
-    const fullOrganiser = organiserRow[col],
-          owner = ownersRow[col];
-    if(!owner || !fullOrganiser) continue;
-
-    const organiser = fullOrganiser.toLowerCase().split("-")[0].trim(),
-          currChitRow = chitSheetData.get(fullOrganiser);
-    if(!currChitRow) continue;
-
-    const chitTerm = currChitRow[7],
-          lastChitAmount = chitTerm !== 1 ? Number(chitDataRows[chitTerm - 2]?.[col]) || 0 : "";
-
-    if(!ownersData[owner]) {
-      ownersData[owner] = { total: 0, organisers: {} };
-    }
-    if(!ownersData[owner].organisers[organiser]) {
-      ownersData[owner].organisers[organiser] = {
-                                                chitsData: [],
-                                                lastChitAmountTotal: 0,
-                                                currChitAmountTotal: 0,
-                                                interestAmountTotal: 0,
-                                                payableAmountTotal: 0
-                                              };
-    }
-
-    let currChitAmount = 0;
-    if(data[3][col]) {
-      currChitAmount = lastChitAmount ? lastChitAmount + 250 : "";
-    }
-    else {
-      const chitRow = JSON.parse(getChitTermAmount(organiser, currChitRow[8]));
-      currChitAmount = chitRow.includes("Error") ? "" : chitRow[chitTerm - 1];
-    }
-
-    const interest = Number(currChitRow[4]) || "",
-          payableAmount = Number(currChitAmount) - interest,
-          org = ownersData[owner].organisers[organiser];
-    
-    if(!org.chitsData) {
-      org.chitsData = [];
-    }
-    org.chitsData.push({
-      currChitTerm: chitTerm,
-      lastChitAmount,
-      currChitAmount,
-      interestAmount: interest,
-      payableAmount
+    const data = chitOverviewSheet.getDataRange().getValues();
+    const organiserRow = data[0];
+    const usersSheetValues = usersSheet.getDataRange().getValues();
+    const ownersRow = data[4].map((value) => {
+        const matchingRow = usersSheetValues.find((row) => row[1] === value);
+        return matchingRow ? matchingRow[0] : null;
     });
-    
-    org.lastChitAmountTotal += Number(lastChitAmount);
-    org.currChitAmountTotal += Number(currChitAmount);
-    org.interestAmountTotal += Number(interest);
-    org.payableAmountTotal += Number(payableAmount);
-    ownersData[owner].total += Number(payableAmount);
-    ownersData.grandTotal += Number(payableAmount);
-  }
 
-  const htmlPage = HtmlService.createTemplateFromFile("EstimatedChitAmountMail");
-  htmlPage.lastMonth = monthNames[(date.getMonth() - 1 + 12) % 12];
-  htmlPage.currMonth = currentMonth.toLowerCase();
-  htmlPage.ownersData = ownersData;
-  htmlPage.dateAndTime = date.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' });
+    const chitDataRows = data.slice(6);
+    const currentMonth = monthNames[date.getMonth()];
 
-  const threads = GmailApp.search('subject: "Estimated Chit Amount" from:me in:sent');
-  if(threads.length > 0) {
-    replyMail(
-      threads[0].getMessages(),
-      "myfamilyinfo@googlegroups.com",
-      htmlPage.evaluate().getContent()
+    const chitSheetData = new Map(
+        workbook
+            .filter((sheet) => isValidDataSheet(sheet.getName()))
+            .map((sheet) => {
+                const row = sheet
+                    .getDataRange()
+                    .getValues()
+                    .find((r) => r[0] === currentMonth);
+                return [sheet.getName(), row || null];
+            })
+            .filter(([_, row]) => row)
     );
-  }
-  else {
-    sendMail(
-      "Estimated Chit Amount",
-      "myfamilyinfo@googlegroups.com",
-      htmlPage.evaluate().getContent()
+
+    let ownersData = { grandTotal: 0 };
+
+    for (let col = 1; col < organiserRow.length; col++) {
+        const fullOrganiser = organiserRow[col];
+        const owner = ownersRow[col];
+        if (!owner || !fullOrganiser) continue;
+
+        const organiser = fullOrganiser.toLowerCase().split("-")[0].trim();
+        const currChitRow = chitSheetData.get(fullOrganiser);
+        if (!currChitRow) continue;
+
+        const chitTerm = currChitRow[7];
+        const lastChitAmount =
+            chitTerm !== 1 ? Number(chitDataRows[chitTerm - 2]?.[col]) || 0 : "";
+
+        if (!ownersData[owner]) ownersData[owner] = { total: 0, organisers: {} };
+        if (!ownersData[owner].organisers[organiser]) {
+            ownersData[owner].organisers[organiser] = {
+                chitsData: [],
+                lastChitAmountTotal: 0,
+                currChitAmountTotal: 0,
+                interestAmountTotal: 0,
+                payableAmountTotal: 0,
+            };
+        }
+
+        let currChitAmount = 0;
+        if (data[3][col]) {
+            currChitAmount = lastChitAmount ? lastChitAmount + 250 : "";
+        } else {
+            const chitRow = JSON.parse(getChitTermAmount(organiser, currChitRow[8]));
+            currChitAmount = chitRow.includes("Error") ? "" : chitRow[chitTerm - 1];
+        }
+
+        const interest = Number(currChitRow[4]) || "";
+        const payableAmount = Number(currChitAmount) - interest;
+        const org = ownersData[owner].organisers[organiser];
+
+        org.chitsData.push({
+            currChitTerm: chitTerm,
+            lastChitAmount,
+            currChitAmount,
+            interestAmount: interest,
+            payableAmount,
+        });
+        org.lastChitAmountTotal += Number(lastChitAmount);
+        org.currChitAmountTotal += Number(currChitAmount);
+        org.interestAmountTotal += Number(interest);
+        org.payableAmountTotal += Number(payableAmount);
+        ownersData[owner].total += Number(payableAmount);
+        ownersData.grandTotal += Number(payableAmount);
+    }
+
+    const htmlPage = HtmlService.createTemplateFromFile(
+        "EstimatedChitAmountMail"
     );
-  }
+    htmlPage.lastMonth = monthNames[(date.getMonth() - 1 + 12) % 12];
+    htmlPage.currMonth = currentMonth.toLowerCase();
+    htmlPage.ownersData = ownersData;
+    htmlPage.dateAndTime = date.toLocaleString("en-US", {
+        timeZone: "Asia/Kolkata",
+    });
+
+    const threads = GmailApp.search(
+        'subject: "Estimated Chit Amount" from:me in:sent'
+    );
+    if (threads.length > 0) {
+        replyMail(
+            threads[0].getMessages(),
+            "myfamilyinfo@googlegroups.com",
+            htmlPage.evaluate().getContent()
+        );
+    } else {
+        sendMail(
+            "Estimated Chit Amount",
+            "myfamilyinfo@googlegroups.com",
+            htmlPage.evaluate().getContent()
+        );
+    }
 }
 
 function sendChitProfitMail() {
-  var month = date.getMonth() + 1, year = date.getFullYear();
+    const month = date.getMonth() + 1;
+    const year = date.getFullYear();
+    const isEndOfMonth =
+        date.getDate() ==
+        (month == 2
+            ? year & 3 || (!(year % 25) && year & 15)
+                ? 28
+                : 29
+            : 30 + ((month + (month >> 3)) & 1));
 
-  if(date.getDate() == (month == 2 ? year&3 || !(year%25) && year&15 ? 28 : 29 : 30 + (month + (month >> 3) & 1))) {
-      var endingChitsIndex = [];
+    if (!isEndOfMonth) return;
 
-      chitOverviewSheet.getRange(26,2,1,chitOverviewSheet.getLastColumn()).getBackgrounds()[0].forEach(function(cell, index) {
-        const chit = chitOverviewSheet.getRange(1,index + 2,1,1).getValue();
-        if(cell.toString().toLowerCase() === "#ee82ee" && chitOverviewSheet.getRange(26,index + 2,1,1).getValue() !== "" && chit !== "") {
-          endingChitsIndex.push(index + 2);
+    const endingChitsIndex = [];
+    const backgrounds = chitOverviewSheet
+        .getRange(26, 2, 1, chitOverviewSheet.getLastColumn() - 1)
+        .getBackgrounds()[0];
+    const row26Values = chitOverviewSheet
+        .getRange(26, 2, 1, chitOverviewSheet.getLastColumn() - 1)
+        .getValues()[0];
+    const row1Values = chitOverviewSheet
+        .getRange(1, 2, 1, chitOverviewSheet.getLastColumn() - 1)
+        .getValues()[0];
+
+    backgrounds.forEach((cell, index) => {
+        if (
+            cell.toString().toLowerCase() === "#ee82ee" &&
+            row26Values[index] !== "" &&
+            row1Values[index] !== ""
+        ) {
+            endingChitsIndex.push(index + 2);
         }
-      });
+    });
 
-      if(endingChitsIndex.length > 0) {
-        var htmlBody = "Dear,<br><br>The following chits are ending in " + monthNames[date.getMonth()] + " " + date.getFullYear() + ". Please find its profit details below.<center><h3>Chit Details</h3></center>", chitName;
+    if (endingChitsIndex.length > 0) {
+        let htmlBody = `Dear,<br><br>The following chits are ending in ${monthNames[date.getMonth()]} ${date.getFullYear()}. Please find its profit details below.<center><h3>Chit Details</h3></center>`;
+        const usersData = usersSheet.getRange("A2:B").getValues();
 
-        endingChitsIndex.forEach(index => {
-          chitName = chitOverviewSheet.getRange(1,index,1,1).getValue();
-          var organiser = chitName.split("-")[0].trim(), 
-              type = chitOverviewSheet.getRange(4,index,1,1).getValue() === true ? "Auction" : "Non-Auction",
-              paidChitAmt = chitOverviewSheet.getRange(7,index,20,1).getValues().flat(),
-              totalPaidAmt = chitOverviewSheet.getRange(28,index,1,1).getValue().toFixed(2),
-              profitAmt = chitOverviewSheet.getRange(30, index, 1, 1).getValue(),
-              interestForChitAmt_008Per = paidChitAmt.map((v,i)=>Number((v*0.008*(paidChitAmt.length-i)).toFixed(2))),
-              interestForChitAmt_009Per = paidChitAmt.map((v,i)=>Number((v*0.009*(paidChitAmt.length-i)).toFixed(2))),
-              interestForChitAmt_100Per = paidChitAmt.map((v,i)=>Number((v*0.01*(paidChitAmt.length-i)).toFixed(2))),
-              interestForChitAmt_125Per = paidChitAmt.map((v,i)=>Number((v*0.0125*(paidChitAmt.length-i)).toFixed(2)));
+        endingChitsIndex.forEach((index) => {
+            const chitName = chitOverviewSheet.getRange(1, index).getValue();
+            const organiser = chitName.split("-")[0].trim();
+            const type =
+                chitOverviewSheet.getRange(4, index).getValue() === true
+                    ? "Auction"
+                    : "Non-Auction";
+            const paidChitAmt = chitOverviewSheet
+                .getRange(7, index, 20, 1)
+                .getValues()
+                .flat();
+            const totalPaidAmt = chitOverviewSheet
+                .getRange(28, index)
+                .getValue()
+                .toFixed(2);
+            const profitAmt = chitOverviewSheet.getRange(30, index).getValue();
 
-          function calculateInterests(paidChitAmt, profitAmt) {
-            const arrLen = paidChitAmt.length,
-                  precision = 1e-12,
-                  totalSimple = rate => paidChitAmt.reduce((sum, amt, i) => sum + amt * rate * (arrLen - i), 0);
-            
-            let slow=0,
-                shigh=1;
-            
-            while(shigh-slow>precision) {
-              const mid=(slow+shigh) / 2;
-              totalSimple(mid) < profitAmt ? slow = mid : shigh = mid;
+            const interestForChitAmt_008Per = paidChitAmt.map((v, i) =>
+                Number((v * 0.008 * (paidChitAmt.length - i)).toFixed(2))
+            );
+            const interestForChitAmt_009Per = paidChitAmt.map((v, i) =>
+                Number((v * 0.009 * (paidChitAmt.length - i)).toFixed(2))
+            );
+            const interestForChitAmt_100Per = paidChitAmt.map((v, i) =>
+                Number((v * 0.01 * (paidChitAmt.length - i)).toFixed(2))
+            );
+            const interestForChitAmt_125Per = paidChitAmt.map((v, i) =>
+                Number((v * 0.0125 * (paidChitAmt.length - i)).toFixed(2))
+            );
+
+            function calculateInterests(paidChitAmt, profitAmt) {
+                const arrLen = paidChitAmt.length,
+                    precision = 1e-12;
+                const totalSimple = (rate) =>
+                    paidChitAmt.reduce(
+                        (sum, amt, i) => sum + amt * rate * (arrLen - i),
+                        0
+                    );
+
+                let slow = 0,
+                    shigh = 1;
+                while (shigh - slow > precision) {
+                    const mid = (slow + shigh) / 2;
+                    totalSimple(mid) < profitAmt ? (slow = mid) : (shigh = mid);
+                }
+
+                const simpleRate = (slow + shigh) / 2;
+                const simpleInterestArray = paidChitAmt.map((amt, i) =>
+                    Number((amt * simpleRate * (arrLen - i)).toFixed(2))
+                );
+
+                const totalCompound = (rate) => {
+                    let balance = 0,
+                        principal = 0;
+                    paidChitAmt.forEach((c) => {
+                        balance += c;
+                        balance *= 1 + rate;
+                        principal += c;
+                    });
+                    return balance - principal;
+                };
+
+                let clow = 0,
+                    chigh = 0.01;
+                while (totalCompound(chigh) < profitAmt) chigh *= 2;
+                for (let i = 0; i < 200; i++) {
+                    const mid = (clow + chigh) / 2;
+                    totalCompound(mid) > profitAmt ? (chigh = mid) : (clow = mid);
+                }
+
+                const compoundRate = (clow + chigh) / 2;
+                let cbalance = 0,
+                    cprincipal = 0;
+                const compoundInterestArray = paidChitAmt.map((c) => {
+                    cbalance += c;
+                    cbalance *= 1 + compoundRate;
+                    cprincipal += c;
+                    return Number((cbalance - cprincipal).toFixed(2));
+                });
+
+                return {
+                    simpleRate,
+                    simpleInterestArray,
+                    compoundRate,
+                    compoundInterestArray,
+                };
             }
-            
-            const simpleRate=(slow+shigh)/2,
-                  simpleInterestArray = paidChitAmt.map((amt,i)=>Number((amt*simpleRate*(arrLen-i)).toFixed(2)));
 
-            const totalCompound = rate=>{
-              let balance=0, principal=0;
-              paidChitAmt.forEach(c=>{balance+=c; balance*=(1+rate); principal+=c;});
-              return balance-principal;
-            };
+            const result = calculateInterests(paidChitAmt, profitAmt);
+            const ownerEmail = chitOverviewSheet.getRange(5, index).getValue();
+            const ownerNameRow = usersData.find((row) => row[1] === ownerEmail);
+            const ownerName = ownerNameRow ? ownerNameRow[0] : ownerEmail;
 
-            let clow=0,
-                chigh=0.01;
+            htmlBody += `<b><i><u>${chitName}</u></i></b><br><br><b>Owner:</b> ${ownerName}<br><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitOverviewSheet.getRange(2, index).getValue()}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${chitOverviewSheet.getRange(3, index).getValue()}<br><b>Commission Amount:</b> ${chitOverviewSheet.getRange(29, index).getValue()}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b><br><table style='width:100%; border-collapse:collapse;'><thead style='background-color:#242436; color:white; text-align:left;'><tr><th style='padding:8px; border:1px solid #ddd;'>Chit Term</th><th style='padding:8px; border:1px solid #ddd;'>Paid Amount</th><th style='padding:8px; border:1px solid #ddd;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th style='padding:8px; border:1px solid #ddd;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th style='padding:8px; border:1px solid #ddd;'>0.8% Interest</th><th style='padding:8px; border:1px solid #ddd;'>0.9% Interest</th><th style='padding:8px; border:1px solid #ddd;'>1% Interest</th><th style='padding:8px; border:1px solid #ddd;'>1.25% Interest</th></tr></thead><tbody>`;
 
-            while(totalCompound(chigh) < profitAmt) chigh *= 2;
-
-            for(let i = 0;i < 200; i++) {
-              const mid=(clow+chigh)/2;
-              totalCompound(mid) > profitAmt ? chigh = mid: clow = mid;
+            for (let i = 0; i < paidChitAmt.length; i++) {
+                const bgColor = i % 2 === 0 ? "#2a2a3d" : "#242436";
+                htmlBody += `<tr style='background-color:${bgColor};'><td style='padding:8px; border:1px solid #ddd;'>${i + 1}</td><td style='padding:8px; border:1px solid #ddd;'>${paidChitAmt[i]}</td><td style='padding:8px; border:1px solid #ddd;'>${result.simpleInterestArray[i]}</td><td style='padding:8px; border:1px solid #ddd;'>${result.compoundInterestArray[i]}</td><td style='padding:8px; border:1px solid #ddd;'>${interestForChitAmt_008Per[i]}</td><td style='padding:8px; border:1px solid #ddd;'>${interestForChitAmt_009Per[i]}</td><td style='padding:8px; border:1px solid #ddd;'>${interestForChitAmt_100Per[i]}</td><td style='padding:8px; border:1px solid #ddd;'>${interestForChitAmt_125Per[i]}</td></tr>`;
             }
 
-            const compoundRate=(clow+chigh)/2;
-            
-            let cbalance=0,
-                cprincipal=0;
-
-            const compoundInterestArray = paidChitAmt.map(c=>{cbalance+=c; cbalance*=(1+compoundRate); cprincipal+=c; return Number((cbalance-cprincipal).toFixed(2));});
-
-            return {simpleRate,simpleInterestArray,compoundRate,compoundInterestArray};
-          }
-
-          let result = calculateInterests(paidChitAmt, profitAmt);
-
-          htmlBody += "<b><i><u>" + chitName + "</u></i></b>";
-          htmlBody += "<br><br><b>Owner:</b> " + chitOverviewSheet.getRange(5,index,1,1).getValue();
-          htmlBody += "<br><b>Organiser:</b> " + organiser;
-          htmlBody += "<br><b>Value:</b> " + chitOverviewSheet.getRange(2,index,1,1).getValue();
-          htmlBody += "<br><b>Type:</b> " + type;
-          htmlBody += "<br><b>Commission Percentage:</b> " + chitOverviewSheet.getRange(3,index,1,1).getValue();
-          htmlBody += "<br><b>Commission Amount:</b> " + chitOverviewSheet.getRange(29,index,1,1).getValue();
-          htmlBody += "<br><b>Paid Amount:</b> " + paidChitAmt.join(", ");
-          htmlBody += "<br><b>Total Paid Amount:</b> " + totalPaidAmt;
-          htmlBody += "<br><b>Profit:</b> " + profitAmt;
-          htmlBody += `<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%`;
-          htmlBody += "<br><br><b>Imaginary Scenarios:</b>";
-
-          htmlBody += "<br><table style='width:100%; border-collapse:collapse;'>";
-          htmlBody += "<thead style='background-color:#242436; color:white; text-align:left;'>";
-          htmlBody += "<tr>";
-          htmlBody += "<th style='padding:8px; border:1px solid #ddd;'>Chit Term</th>";
-          htmlBody += "<th style='padding:8px; border:1px solid #ddd;'>Paid Amount</th>";
-          htmlBody += "<th style='padding:8px; border:1px solid #ddd;'>" + (result.simpleRate * 100).toFixed(2) + "% Interest</th>";
-          htmlBody += "<th style='padding:8px; border:1px solid #ddd;'>" + (result.compoundRate * 100).toFixed(2) + "% (Compound Interest)</th>";
-          htmlBody += "<th style='padding:8px; border:1px solid #ddd;'>0.8% Interest</th>";
-          htmlBody += "<th style='padding:8px; border:1px solid #ddd;'>0.9% Interest</th>";
-          htmlBody += "<th style='padding:8px; border:1px solid #ddd;'>1% Interest</th>";
-          htmlBody += "<th style='padding:8px; border:1px solid #ddd;'>1.25% Interest</th>";
-          htmlBody += "</tr></thead><tbody>";
-
-          let bgColor;
-
-          for(var i = 0; i < paidChitAmt.length; i++){
-            bgColor = i % 2 === 0 ? '#2a2a3d' : '#242436';
-            htmlBody += "<tr style='background-color:" + bgColor + ";'>";
-            htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + (i + 1) + "</td>";
-            htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + paidChitAmt[i]+"</td>";
-            htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + result.simpleInterestArray[i]+"</td>";
-            htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + result.compoundInterestArray[i]+"</td>";
-            htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + interestForChitAmt_008Per[i]+"</td>";
-            htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + interestForChitAmt_009Per[i]+"</td>";
-            htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + interestForChitAmt_100Per[i]+"</td>";
-            htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + interestForChitAmt_125Per[i]+"</td>";
-            htmlBody += "</tr>";
-          }
-
-          htmlBody += "<tr style='background-color:#" + (bgColor == '#242436' ? "2a2a3d" : "242436") + "; font-weight:bold;'>";
-          htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>Total</td>";
-          htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + totalPaidAmt + "</td>";
-          htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + result.simpleInterestArray.reduce((a,b) => a + b, 0).toFixed(2) + "</td>";
-          htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + result.compoundInterestArray[result.compoundInterestArray.length-1].toFixed(2)+"</td>";
-          htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + interestForChitAmt_008Per.reduce((a,b) => a + b, 0).toFixed(2) + "</td>";
-          htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + interestForChitAmt_009Per.reduce((a,b) => a + b, 0).toFixed(2) + "</td>";
-          htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + interestForChitAmt_100Per.reduce((a,b) => a + b, 0).toFixed(2) + "</td>";
-          htmlBody += "<td style='padding:8px; border:1px solid #ddd;'>" + interestForChitAmt_125Per.reduce((a,b) => a + b, 0).toFixed(2) + "</td>";
-          htmlBody += "</tr>";
-
-          htmlBody += "</tbody></table><br><hr>";
+            htmlBody += `<tr style='background-color:#242436; font-weight:bold;'><td style='padding:8px; border:1px solid #ddd;'>Total</td><td style='padding:8px; border:1px solid #ddd;'>${totalPaidAmt}</td><td style='padding:8px; border:1px solid #ddd;'>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #ddd;'>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td style='padding:8px; border:1px solid #ddd;'>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #ddd;'>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #ddd;'>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #ddd;'>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table><br><hr>`;
         });
 
-        htmlBody += "<br>" + "Sincerely,<br>Team Finance Management".bold();
+        htmlBody += "<br><b>Sincerely,<br>Team Finance Management</b>";
+        const threads = GmailApp.search(
+            'subject: "Chit Earnings Report" from:me in:sent'
+        );
 
-        const threads = GmailApp.search('subject: "Chit Earnings Report" from:me in:sent');
-        if(threads.length > 0) {
-          replyMail(
-                  threads[0].getMessages(),
-                  "myfamilyinfo@googlegroups.com",
-                  htmlBody
-                );
+        if (threads.length > 0) {
+            replyMail(
+                threads[0].getMessages(),
+                "myfamilyinfo@googlegroups.com",
+                htmlBody
+            );
+        } else {
+            sendMail(
+                "Chit Earnings Report",
+                "myfamilyinfo@googlegroups.com",
+                htmlBody
+            );
         }
-        else {
-          sendMail(
-                  "Chit Earnings Report",
-                  "myfamilyinfo@googlegroups.com",
-                  htmlBody
-                );
-        }
-      }
-  }
+    }
 }
 
-/******************************************************Web Application Code Changes Start**********************************************************/
+/**
+ * ============================================================================
+ * 3. WEB APP INITIALIZATION (doGet)
+ * ============================================================================
+ */
 function doGet() {
-  PropertiesService.getScriptProperties().setProperty("encryptKey", "Finance Management Encryption");
+    PropertiesService.getScriptProperties().setProperty(
+        "encryptKey",
+        "Finance Management Encryption"
+    );
+    const htmlContent = HtmlService.createTemplateFromFile("WebPage");
+    const userProps = PropertiesService.getUserProperties();
 
-  const htmlContent = HtmlService.createTemplateFromFile('WebPage'),
-        userProps = PropertiesService.getUserProperties();
+    // Read users sheet ONCE
+    const allUsers = usersSheet.getDataRange().getValues().slice(1);
 
-  userProps.setProperty("userRoleIsUser", true);
+    let userData = allUsers.find(
+        (row) =>
+            row[1] === loggedInUserEmail &&
+            row[2] !== "Inactive" &&
+            row[2] !== "Rejected"
+    );
 
-  let userData = usersSheet.getDataRange().getValues().find(row =>
-                                    row[1] === loggedInUserEmail &&
-                                    row[2] !== "Inactive" &&
-                                    row[2] !== "Rejected"
-                                  );
+    if (userData) {
+        userProps.setProperty("userRoleIsUser", userData[3] === "User");
+        userData[4] = "";
+        userData[5] = userData[5] ? "dummy" : "";
+    } else {
+        const newUserData = [
+            "",
+            loggedInUserEmail,
+            "Pending",
+            "User",
+            Utilities.getUuid().replace(/-/g, ""),
+            "",
+            "",
+        ];
+        usersSheet.insertRowBefore(2);
+        usersSheet.getRange(2, 1, 1, 7).setValues([newUserData]);
+        userData = newUserData;
+        userProps.setProperty("userRoleIsUser", true);
+    }
 
-  if(userData) {
-    userProps.setProperty("userRoleIsUser", userData[3] === "User");
+    htmlContent.usersData = JSON.stringify(userData);
 
-    userData[4] = "";
-    userData[5] = userData[5] ? "dummy" : "";
-  }
-  else {
-    const newUserData = [
-      "",
-      loggedInUserEmail,
-      "Pending",
-      "User",
-      Utilities.getUuid().replace(/-/g, ""),
-      "",
-      ""
+    const uniqueNameSet = [];
+    const seenEmails = new Set();
+
+    allUsers.forEach((row) => {
+        const [name, email] = row;
+        if (!name || !email || email === "info.myfamily3005@gmail.com") return;
+
+        if (!seenEmails.has(email)) {
+            seenEmails.add(email);
+            uniqueNameSet.push({
+                name: `${name} (${email})`,
+                email: email,
+            });
+        }
+    });
+
+    const isUserRole = userProps.getProperty("userRoleIsUser") === "true";
+    htmlContent.userNames = JSON.stringify(
+        isUserRole ? [{ name: userData[0], email: userData[1] }] : uniqueNameSet
+    );
+
+    return htmlContent
+        .evaluate()
+        .setTitle("Finance Management")
+        .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+/**
+ * ============================================================================
+ * 4. USER MANAGEMENT API
+ * ============================================================================
+ */
+function saveNewUser(data) {
+    const userData = JSON.parse(data);
+    const allUsers = usersSheet.getDataRange().getValues();
+
+    if (allUsers.some((row) => row[1].includes(userData.email))) {
+        return "Error - User already exists";
+    }
+
+    const newRow = [
+        userData.name,
+        userData.email,
+        "Pending",
+        "User",
+        Utilities.getUuid().replace(/-/g, ""),
+        "",
+        "",
     ];
 
     usersSheet.insertRowBefore(2);
-    usersSheet.getRange("A2:G2").setValues([newUserData]);
-    userData = newUserData;
-  }
+    usersSheet.getRange(2, 1, 1, 7).setValues([newRow]);
 
-  htmlContent.usersData = JSON.stringify(userData);
+    const body = `New user added to Finance Management Application <br><br><b>Name: </b>${userData.name}<br><b>Email: </b>${userData.email}<br><br>Navigate to the application to approve or reject the user.<br><br><b><i>Sincerely,<br>Team Finance Management</i></b>`;
 
-  let uniqueNameSet = new Set();
+    sendMail(
+        "Finance Management App - Requesting User Approval",
+        "myfamilyinfo@googlegroups.com",
+        body
+    );
 
-  usersSheet.getRange("A2:B").getValues().forEach(row => {
-    const [colA, colB] = row;
-
-    if(!colA || !colB || colB === "info.myfamily3005@gmail.com") return;
-
-    const obj = {
-      "name": colA + "(" + colB + ")",
-      "email": colB
-    };
-
-    uniqueNameSet.add(obj);
-  });
-  htmlContent.userNames = JSON.stringify(
-                            Array.from(
-                              userProps.getProperty("userRoleIsUser") === "true"
-                                ? new Set(
-                                    [
-                                      {
-                                        "name": userData[0],
-                                        "email": userData[1]
-                                      }
-                                    ]
-                                  ) 
-                                : uniqueNameSet
-                            )
-                          );
-  
-  return htmlContent.evaluate().setTitle("FM");
-}
-
-function saveNewUser(data) {
-  const userData = JSON.parse(data);
-
-  if(usersSheet.getDataRange().getValues().find(row => row[1].includes(userData.email))) {
-    return "Error - User already exists";
-  }
-
-  usersSheet.insertRowBefore(2);
-  usersSheet.getRange(2,1,1,1).setValue(userData.name);
-  usersSheet.getRange(2,2,1,1).setValue(userData.email);
-  usersSheet.getRange(2,3,1,1).setValue("Pending");
-  usersSheet.getRange(2,4,1,1).setValue("User");
-  usersSheet.getRange(2,5,1,1).setValue(Utilities.getUuid().replace(/-/g, ""));
-
-  return "Success - Added new user";
+    return "Success - Added new user";
 }
 
 function saveUserDetails(data) {
-  const userData = JSON.parse(data),
-        allUsers = usersSheet.getDataRange().getValues(),
-        matchingIndex = allUsers.findIndex(row => row[1] === loggedInUserEmail) + 1,
-        uuid = usersSheet.getRange(matchingIndex, 5).getValue(),
-        oldPIN = usersSheet.getRange(matchingIndex, 6).getValue(),
-        status = usersSheet.getRange(matchingIndex, 3).getValue(),
-        newPIN = userData["loggeduserpin"],
-        encryptedPIN = Utilities.computeDigest(
-          Utilities.DigestAlgorithm.SHA_256,
-          newPIN + uuid
-        ).map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join("");
+    const userData = JSON.parse(data);
+    const allUsers = usersSheet.getDataRange().getValues();
+    const matchingIndex =
+        allUsers.findIndex((row) => row[1] === loggedInUserEmail) + 1;
 
-  if("loggedusername" in userData) {
-    usersSheet.getRange(matchingIndex, 1).setValue(userData["loggedusername"]);
-  }
+    if (matchingIndex === 0) return "Error - User not found";
 
-  if(oldPIN === encryptedPIN) {
-    return "Error - Old PIN and New PIN cannot be same";
-  }
+    const uuid = allUsers[matchingIndex - 1][4];
+    const oldPin = allUsers[matchingIndex - 1][5];
+    let userName = allUsers[matchingIndex - 1][0];
 
-  usersSheet.getRange(matchingIndex, 6).setValue(encryptedPIN);
-  usersSheet.getRange(matchingIndex, 7).setValue(new Date());
+    const encryptedPIN = Utilities.computeDigest(
+        Utilities.DigestAlgorithm.SHA_256,
+        userData["loggeduserpin"] + uuid
+    )
+        .map((b) => ("0" + (b & 0xff).toString(16)).slice(-2))
+        .join("");
 
-  if(status === "Pending") {
-    return "Error - User pending for approval";
-  }
+    const FORGOT_PASSWORD_SHEET = usersWorkbook.getSheetByName(
+        "Forgot Password History"
+    );
 
-  return "Success - User data inserted successfully";
+    if (oldPin === encryptedPIN) {
+        return "Error - Old PIN and New PIN cannot be the same";
+    }
+
+    if ("loggeduserotp" in userData) {
+        const forgotData = FORGOT_PASSWORD_SHEET.getDataRange().getValues();
+        const forgotIndex =
+            forgotData.findIndex(
+                (row) => row[0] === loggedInUserEmail && row[3] === "Requested"
+            ) + 1;
+
+        if (forgotIndex === 0) {
+            return "Error - Invalid OTP";
+        } else if (
+            decryptValue(forgotData[forgotIndex - 1][1]) !== userData.loggeduserotp
+        ) {
+            return "Error - Invalid OTP";
+        }
+        FORGOT_PASSWORD_SHEET.getRange(forgotIndex, 4, 1, 1).setValue("Expired");
+    }
+
+    if ("loggedusername" in userData) {
+        usersSheet.getRange(matchingIndex, 1).setValue(userData["loggedusername"]);
+        userName = userData["loggedusername"];
+    }
+
+    usersSheet.getRange(matchingIndex, 6).setValue(encryptedPIN);
+    usersSheet.getRange(matchingIndex, 7).setValue(new Date());
+
+    if (allUsers[matchingIndex - 1][2] === "Pending") {
+        const body = `New user added to Finance Management Application <br><br><b>Name: </b>${userName}<br><b>Email: </b>${allUsers[matchingIndex - 1][1]}<br><br>Navigate to the application to approve or reject the user.<br><br><b><i>Sincerely,<br>Team Finance Management</i></b>`;
+
+        sendMail(
+            "Finance Management App - Requesting User Approval",
+            "myfamilyinfo@googlegroups.com",
+            body
+        );
+
+        return "Success - User pending for approval";
+    }
+
+    return "Success - User data updated successfully";
 }
 
 function validateUser(value) {
-  const allUsers = usersSheet.getDataRange().getValues(),
-        userRow = allUsers.find(row => row[1] === loggedInUserEmail);
+    const allUsers = usersSheet.getDataRange().getValues();
+    const userRow = allUsers.find((row) => row[1] === loggedInUserEmail);
 
-  if(!userRow) return "Error - User not found";
+    if (!userRow) return "Error - User not found";
 
-  let inputPIN;
+    let inputPIN;
+    try {
+        inputPIN = JSON.parse(value);
+    } catch (e) {
+        return "Error - Invalid input format";
+    }
 
-  try {
-    inputPIN = JSON.parse(value);
-  }
-  catch (e) {
-    return "Error - Invalid input";
-  }
+    const uuid = userRow[4];
+    const storedPIN = userRow[5];
+    const encryptedPIN = Utilities.computeDigest(
+        Utilities.DigestAlgorithm.SHA_256,
+        inputPIN + uuid
+    )
+        .map((b) => ("0" + (b & 0xff).toString(16)).slice(-2))
+        .join("");
 
-  const uuid = userRow[4],
-        storedPIN = userRow[5],
-        encryptedPIN = Utilities.computeDigest(
-          Utilities.DigestAlgorithm.SHA_256,
-          inputPIN + uuid
-        ).map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join("");
-
-  return storedPIN === encryptedPIN
-    ? "Success - Logging in"
-    : "Error - Invalid PIN";
+    return storedPIN === encryptedPIN
+        ? "Success - Logging in"
+        : "Error - Invalid PIN";
 }
 
-function fetchPendingUsers() {
-  return JSON.stringify(
-    usersSheet.getDataRange().getValues().filter(row => row[2] === "Pending")
-  );
+function getUsers() {
+    const userSheetValues = usersSheet.getDataRange().getValues();
+    const safeData = userSheetValues.map((row) => {
+        row.splice(4, 2);
+        return row;
+    });
+    return JSON.stringify(safeData);
 }
 
-function handleUserApprovalSave(data) {
-  const userData = JSON.parse(data),
-        matchingIndex = usersSheet.getDataRange().getValues().findIndex(row => row[1] === userData.email) + 1;
+function updateUser(data) {
+    const userData = JSON.parse(data);
+    const allUsers = usersSheet.getDataRange().getValues();
+    const matchingIndex =
+        allUsers.findIndex((row) => row[1] === userData.email) + 1;
 
-  usersSheet.getRange(matchingIndex,4,1,1).setValue(userData.role);
-  usersSheet.getRange(matchingIndex,3,1,1).setValue(userData.status);
+    if (matchingIndex === 0) return "Error - User not found";
 
-  return fetchPendingUsers();
+    const userStatus = allUsers[matchingIndex - 1][3];
+    let userName = allUsers[matchingIndex - 1][0];
+
+    if (userData.hasOwnProperty("name")) {
+        usersSheet.getRange(matchingIndex, 1).setValue(userData.name);
+        userName = userData.name;
+    }
+    if (userData.hasOwnProperty("status"))
+        usersSheet.getRange(matchingIndex, 3).setValue(userData.status);
+    if (userData.hasOwnProperty("role"))
+        usersSheet.getRange(matchingIndex, 4).setValue(userData.role);
+    if (userData.hasOwnProperty("lastpinchangedate"))
+        usersSheet.getRange(matchingIndex, 7).setValue(userData.lastpinchangedate);
+
+    if (
+        userStatus === "Pending" &&
+        userData.hasOwnProperty("status") &&
+        userData.status === "Active"
+    ) {
+        const body = `Dear ${userName}, </br></br> Good news! Your account request has been approved. You can now log in to the Finance Management Application using your registered email and PIN. <br><br><b><i>Sincerely,<br>Team Finance Management</i></b>`;
+        sendMail(
+            "Finanace Management App - Feedback",
+            userData.email,
+            body,
+            null,
+            null,
+            "myfamilyinfo@googlegroups.com"
+        );
+    } else if (
+        userStatus === "Pending" &&
+        userData.hasOwnProperty("status") &&
+        userData.status === "Reject"
+    ) {
+        const body = `Dear ${userName}, <br><br> Unfortunately, we are unable to proceed with your request. Your account request for the Finance Management Application has been declined. Please contact the administrator if you have any questions. <br><br><b><i>Sincerely,<br>Team Finance Management</i></b>`;
+        sendMail(
+            "Finanace Management App - Feedback",
+            userData.email,
+            body,
+            null,
+            null,
+            "myfamilyinfo@googlegroups.com"
+        );
+    } else if (
+        userStatus === "Active" &&
+        userData.hasOwnProperty("status") &&
+        userData.status === "Inactive"
+    ) {
+        const body = `Dear ${userName}, <br><br> Your user for the Finance Management Application has been inactivated. Please contact the administrator if you have any questions. <br><br><b><i>Sincerely,<br>Team Finance Management</i></b>`;
+        sendMail(
+            "Finanace Management App - Feedback",
+            userData.email,
+            body,
+            null,
+            null,
+            "myfamilyinfo@googlegroups.com"
+        );
+    }
+
+    return "Success - User updated successfully";
 }
 
 function saveAccountDetails(data) {
-  const userData = JSON.parse(data),
-        matchingIndex = usersSheet.getDataRange().getValues().findIndex(row => row[1] === userData.email) + 1;
+    const userData = JSON.parse(data);
+    const allUsers = usersSheet.getDataRange().getValues();
+    const matchingIndex =
+        allUsers.findIndex((row) => row[1] === userData.email) + 1;
 
-  usersSheet.getRange(matchingIndex,1,1,1).setValue(userData.name);
+    if (matchingIndex === 0) return "Error - User not found";
 
-  return "Success - Name changed successfully."
+    usersSheet.getRange(matchingIndex, 1).setValue(userData.name);
+    return "Success - Name changed successfully.";
 }
 
+/**
+ * ============================================================================
+ * 5. CORE DATA API (Get Sheets, Get Data, Edit, Create)
+ * ============================================================================
+ */
 function getSheetNames(filterObj) {
-  const filterData = JSON.parse(filterObj),
-        formatter = new Intl.NumberFormat('en-IN', {
-                      style: 'currency',
-                      currency: 'INR',
-                      minimumFractionDigits: 0,
-                      maximumFractionDigits: 2
-                    }),
-        usersData = usersSheet.getRange("A2:B" + usersSheet.getLastRow()).getValues(),
-        userMap = Object.fromEntries(usersData.map(([name, email]) => [email, name])),
-        isUser = PropertiesService.getUserProperties().getProperty("userRoleIsUser"),
-        currMonth = date.getMonth(),
-        { isChitChecked, isInterestChecked, isClosedChecked, isMyTransactionsChecked, sheetName: filterSheetName } = filterData,
-        sheets = workbook.filter(sheet => !sheet.getName().toLowerCase().includes(omitSheets[1])),
-        data = [],
-        sheetInfoCache = [];
-
-  sheets.forEach(sheet => {
-    const name = sheet.getName(),
-          lowerName = name.toLowerCase().trim(),
-          owner = sheet.getRange("B1").getValue(),
-          isClosed = lowerName.includes("closed");
-
-    let rangeData = null;
-
-    if(isClosed) {
-      rangeData = sheet.getRange("B3:H14").getValues();
-    }
-    else {
-      rangeData = sheet.getRange(currMonth + 3, 1, 1, 8).getValues();
-    }
-
-    sheetInfoCache.push({ sheet, name, lowerName, owner, isClosed, rangeData });
-  });
-
-  const filteredSheets = sheetInfoCache.filter(({ sheet, name, lowerName, owner, isClosed, rangeData }) => {
-    if(isUser === "false" && (filterSheetName || (!isChitChecked && !isInterestChecked && !isClosedChecked && !isMyTransactionsChecked))) {
-      return true;
-    }
-
-    if(isUser === "true" && (filterSheetName || (!isChitChecked && !isInterestChecked && !isClosedChecked && isMyTransactionsChecked))) {
-      return owner === loggedInUserEmail;
-    }
-
-    if(isClosedChecked) {
-      if(!isClosed) return false;
-
-      const interestHasValue = rangeData.some(row => row[1] !== "" && row[1] !== null),
-            chitHasValue = rangeData.some(row => row[7] !== "" && row[7] !== null);
-
-      if((isInterestChecked && !interestHasValue) || (!isInterestChecked && interestHasValue)) return false;
-      if((isChitChecked && !chitHasValue) || (!isChitChecked && chitHasValue)) return false;
-      if((isUser === "true" || isMyTransactionsChecked) && owner !== loggedInUserEmail) return false;
-
-      return true;
-    }
-    else {
-      if(isClosed) return false;
-
-      const values = rangeData[0],
-            interestHasValue = Boolean(values[1]),
-            chitHasValue = Boolean(values[7]);
-
-      if((isInterestChecked && !interestHasValue) || (!isInterestChecked && interestHasValue)) return false;
-      if((isChitChecked && !chitHasValue) || (!isChitChecked && chitHasValue)) return false;
-      if((isUser === "true" || isMyTransactionsChecked) && owner !== loggedInUserEmail) return false;
-
-      return true;
-    }
-  });
-
-  filteredSheets.forEach(({ sheet, name, owner }) => {
-    const amount = sheet.getRange(currMonth + 3, 3).getValue(),
-          ownerName = userMap[owner] || "";
-
-    data.push({
-      organiser: name.replace("Closed", "").trim().split(" - ")[0],
-      owner: ownerName,
-      sheetName: name,
-      principalAmount: amount ? formatter.format(amount) : amount
+    const filterData = JSON.parse(filterObj);
+    const formatter = new Intl.NumberFormat("en-IN", {
+        style: "currency",
+        currency: "INR",
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 2,
     });
-  });
 
-  let tableData = null;
+    const usersData = usersSheet
+        .getRange("A2:B" + usersSheet.getLastRow())
+        .getValues();
+    const userMap = Object.fromEntries(
+        usersData.map(([name, email]) => [email, name])
+    );
 
-  if(data.length > 0) {
-    tableData = getSheetData(filterSheetName ?? data[0].sheetName);
-  }
+    const isUserBool =
+        PropertiesService.getUserProperties().getProperty("userRoleIsUser") ===
+        "true";
+    const currMonth = date.getMonth();
 
-  return JSON.stringify({ sheetInfo: data, sheetTable: tableData });
-}
+    const {
+        isChitChecked,
+        isInterestChecked,
+        isClosedChecked,
+        isMyTransactionsChecked,
+        sheetName: filterSheetName,
+    } = filterData;
 
-function encryptValue(val) {
-  const key = PropertiesService.getScriptProperties().getProperty("encryptKey"),
-        bytes = [...val].map((c, i) => c.charCodeAt(0) ^ key.charCodeAt(i % key.length));
-  
-  return Utilities.base64Encode(bytes);
-}
+    const data = [];
 
-function decryptValue(val) {
-  const key = PropertiesService.getScriptProperties().getProperty("encryptKey"),
-        bytes = Utilities.base64Decode(val);
+    // Filter out omitted sheets first (based on your second logic snippet)
+    const validSheets = workbook.filter(
+        (sheet) => !sheet.getName().toLowerCase().includes(omitSheets[1])
+    );
 
-  return bytes?.map((b, i) => String.fromCharCode(b ^ key.charCodeAt(i % key.length))).join("");
-}
+    validSheets.forEach((sheet) => {
+        const name = sheet.getName();
+        const lowerName = name.toLowerCase().trim();
+        const owner = sheet.getRange("B1").getValue();
+        const isClosed = lowerName.includes("closed");
 
-function getPersonalCategory(type) {
-  return personalWorkbook.getSheetByName("Category").getDataRange().getValues()
-                                            .slice(1).filter(row => row[0] === encryptValue(loggedInUserEmail) &&
-                                                                    row[1] === encryptValue(type)
-                                            )?.map(row => decryptValue(row[2]));
+        // 1. Bypass filter logic (Identical to your second snippet)
+        const noTypeFilters =
+            !isChitChecked &&
+            !isInterestChecked &&
+            !isClosedChecked &&
+            !isMyTransactionsChecked;
+
+        let shouldKeep = false;
+
+        if (!isUserBool && (filterSheetName || noTypeFilters)) {
+            shouldKeep = true; // Admin with no filters or searching by name
+        } else if (filterSheetName || (noTypeFilters && isMyTransactionsChecked)) {
+            shouldKeep = owner === loggedInUserEmail;
+        } else {
+            // 2. Standard filtering logic
+
+            // Closed sheet exact match
+            if (isClosedChecked && !isClosed) return;
+            if (!isClosedChecked && isClosed) return;
+
+            // Ownership exact match
+            if (
+                (isUserBool || isMyTransactionsChecked) &&
+                owner !== loggedInUserEmail
+            )
+                return;
+
+            // --- PERFORMANCE OPTIMIZATION ---
+            // We only run the expensive getValues() API call IF the sheet passed the above checks.
+            let rangeData;
+            if (isClosed) {
+                rangeData = sheet.getRange("B3:H14").getValues();
+            } else {
+                rangeData = sheet.getRange(currMonth + 3, 2, 1, 8).getValues();
+            }
+
+            const interestHasValue = isClosed
+                ? rangeData.some((row) => row[1])
+                : Boolean(rangeData[0][1]);
+            const chitHasValue = isClosed
+                ? rangeData.some((row) => row[6])
+                : Boolean(rangeData[0][6]);
+
+            // Strict XOR matching (Exactly matches your if/else logic from snippet 2)
+            if (isInterestChecked || isChitChecked) {
+                if (isInterestChecked !== Boolean(interestHasValue)) return;
+                if (isChitChecked !== Boolean(chitHasValue)) return;
+            }
+
+            shouldKeep = true;
+        }
+
+        // 3. If the sheet passed the filters, grab the amount and format the response
+        if (shouldKeep) {
+            const amount = sheet.getRange(currMonth + 3, 3).getValue();
+
+            data.push({
+                // regex gracefully removes 'closed' ignoring case
+                organiser: name
+                    .replace(/closed/gi, "")
+                    .trim()
+                    .split(" - ")[0],
+                owner: userMap[owner] || owner || "",
+                sheetName: name,
+                principalAmount: amount ? formatter.format(amount) : amount,
+            });
+        }
+    });
+
+    let tableData = null;
+    if (data.length > 0) {
+        tableData = getSheetData(filterSheetName ?? data[0].sheetName);
+    }
+
+    return JSON.stringify({ sheetInfo: data, sheetTable: tableData });
 }
 
 function getSheetData(sheetName) {
-  const lower = sheetName.toLowerCase(),
-        isUser = PropertiesService.getUserProperties().getProperty("userRoleIsUser"),
-        email = loggedInUserEmail,
-        userPairs = usersSheet.getRange("A2:B" + usersSheet.getLastRow()).getValues(),
-        userMap = Object.fromEntries(userPairs.map(([name, email]) => [email, name]));
+    const lower = sheetName.toLowerCase();
+    const isUser =
+        PropertiesService.getUserProperties().getProperty("userRoleIsUser") ===
+        "true";
+    const userPairs = usersSheet
+        .getRange("A2:B" + usersSheet.getLastRow())
+        .getValues();
+    const userMap = Object.fromEntries(
+        userPairs.map(([name, email]) => [email, name])
+    );
 
-  if(lower.includes("gold")) {
-    const goldValues = goldSheet.getDataRange().getValues(),
-          goldWithRow = goldValues.map((r, i) => [...r, i + 1]),
-          filtered = goldWithRow.slice(1).map(row => {
-                      if(row[2]) {
-                        if(isUser === "true" && row[2] !== email) {
-                          return Array(7).fill("").concat(row.slice(7));
-                        } else {
-                          row[2] = userMap[row[2]] || row[2];
-                        }
-                      }
-                      return row;
-                    });
+    if (lower.includes("live gold")) {
+        return JSON.stringify(
+            goldWorkbook.getSheetByName("Live Price").getDataRange().getValues()
+        );
+    } else if (lower.includes("gold")) {
+        const goldValues = goldSheet.getDataRange().getValues();
+        const liveData = goldWorkbook
+            .getSheetByName("Live Price")
+            .getDataRange()
+            .getValues();
 
-    const liveData = goldWorkbook.getSheetByName("Live Price").getDataRange().getValues();
+        const filtered = goldValues.reduce((result, row, i) => {
+            if (i === 0) {
+                result.push([...row, "Row#"]);
+                return result;
+            }
 
-    return JSON.stringify({
-      transactions: [goldValues[0].concat("Row#"), ...filtered],
-      livePriceData: liveData
-    });
-  }
-  else if(lower.includes("auction")) {
-    if(isUser === "true") return;
-    const data = spreadsheet.getSheetByName(sheetName).getDataRange().getValues();
-    return JSON.stringify(data);
-  }
-  else if(lower.includes("personal")) {
-    const txSheet = personalWorkbook.getSheetByName('Transactions'),
-          txData = txSheet.getDataRange().getValues(),
-          encEmail = encryptValue(email),
-          decrypted = (r) => r.slice(1).map(decryptValue),
-          result = {};
+            const rowOwnerEmail = row[3];
 
-    if(lower.includes("overview")) {
-      result.transactionsData = txData
-        .slice(1)
-        .filter(r => r[0] === encEmail)
-        .map(decrypted);
-    }
-    else if(lower.includes("filter")) {
-      result.transactionsData = txData
-        .slice(1)
-        .filter(r => r[0] === encEmail && r[12] === encryptValue("Pending"))
-        .map(decrypted);
-    }
-    else {
-      const header = txData[0].slice(1),
-            userRows = txData.slice(1)
-                             .filter(r => r[0] === encEmail)
-                             .map(decrypted)
-                             .sort((a, b) => new Date(b[0]) - new Date(a[0]))
-                             .slice(0, 250),
-            acctSheet = personalWorkbook.getSheetByName("Account"),
-            acctData = acctSheet.getDataRange().getValues()
-                                               .slice(1)
-                                               .filter(r => r[0] === encEmail)
-                                               .map(r => decryptValue(r[1]));
+            if (isUser && rowOwnerEmail !== loggedInUserEmail) {
+                return result;
+            }
 
-      result.transactionsData = [header, ...userRows];
-      result.accountData = acctData;
-      result.categoryData = getPersonalCategory("Expense");
+            row[3] = userMap[rowOwnerEmail] || rowOwnerEmail;
+            result.push([...row, i + 1]);
+
+            return result;
+        }, []);
+
+        return JSON.stringify({ transactions: filtered, livePriceData: liveData });
     }
 
-    return JSON.stringify(result);
-  }
-
-  const sheet = spreadsheet.getSheetByName(sheetName),
-        ownerEmail = sheet.getRange("B1").getValue(),
-        ownerName = userMap[ownerEmail] || "",
-        sheetValues = sheet.getDataRange().getValues();
-
-  sheetValues[0][1] = ownerName;
-
-  let sheetObj = {
-    "sheetValues": sheetValues,
-    "email": ownerEmail
-  }
-  return JSON.stringify(sheetObj);
-}
-
-function getChitSummary() {
-  const sheet = spreadsheet.getSheetByName("Omit Chit Overview");
-  
-  if(!sheet) return [];
-
-  const range = sheet.getDataRange(),
-      values = range.getValues(),
-      backgrounds = range.getBackgrounds(),
-      usersSheetValues = usersSheet.getDataRange().getValues();
-  
-  let data = [];
-
-  for(let i = 0; i < values.length; i++) {
-    var row = [];
-    
-    for(let j = 0; j < values[i].length; j++) {
-      if(j !== 0 && PropertiesService.getUserProperties().getProperty("userRoleIsUser") === "true" && values[4][j] !== loggedInUserEmail) continue;
-
-      row.push({
-        value: j !== 0 && i === 4 ? usersSheetValues.find(row => row[1] === values[4][j])[0] : values[i][j],
-        background: backgrounds[i][j]
-      });
+    if (lower.includes("auction")) {
+        if (isUser) return;
+        const data = spreadsheet
+            .getSheetByName(sheetName)
+            .getDataRange()
+            .getValues();
+        return JSON.stringify(data);
     }
-    data.push(row);
-  }
-  
-  return JSON.stringify(data);
+
+    const sheet = spreadsheet.getSheetByName(sheetName);
+    if (!sheet) return "[]";
+
+    const sheetValues = sheet.getDataRange().getValues();
+
+    if (sheetValues.length > 18) {
+        sheetValues[18][6] = sheetValues[0][1];
+        sheetValues[0][1] = userMap[sheetValues[0][1]] || sheetValues[0][1];
+    }
+
+    return JSON.stringify(sheetValues);
 }
 
 function editSheetPersonalDetails(data, name) {
-  const inputData = JSON.parse(data),
-        sheet = spreadsheet.getSheetByName(name);
-  
-  if("owner" in inputData)
-    sheet.getRange("B1").setValue(inputData.owner);
-  if("interesttype" in inputData)
-    sheet.getRange("J1").setValue(inputData.interesttype);
-  if("chitcommissionpercentage" in inputData)
-    sheet.getRange("I17").setValue(inputData.chitcommissionpercentage);
-  if("contactnumber" in inputData)
-    sheet.getRange("I18").setValue("'" + inputData.contactnumber);
-  if("email" in inputData)
-    sheet.getRange("I19").setValue(inputData.email);
+    const inputData = JSON.parse(data);
+    const sheet = spreadsheet.getSheetByName(name);
+    if (!sheet) return "Error - Sheet not found";
 
-  return "Success - Data updated successfully";
+    if ("owner" in inputData) sheet.getRange("B1").setValue(inputData.owner);
+    if ("interesttype" in inputData)
+        sheet.getRange("J1").setValue(inputData.interesttype);
+    if ("chitcommissionpercentage" in inputData)
+        sheet.getRange("I17").setValue(inputData.chitcommissionpercentage);
+    if ("contactnumber" in inputData)
+        sheet.getRange("I18").setValue("'" + inputData.contactnumber);
+    if ("email" in inputData) sheet.getRange("I19").setValue(inputData.email);
+
+    return "Success - Data updated successfully";
 }
 
 function saveEditedData(sheetName, rowData) {
-  const sheet = spreadsheet.getSheetByName(sheetName),
-        data = JSON.parse(rowData),
-        mainRange = sheet.getRange("A3:J14"),
-        colERange = sheet.getRange("E3:E14"),
-        colFRange = sheet.getRange("F4:F14"),
-        values = mainRange.getValues(),
-        colEFormulas = colERange.getFormulas(),
-        colFFormulas = colFRange.getFormulas();
+    const sheet = spreadsheet.getSheetByName(sheetName);
+    const data = JSON.parse(rowData);
 
-  let foundRow = false,
-      matchingIndex,
-      chitTerm = data[7],
-      isInterestClosed = false;
+    const mainRange = sheet.getRange("A3:J14");
+    const values = mainRange.getValues();
+    const formulas = mainRange.getFormulas();
 
-  try {
-    for(let rowIndex = 0; rowIndex < values.length; rowIndex++) {
-      const row = values[rowIndex];
+    let foundRow = false;
+    let chitTerm = data[7];
+    let isInterestClosed = false;
 
-      if(row[0] === data[0] || foundRow) {
-        row[1] = data[1] ? new Date(Date.parse(data[1])) : data[1];
-        row[2] = data[2];
-        row[3] = data[3];
-
-        if(chitTerm && chitTerm !== -1) {
-          row[7] = chitTerm++;
-          if(chitTerm > 20) chitTerm = -1;
-        }
-        else {
-          row[7] = "";
+    try {
+        for (let r = 0; r < values.length; r++) {
+            for (let c = 0; c < values[r].length; c++) {
+                if (formulas[r][c] !== "") {
+                    values[r][c] = formulas[r][c];
+                }
+            }
         }
 
-        row[8] = row[7] ? data[8] : "";
-        row[9] = !foundRow && row[7] ? data[9] : (!row[7] ? "" : row[9]);
+        for (let rowIndex = 0; rowIndex < values.length; rowIndex++) {
+            const row = values[rowIndex];
 
-        if(!foundRow && row[0] === "January") {
-          row[5] = data[5];
+            let isPrevRowEmpty = false;
+            if (rowIndex > 0) {
+                const prevRow = values[rowIndex - 1];
+                if (!prevRow[1] && !prevRow[2]) {
+                    isPrevRowEmpty = true;
+                }
+            }
+
+            if (row[0] === data[0] || foundRow) {
+                row[1] = data[1] ? new Date(Date.parse(data[1])) : data[1];
+                row[2] = data[2];
+                row[3] = data[3];
+
+                if (chitTerm && chitTerm !== -1) {
+                    row[7] = chitTerm++;
+                    if (chitTerm > 20) chitTerm = -1;
+                } else {
+                    row[7] = "";
+                }
+
+                row[8] = row[7] ? data[8] : "";
+                row[9] = !foundRow && row[7] ? data[9] : !row[7] ? "" : row[9];
+
+                if (!foundRow && (row[0] === "January" || isPrevRowEmpty)) {
+                    row[5] = data[5];
+                }
+
+                if (!foundRow && (row[2] || row[8])) {
+                    row[6] = data[6] ?? (data[6] === "" ? "" : row[6] ? 0 : row[6]);
+                } else if (!row[2] && !row[8]) {
+                    row[6] = "";
+                }
+
+                if (
+                    !foundRow &&
+                    ((row[6] && row[2]) ||
+                        (!row[1] && !row[2] && !row[3] && !row[7] && !row[8] && !row[9]))
+                ) {
+                    let actInt = row[6];
+                    if (typeof actInt === "string" && actInt.startsWith("=")) actInt = 0;
+                    isInterestClosed = Number(actInt) >= Number(row[2]);
+                } else if (foundRow && isInterestClosed) {
+                    row[1] = "";
+                    row[2] = "";
+                    row[3] = "";
+                }
+
+                foundRow = true;
+            }
         }
 
-        if(!foundRow && (row[2] || row[8])) {
-          row[6] = data[6] ?? (data[6] === "" ? "" : row[6] ? 0 : row[6]);
-        }
-        else if(!row[2] && !row[8]) {
-          row[6] = "";
-        }
+        mainRange.setValues(values);
 
-        if(
-          !foundRow &&
-          (
-            (row[6] && row[2]) ||
-            (!row[1] && !row[2] && !row[3] && !row[7] && !row[8] && !row[9])
-          )
+        if (isInterestClosed) sendMailToCloseSheets(sheet);
+
+        return "Success - Data saved successfully";
+    } catch (e) {
+        return "Error - Error occurred while saving data: " + e;
+    }
+}
+
+/**
+ * ============================================================================
+ * 6. CRYPTOGRAPHY HELPERS
+ * ============================================================================
+ */
+function encryptValue(val) {
+    const key = PropertiesService.getScriptProperties().getProperty("encryptKey");
+    const bytes = [...val].map(
+        (c, i) => c.charCodeAt(0) ^ key.charCodeAt(i % key.length)
+    );
+    return Utilities.base64Encode(bytes);
+}
+
+function decryptValue(val) {
+    const key = PropertiesService.getScriptProperties().getProperty("encryptKey");
+    const bytes = Utilities.base64Decode(val);
+    return bytes
+        ?.map((b, i) => String.fromCharCode(b ^ key.charCodeAt(i % key.length)))
+        .join("");
+}
+
+/**
+ * ============================================================================
+ * 7. AGGREGATION & REPORTING
+ * ============================================================================
+ */
+function getInterestSummary() {
+    const interestDetails = {};
+    const usersSheetValues = usersSheet.getRange("A2:B").getValues();
+    const isUser =
+        PropertiesService.getUserProperties().getProperty("userRoleIsUser") ===
+        "true";
+
+    workbook
+        .filter(
+            (s) =>
+                isValidDataSheet(s.getName()) &&
+                s.getRange(date.getMonth() + 3, 2).getValue()
         )
-          isInterestClosed = Number(row[6]) >= Number(row[2]);
-        else if(foundRow && isInterestClosed) {
-          row[1] = "";
-          row[2] = "";
-          row[3] = "";
+        .forEach((sheet) => {
+            const ownerEmail = sheet.getRange("B1").getValue();
+            const userRow = usersSheetValues.find((row) => row[1] === ownerEmail);
+            const ownerName = userRow ? userRow[0] : ownerEmail;
+            const organiser = sheet.getName().split(" - ")[0].toLowerCase().trim();
+            const interestType = sheet.getRange("J1").getValue();
+
+            if (isUser && ownerEmail !== loggedInUserEmail) return;
+
+            if (!interestDetails[ownerName]) interestDetails[ownerName] = {};
+            if (!interestDetails[ownerName][organiser])
+                interestDetails[ownerName][organiser] = {
+                    principal: 0,
+                    actualInterestAmount: 0,
+                    totalActualInterestAmount: 0,
+                };
+
+            const targetRow = date.getMonth() + 3;
+            interestDetails[ownerName][organiser].principal += Number(
+                sheet.getRange(targetRow, 3).getValue()
+            );
+
+            if (interestType == "Monthly") {
+                interestDetails[ownerName][organiser].actualInterestAmount += Number(
+                    sheet.getRange(targetRow, 5).getValue()
+                );
+            }
+            if (interestType == "Yearly") {
+                interestDetails[ownerName][organiser].totalActualInterestAmount +=
+                    Number(sheet.getRange("E15").getValue());
+            }
+        });
+
+    return JSON.stringify(interestDetails);
+}
+
+function getCurrentMonthData() {
+    const returnData = [];
+    let lastOwnerEmail = null;
+    const isUser =
+        PropertiesService.getUserProperties().getProperty("userRoleIsUser") ===
+        "true";
+    const usersMap = new Map(
+        usersSheet
+            .getRange("A2:B")
+            .getValues()
+            .map((r) => [r[1], r[0]])
+    );
+
+    const sortedSheets = workbook
+        .filter((sheet) => isValidDataSheet(sheet.getName()))
+        .sort((a, b) => {
+            const vA = a.getRange("B1").getValue();
+            const vB = b.getRange("B1").getValue();
+            return vA < vB ? -1 : vA > vB ? 1 : 0;
+        });
+
+    sortedSheets.forEach((sheet) => {
+        const ownerEmail = sheet.getRange("B1").getValue();
+        if (isUser && ownerEmail !== loggedInUserEmail) return;
+
+        const currentMonthRow = sheet
+            .getRange(date.getMonth() + 3, 1, 1, 11)
+            .getValues()[0];
+
+        if (returnData.length === 0) {
+            const headers = sheet.getRange(2, 1, 1, 11).getValues()[0];
+            headers[0] = "Organiser(Owner)";
+            headers.push("Action");
+            returnData.push(headers);
+        } else if (lastOwnerEmail !== null && lastOwnerEmail !== ownerEmail) {
+            returnData.push(new Array(12).fill(""));
         }
 
-        foundRow = true;
-        if(matchingIndex === undefined)
-          matchingIndex = rowIndex;
-      }
+        const ownerName = usersMap.get(ownerEmail) || ownerEmail;
+        currentMonthRow[0] = `${sheet.getName()}(${ownerName})`;
+        currentMonthRow.push("Edit");
+
+        returnData.push(currentMonthRow);
+        lastOwnerEmail = ownerEmail;
+    });
+
+    return JSON.stringify({ data: returnData, error: null });
+}
+
+function getChitSummary() {
+    const sheet = spreadsheet.getSheetByName("Omit Chit Overview");
+    if (!sheet) return "[]";
+
+    const range = sheet.getDataRange();
+    const values = range.getValues();
+    const backgrounds = range.getBackgrounds();
+    const isUser =
+        PropertiesService.getUserProperties().getProperty("userRoleIsUser") ===
+        "true";
+    const usersMap = new Map(
+        usersSheet
+            .getRange("A2:B")
+            .getValues()
+            .map((r) => [r[1], r[0]])
+    );
+
+    const data = [];
+
+    for (let i = 0; i < values.length; i++) {
+        const row = [];
+        for (let j = 0; j < values[i].length; j++) {
+            if (j !== 0 && isUser && values[4][j] !== loggedInUserEmail) continue;
+
+            let cellVal = values[i][j];
+            if (j !== 0 && i === 4)
+                cellVal = usersMap.get(values[4][j]) || values[4][j];
+
+            row.push({
+                value: cellVal,
+                background: backgrounds[i][j],
+            });
+        }
+        data.push(row);
     }
 
-    mainRange.setValues(values);
-    colERange.setFormulas(colEFormulas);
-    colFRange.setFormulas(colFFormulas);
-
-    if(isInterestClosed)
-      sendMailToCloseSheets(sheet);
-
-    return "Success - Data saved successfully";
-  }
-  catch (e) {
-    return "Error - Error occurred while saving data - " + e;
-  }
+    return JSON.stringify(data);
 }
+
+/**
+ * ============================================================================
+ * 9. CRUD OPERATIONS (Create Sheets, Gold Data, Deletions)
+ * ============================================================================
+ */
 
 function createNewSheet(inputData) {
-  const newSheetData = JSON.parse(inputData),
-        organiserName = newSheetData.buyer_OrganiserDetails.name,
-        ownerName = newSheetData.owner,
-        lowerOwner = ownerName.toString().toLowerCase(),
-        transactionDate = new Date(newSheetData.date);
+    const newSheetData = JSON.parse(inputData);
+    const organiserName = newSheetData.buyer_OrganiserDetails.name;
+    const ownerName = newSheetData.owner;
+    const lowerOwner = ownerName.toString().toLowerCase();
+    const transactionDate = new Date(newSheetData.date);
 
-  try {
-    const matchingSheets = workbook.filter(sheet =>
-                                            sheet.getName().split(" - ")[0].trim().toLowerCase() === organiserName.toLowerCase()
-                                          ),
-          template = spreadsheet.getSheetByName("Omit Template"),
-          copiedSheet = template.copyTo(spreadsheet),
-          sheetSuffix = matchingSheets.length ? ` - ${matchingSheets.length + 1}` : "",
-          newSheetName = organiserName.charAt(0).toUpperCase() + organiserName.slice(1) + sheetSuffix;
+    try {
+        const matchingSheets = workbook.filter(
+            (sheet) =>
+                sheet.getName().split(" - ")[0].trim().toLowerCase() ===
+                organiserName.toLowerCase()
+        );
 
-    copiedSheet.setName(newSheetName);
+        const template = spreadsheet.getSheetByName("Omit Template");
+        const copiedSheet = template.copyTo(spreadsheet);
+        const sheetSuffix = matchingSheets.length
+            ? ` - ${matchingSheets.length + 1}`
+            : " - 1";
+        const newSheetName =
+            organiserName.charAt(0).toUpperCase() +
+            organiserName.slice(1) +
+            sheetSuffix;
 
-    const ranges = ["B1", "C1", "I18", "I19"],
-          values = [
-            ownerName,
-            `${organiserName} ${newSheetData.buyer_OrganiserDetails.livingarea} - ${transactionDate.getFullYear()}`,
-            newSheetData.buyer_OrganiserDetails?.contactnumber ? "'" + newSheetData.buyer_OrganiserDetails?.contactnumber : "",
-            newSheetData.buyer_OrganiserDetails?.email || ""
-          ];
+        copiedSheet.setName(newSheetName);
 
-    const rangeList = copiedSheet.getRangeList(ranges).getRanges();
-    for (let i = 0; i < rangeList.length; i++) {
-      rangeList[i].setValue(values[i]);
-    }
+        copiedSheet.getRange("B1").setValue(ownerName);
+        copiedSheet
+            .getRange("C1")
+            .setValue(
+                `${organiserName} ${newSheetData.buyer_OrganiserDetails.livingarea} - ${transactionDate.getFullYear()}`
+            );
+        copiedSheet
+            .getRange("I18")
+            .setValue(newSheetData.buyer_OrganiserDetails?.contactnumber || "");
+        copiedSheet
+            .getRange("I19")
+            .setValue(newSheetData.buyer_OrganiserDetails?.email || "");
 
-    const tabColors = { ashok: "red", aswanth: "green", sedippavun: "yellow", indumathi: "blue" };
-    for(const key in tabColors) {
-      if(lowerOwner.includes(key)) {
-        copiedSheet.setTabColor(tabColors[key]);
-        break;
-      }
-    }
-
-    if("interestDetails" in newSheetData) {
-      copiedSheet.getRange("J1").setValue(newSheetData.interestDetails.interesttype);
-    }
-
-    if("chitDetails" in newSheetData) {
-      const chitRanges = copiedSheet.getRangeList(["J16", "I17"]).getRanges();
-      chitRanges[0].setValue(!newSheetData.chitDetails.hasOwnProperty("chitTermAmount"));
-      chitRanges[1].setValue(newSheetData.chitDetails.chitcommissionpercentage);
-    }
-
-    copiedSheet.showSheet();
-
-    let foundMonth = false,
-        chitTerm = 1,
-        previousBalanceUpdated = false;
-
-    const rows = copiedSheet.getRange("A3:K14").getValues(),
-          monthName = transactionDate.toLocaleString("default", { month: "long" }),
-          dateStr = Utilities.formatDate(transactionDate, tz, "MM/dd/yyyy");
-
-    rows.forEach((row, i) => {
-      if(row[0] === monthName || foundMonth) {
-        foundMonth = true;
-        const r = i + 3;
-
-        if("interestDetails" in newSheetData) {
-          copiedSheet.getRange(r, 2).setValue(dateStr);
-          copiedSheet.getRange(r, 3).setValue(newSheetData.interestDetails.principal);
-          copiedSheet.getRange(r, 4).setValue(newSheetData.interestDetails.interest);
-
-          if(newSheetData.interestDetails.previousbalance && !previousBalanceUpdated) {
-            copiedSheet.getRange(r, 6).setValue(newSheetData.interestDetails.previousbalance);
-            previousBalanceUpdated = true;
-          }
+        const tabColors = {
+            ashok: "red",
+            aswanth: "green",
+            sedippavun: "yellow",
+            indumathi: "blue",
+        };
+        for (const key in tabColors) {
+            if (lowerOwner.includes(key)) {
+                copiedSheet.setTabColor(tabColors[key]);
+                break;
+            }
         }
 
-        if("chitDetails" in newSheetData) {
-          if(chitTerm > newSheetData.chitDetails.chitduration) chitTerm = 1;
-          copiedSheet.getRange(r, 8).setValue(chitTerm++);
-          copiedSheet.getRange(r, 9).setValue(newSheetData.chitDetails.chittype);
+        if ("interestDetails" in newSheetData) {
+            copiedSheet
+                .getRange("J1")
+                .setValue(newSheetData.interestDetails.interesttype);
         }
-      }
-    });
 
-    if("chitDetails" in newSheetData && "chitTermAmount" in newSheetData.chitDetails) {
-      const chitInputs = spreadsheet.getSheetByName("Omit Non-Auction Chit Overview"),
-            headerRow = chitInputs.getRange(1, 1, 1, chitInputs.getLastColumn()).getValues()[0];
+        if ("chitDetails" in newSheetData) {
+            copiedSheet
+                .getRange("J16")
+                .setValue(!newSheetData.chitDetails.hasOwnProperty("chitTermAmount"));
+            copiedSheet
+                .getRange("I17")
+                .setValue(newSheetData.chitDetails.chitcommissionpercentage);
+        }
 
-      let colIndex = headerRow.findIndex(val => val === organiserName);
-      if(colIndex === -1) {
-        chitInputs.insertColumnBefore(2);
-        colIndex = 1;
-        chitInputs.getRange("B1:B").clearContent();
-        chitInputs.getRange("B1").setValue(organiserName);
-        chitInputs.getRange("B2").setValue(newSheetData.chitDetails.chittype);
-        chitInputs.getRange("B3").setValue(newSheetData.chitDetails.chitcommissionpercentage);
-        chitInputs.getRange("B26").setFormula("=SUM(B4:B23)");
-        chitInputs.getRange("B27").setFormula("=B2*(B3/100)");
-        chitInputs.getRange("B28").setFormula("=IF(ISBLANK(B1), ,B2-B26-B27)");
-      }
+        copiedSheet.showSheet();
 
-      const chitValues = newSheetData.chitDetails.chitTermAmount,
-            targetRange = chitInputs.getRange(5, colIndex + 1, 20, 1);
+        let foundMonth = false;
+        let chitTerm = 1;
+        let previousBalanceUpdated = false;
 
-      targetRange.setValues(chitValues.map(v => [v]));
+        // --- FORMULA PRESERVATION & OVERRIDE FIX ---
+        const dataRange = copiedSheet.getRange("A3:K14");
+        const originalValues = dataRange.getValues(); // 1. Take a baseline snapshot
+        const grid = dataRange.getValues(); // 2. Create the working copy
+        const formulas = dataRange.getFormulas(); // 3. Capture the formulas
+
+        const monthName = transactionDate.toLocaleString("default", {
+            month: "long",
+        });
+        const dateStr = Utilities.formatDate(transactionDate, tz, "MM/dd/yyyy");
+
+        // Modify the grid data based on inputs
+        for (let i = 0; i < grid.length; i++) {
+            if (grid[i][0] === monthName || foundMonth) {
+                foundMonth = true;
+
+                if ("interestDetails" in newSheetData) {
+                    grid[i][1] = dateStr;
+                    grid[i][2] = newSheetData.interestDetails.principal;
+                    grid[i][3] = newSheetData.interestDetails.interest;
+
+                    if (
+                        newSheetData.interestDetails.previousbalance &&
+                        !previousBalanceUpdated
+                    ) {
+                        grid[i][5] = newSheetData.interestDetails.previousbalance;
+                        previousBalanceUpdated = true;
+                    }
+                }
+
+                if ("chitDetails" in newSheetData) {
+                    if (chitTerm > newSheetData.chitDetails.chitduration) chitTerm = 1;
+                    grid[i][7] = chitTerm++;
+                    grid[i][8] = newSheetData.chitDetails.chittype;
+                }
+            }
+        }
+
+        for (let r = 0; r < grid.length; r++) {
+            for (let c = 0; c < grid[r].length; c++) {
+                if (formulas[r][c] !== "") {
+                    let isModified = false;
+                    const orig = originalValues[r][c];
+                    const curr = grid[r][c];
+
+                    if (orig instanceof Date && curr instanceof Date) {
+                        isModified = orig.getTime() !== curr.getTime();
+                    } else {
+                        isModified = orig !== curr;
+                    }
+
+                    if (!isModified) {
+                        grid[r][c] = formulas[r][c];
+                    }
+                }
+            }
+        }
+
+        dataRange.setValues(grid);
+
+        if (
+            "chitDetails" in newSheetData &&
+            "chitTermAmount" in newSheetData.chitDetails
+        ) {
+            const chitInputs = spreadsheet.getSheetByName(
+                "Omit Non-Auction Chit Overview"
+            );
+            const headerRow = chitInputs
+                .getRange(1, 1, 1, chitInputs.getLastColumn())
+                .getValues()[0];
+            let colIndex = headerRow.findIndex((val) => val === organiserName);
+
+            if (colIndex === -1) {
+                chitInputs.insertColumnBefore(2);
+                colIndex = 1;
+
+                chitInputs.getRange("B1:B").clearContent();
+
+                const setupVals = [
+                    [organiserName],
+                    [newSheetData.chitDetails.chittype],
+                    [newSheetData.chitDetails.chitcommissionpercentage],
+                ];
+                chitInputs.getRange("B1:B3").setValues(setupVals);
+
+                chitInputs.getRange("B26").setFormula("=SUM(B4:B23)");
+                chitInputs.getRange("B27").setFormula("=B2*(B3/100)");
+                chitInputs.getRange("B28").setFormula("=IF(ISBLANK(B1), ,B2-B26-B27)");
+            }
+
+            const chitValues = newSheetData.chitDetails.chitTermAmount;
+            const targetRange = chitInputs.getRange(
+                5,
+                colIndex + 1,
+                chitValues.length,
+                1
+            );
+            targetRange.setValues(chitValues.map((v) => [v]));
+        }
+
+        const sortedSheets = spreadsheet
+            .getSheets()
+            .filter((s) => {
+                const lowerName = s.getName().toLowerCase();
+                return (
+                    !lowerName.includes(omitSheets[0]) &&
+                    !lowerName.includes(omitSheets[1])
+                );
+            })
+            .sort((a, b) => a.getName().localeCompare(b.getName()));
+
+        sortedSheets.forEach((sheet, i) => {
+            spreadsheet.setActiveSheet(sheet);
+            spreadsheet.moveActiveSheet(i + 1);
+        });
+
+        return {
+            message: "Success - Data inserted successfully",
+            sheetName: copiedSheet.getName(),
+        };
+    } catch (e) {
+        console.log(e);
+        return "Error - The following error occurred when saving the data: " + e;
     }
-
-    const sortedSheets = spreadsheet.getSheets()
-                                    .filter(s =>
-                                      !s.getName().toLowerCase().includes(omitSheets[0]) &&
-                                      !s.getName().toLowerCase().includes(omitSheets[1])
-                                    )
-                                    .sort((a, b) => a.getName().localeCompare(b.getName()));
-
-    sortedSheets.forEach((sheet, i) => {
-      spreadsheet.setActiveSheet(sheet);
-      spreadsheet.moveActiveSheet(i + 1);
-    });
-
-    return {
-      message: "Success - Data inserted successfully",
-      sheetName: copiedSheet.getName()
-    };
-
-  } catch (e) {
-    console.log(e);
-    return "Error - The following error occurred when saving the data: " + e;
-  }
 }
-
 
 function submitGoldData(data) {
-  const newSheetData = JSON.parse(data);
+    const newSheetData = JSON.parse(data);
 
-  try {
-    goldSheet.insertRowBefore(2);
+    try {
+        goldSheet.insertRowBefore(2);
+        const formattedDate = Utilities.formatDate(
+            new Date(newSheetData.golddate),
+            tz,
+            "MM/dd/yyyy"
+        );
+        const uniqueId = Utilities.getUuid();
 
-    const formattedDate = Utilities.formatDate(
-                            new Date(newSheetData.golddate),
-                            tz,
-                            "MM/dd/yyyy"
-                          ),
-          rowValues = [[
-                        formattedDate,
-                        newSheetData.type,
-                        newSheetData.goldowner,
-                        newSheetData.carat,
-                        newSheetData.gram,
-                        newSheetData.price
-                      ]];
+        const rowValues = [
+            [
+                uniqueId,
+                formattedDate,
+                newSheetData.type,
+                newSheetData.goldowner,
+                newSheetData.carat,
+                newSheetData.gram,
+                newSheetData.price,
+            ],
+        ];
 
-    goldSheet.getRange(2, 1, 1, rowValues[0].length).setValues(rowValues);
+        goldSheet.getRange(2, 1, 1, rowValues[0].length).setValues(rowValues);
 
-    return "Success - Data inserted successfully";
-  } catch (e) {
-    console.log(e);
-    return "Error - The following error occurred when saving the data: " + e;
-  }
+        const lastRow = goldSheet.getLastRow();
+        const lastCol = goldSheet.getLastColumn();
+
+        if (lastRow > 1) {
+            const dataRange = goldSheet.getRange(2, 1, lastRow - 1, lastCol);
+            dataRange.sort({ column: 2, ascending: false });
+        }
+
+        return "Success - Data inserted successfully";
+    } catch (e) {
+        console.log(e);
+        return "Error - The following error occurred when saving the data: " + e;
+    }
 }
 
-function createNewAccount(data) {
-  const newSheetData = JSON.parse(data),
-        accSheet = personalWorkbook.getSheetByName("Account");
+function deleteTransaction(uniqueId) {
+    const data = goldSheet.getDataRange().getValues();
 
-  newSheetData.email = loggedInUserEmail;
-  
-  try {
-    for(let k in newSheetData) {
-      newSheetData[k] = encryptValue(String(newSheetData[k]));
+    const rowIndex = data.findIndex((row) => row[0] === uniqueId);
+
+    if (rowIndex !== -1) {
+        goldSheet.deleteRow(rowIndex + 1);
+        return "Success - Deleted transaction successfully";
+    } else {
+        return "Error - Transaction not found";
     }
-
-    if(
-      accSheet.getDataRange().getValues().find(row => row[0] === newSheetData.email &&
-                                                      row[1] === newSheetData.value
-                                            )
-    ) {
-      return "Error - Account already exists";
-    }
-
-    accSheet.insertRowBefore(2);
-    
-    accSheet.getRange(2, 1, 1, 1).setValue(newSheetData.email);
-    accSheet.getRange(2, 2, 1, 1).setValue(newSheetData.value);
-
-    return "Success - Data inserted successfully";
-  }
-  catch(e) {
-    console.log(e);
-    return "Error - The following error occurred when saving the data: " + e;
-  }
-}
-
-function createNewCategory(data) {
-  const newSheetData = JSON.parse(data),
-        categorySheet = personalWorkbook.getSheetByName("Category");
-
-  newSheetData.email = loggedInUserEmail;
-  
-  try {
-    for(let k in newSheetData) {
-      newSheetData[k] = encryptValue(String(newSheetData[k]));
-    }
-
-    if(
-      categorySheet.getDataRange().getValues().find(row => row[0] === newSheetData.email &&
-                                                           row[1] === newSheetData.type &&
-                                                           row[2] === newSheetData.value
-                                            )
-    ) {
-      return "Error - Category already exists";
-    }
-
-    categorySheet.insertRowBefore(2);
-    
-    categorySheet.getRange(2, 1, 1, 1).setValue(newSheetData.email);
-    categorySheet.getRange(2, 2, 1, 1).setValue(newSheetData.type);
-    categorySheet.getRange(2, 3, 1, 1).setValue(newSheetData.value);
-
-    return "Success - Data inserted successfully";
-  }
-  catch(e) {
-    console.log(e);
-    return "Error - The following error occurred when saving the data: " + e;
-  }
-}
-
-function submitPersonalData(data) {
-  const newSheetData = JSON.parse(data),
-        personalSheet = personalWorkbook.getSheetByName("Transactions");
-
-  newSheetData.email = loggedInUserEmail;
-  
-  try {
-    for(let k in newSheetData) {
-      newSheetData[k] = encryptValue(String(newSheetData[k]));
-    }
-
-    personalSheet.insertRowBefore(2);
-    
-    personalSheet.getRange(2, 1, 1, 1).setValue(newSheetData.email);
-    personalSheet.getRange(2, 2, 1, 1).setValue(newSheetData.date);
-    personalSheet.getRange(2, 3, 1, 1).setValue(newSheetData.type);
-    personalSheet.getRange(2, 4, 1, 1).setValue(newSheetData.account);
-    personalSheet.getRange(2, 5, 1, 1).setValue(newSheetData.category);
-    personalSheet.getRange(2, 6, 1, 1).setValue(newSheetData.description);
-    personalSheet.getRange(2, 7, 1, 1).setValue(newSheetData.amount);
-    personalSheet.getRange(2, 8, 1, 1).setValue(newSheetData.exchangeaccount);
-    personalSheet.getRange(2, 9, 1, 1).setValue(newSheetData.walletaccount);
-    personalSheet.getRange(2, 10, 1, 1).setValue(newSheetData.walletamount);
-    personalSheet.getRange(2, 11, 1, 1).setValue(newSheetData.cashbackaccount);
-    personalSheet.getRange(2, 12, 1, 1).setValue(newSheetData.cashbackamount);
-    personalSheet.getRange(2, 13, 1, 1).setValue(newSheetData.isthisapendingtransaction);
-
-    return "Success - Data inserted successfully";
-  }
-  catch(e) {
-    console.log(e);
-    return "Error - The following error occurred when saving the data: " + e;
-  }
-}
-
-function approvePersonalTransaction(inputObj) {
-  const inputData = JSON.parse(inputObj),
-        transactionsSheet = personalWorkbook.getSheetByName("Transactions");
-
-  if(
-    transactionsSheet.getRange(inputData.rowNumber, 1, 1, 1).getValue() !== encryptValue(loggedInUserEmail) &&
-    PropertiesService.getUserProperties().getProperty("userRoleIsUser") === true
-  ) {
-    return "Error - Permission denied. Unable to update the transaction";
-  }
-
-  transactionsSheet.getRange(inputData.rowNumber, 8, 1, 1).setValue(encryptValue(inputData.exchangeAccount));
-  transactionsSheet.getRange(inputData.rowNumber, 13, 1, 1).setValue(encryptValue(inputData.newStatus));
-
-  return "Success - Updated transaction successfully";
-}
-
-function deleteTransaction(type, rowNumber) {
-  try {
-    if(type === "gold") {
-      if(
-        goldSheet.getRange(rowNumber, 1, 1, 1).getValue() !== loggedInUserEmail &&
-        PropertiesService.getUserProperties().getProperty("userRoleIsUser") === true
-      ) {
-        return "Error - Permission denied. Unable to delete the transaction";
-      }
-
-      goldSheet.deleteRow(rowNumber);
-    }
-    else if(type === "personal") {
-      const transactionsSheet = personalWorkbook.getSheetByName("Transactions");
-
-      if(
-        transactionsSheet.getRange(rowNumber, 1, 1, 1).getValue() !== encryptValue(loggedInUserEmail) &&
-        PropertiesService.getUserProperties().getProperty("userRoleIsUser") === true
-      ) {
-        return "Error - Permission denied. Unable to delete the transaction";
-      }
-
-      transactionsSheet.deleteRow(rowNumber);
-    }
-
-    return "Success - Deleted transaction successfully";
-  }
-  catch(e) {
-    console.log(e);
-    return "Error - The following error occurred when deleting the transaction: " + e;
-  }
 }
 
 function getChitTermAmount(columnName, value) {
-  const data = spreadsheet.getSheetByName("Omit Non-Auction Chit Overview").getDataRange().getValues(),
-        headerRows = data.slice(0, 4);
-  
-  var colIndex = -1;
-        
-  for(let col = 0; col < headerRows[0].length; col++) {
-    if(
-      headerRows[0][col].toString().toLowerCase().trim() == columnName &&
-      Number(headerRows[1][col]) == Number(value)
-    ) {
-      colIndex = col;
+    const data = spreadsheet
+        .getSheetByName("Omit Non-Auction Chit Overview")
+        .getDataRange()
+        .getValues();
+    const headerRows = data.slice(0, 4);
+    let colIndex = -1;
+
+    for (let col = 0; col < headerRows[0].length; col++) {
+        if (
+            headerRows[0][col].toString().toLowerCase().trim() == columnName &&
+            Number(headerRows[1][col]) == Number(value)
+        ) {
+            colIndex = col;
+            break;
+        }
     }
-  };
 
-  if(colIndex === -1) {
-    return (JSON.stringify("Error - No match found"));
-  }
+    if (colIndex === -1) {
+        return JSON.stringify("Error - No match found");
+    }
 
-  return JSON.stringify(data.slice(4).map(row => row[colIndex]));
+    return JSON.stringify(data.slice(4).map((row) => row[colIndex]));
 }
 
 function approveSheet(closedDate, sheetName) {
-  try {
-    const formattedDate = new Date(closedDate).toLocaleDateString('en-US', { month:'short', day:'numeric', year:'numeric' });
-    
-    let sheet = spreadsheet.getSheetByName(sheetName);
+    try {
+        const date = new Date(closedDate);
+        const formattedDate = new Intl.DateTimeFormat("en-US", {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+        }).format(date);
+        const sheet = spreadsheet.getSheetByName(sheetName);
 
-    if(formattedDate != sheet.getRange("D18").getValue()) {
-      sheet.getRange("D18").setValue(formattedDate);
+        if (formattedDate != sheet.getRange("D18").getValue()) {
+            sheet.getRange("D18").setValue(formattedDate);
+        }
+
+        return JSON.stringify({
+            message: "Success - Approve successful",
+            sheetName: sendInterestProfitMail(sheet),
+        });
+    } catch (e) {
+        console.log(e);
+        return JSON.stringify(
+            "Error - The following error occurred when approving the sheet: " + e
+        );
     }
-
-    return JSON.stringify(
-      {
-        message : "Success - Approve successful",
-        sheetName : sendInterestProfitMail(sheet)
-      }
-    );
-  }
-  catch(e) {
-    console.log(e);
-    return "Error - The following error occurred when approving the sheet: " + e;
-  }
 }
 
-function getInterestSummary() {
-  var interestDetails = {};
+function sendFeedbackEmail(text) {
+    const userEmail = Session.getActiveUser().getEmail();
+    const userName = usersSheet
+        .getDataRange()
+        .getValues()
+        .find((row) => row[1] === userEmail)[0];
+    const body = `Feedback received from <b>${userName} (${userEmail})</b>:<br><br>${text}<br><br><b><i>Sincerely,<br>Team Finance Management</i></b>`;
+    sendMail(
+        "Finanace Management App - Feedback",
+        "aswanthkumarsamydurai@gmail.com",
+        body,
+        null,
+        "myfamilyinfo@googlegroups.com"
+    );
+    return "Success - Thank you for your feedback!";
+}
 
-  const sheets = workbook.filter(
-                      sheet => !sheet.getName().toLowerCase().includes(omitSheets[0]) &&
-                               !sheet.getName().toLowerCase().includes(omitSheets[1]) &&
-                               sheet.getRange(date.getMonth() + 3, 2, 1, 1).getValue()
-                  ),
-        usersSheetValues = usersSheet.getRange("A2:B").getValues();
+function sendContactEmail(text) {
+    const userEmail = Session.getActiveUser().getEmail();
+    const userName = usersSheet
+        .getDataRange()
+        .getValues()
+        .find((row) => row[1] === userEmail)[0];
+    const body = `Contact Us message from <b>${userName} (${userEmail})</b>:<br><br>${text}<br><br><b><i>Sincerely,<br>Team Finance Management</i></b>`;
+    sendMail(
+        "Finanace Management App - Contact Us Support Request",
+        "aswanthkumarsamydurai@gmail.com",
+        body,
+        null,
+        "myfamilyinfo@googlegroups.com"
+    );
+    return "Success - Your message has been sent to the admin team.";
+}
 
-  sheets.forEach(sheet => {
-    const b1Value = sheet.getRange("B1").getValue(),
-          owner = usersSheetValues.find(row => row[1] === b1Value)[0],
-          organiser = sheet.getName().split(" - ")[0].toLowerCase().trim(),
-          interestType = sheet.getRange("J1").getValue();
+function handleForgotPIN() {
+    const OTP = Math.floor(100000 + Math.random() * 900000).toString(),
+        HTML_BODY =
+            "Dear,<br><br>You requested an OTP to change your PIN. (If you didn't request this, you can ignore this email.)<br>OTP: " +
+            OTP +
+            "<br><br><b><i>Sincerely,<br>Team Finance Management</i></b>",
+        MATCHING_INDEX =
+            usersSheet
+                .getDataRange()
+                .getValues()
+                .findIndex((row) => row[1] === loggedInUserEmail) + 1,
+        FORGOT_PASSWORD_SHEET = usersWorkbook.getSheetByName(
+            "Forgot Password History"
+        );
 
-    if(PropertiesService.getUserProperties().getProperty("userRoleIsUser") === "true" && b1Value !== loggedInUserEmail) return;
-    
-    if(!interestDetails[owner]) interestDetails[owner] = {};
+    sendMail(
+        "Finance Management App - Reset Password Instructions",
+        loggedInUserEmail,
+        HTML_BODY
+    );
 
-    if(!interestDetails[owner][organiser]) interestDetails[owner][organiser] = {};
+    FORGOT_PASSWORD_SHEET.getDataRange()
+        .getValues()
+        .forEach((row, rowIndex) => {
+            if (row[0] === loggedInUserEmail && row[3] === "Requested") {
+                FORGOT_PASSWORD_SHEET.getRange(rowIndex + 1, 4, 1, 1).setValue(
+                    "Expired"
+                );
+            }
+        });
+    FORGOT_PASSWORD_SHEET.insertRowBefore(2);
+    FORGOT_PASSWORD_SHEET.getRange(2, 1, 1, 4).setValues([
+        [loggedInUserEmail, encryptValue(OTP), date, "Requested"],
+    ]);
 
-    if(!interestDetails[owner][organiser]["principal"]) interestDetails[owner][organiser]["principal"] = 0;
-    interestDetails[owner][organiser][["principal"]] += Number(sheet.getRange(date.getMonth() + 3, 3, 1, 1).getValue());
-
-    if(!interestDetails[owner][organiser]["actualInterestAmount"]) interestDetails[owner][organiser]["actualInterestAmount"] = 0;
-
-    if(interestType == "Monthly") {
-      interestDetails[owner][organiser]["actualInterestAmount"] += Number(sheet.getRange(date.getMonth() + 3, 5, 1, 1).getValue());
-    }
-
-    if(!interestDetails[owner][organiser]["totalActualInterestAmount"]) interestDetails[owner][organiser]["totalActualInterestAmount"] = 0;
-    
-    if(interestType == "Yearly") {
-      interestDetails[owner][organiser]["totalActualInterestAmount"] += Number(sheet.getRange("E15").getValue());
-    }
-  });
-
-  return JSON.stringify(interestDetails);       
+    return "Success - Password reset OTP has been sent to your registered email.";
 }
