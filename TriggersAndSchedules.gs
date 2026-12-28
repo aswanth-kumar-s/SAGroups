@@ -440,7 +440,7 @@ backendServices.sendMaintenanceCancelledBroadcast = function sendMaintenanceCanc
 * Fills unassigned monthly balance cells with zeros across active sheets.
 */
 function assignZeros(event) {
-  if (backendServices.isClockTriggerEvent(event) && backendServices.isLastDayOfMonth(new Date())) return backendServices.assignZeros();
+  if (backendServices.isClockTriggerEvent(event) && Number(formatDateIST(new Date(), "d")) === 28) return backendServices.assignZeros();
 }
 
 backendServices.assignZeros = function assignZeros(allowedEmails = null) {
@@ -1601,9 +1601,7 @@ backendServices.refreshChitOverview = function refreshChitOverview(allowedEmails
 */
 function reminderForAssigningZero(event) {
   if (!backendServices.isClockTriggerEvent(event)) return;
-  const today = new Date();
-  const tomorrow = new Date(today.getTime() + 86400000);
-  if (backendServices.isLastDayOfMonth(today) || backendServices.isLastDayOfMonth(tomorrow)) {
+  if (Number(formatDateIST(new Date(), "d")) === 27) {
     return backendServices.reminderForAssigningZero();
   }
 }
@@ -1677,12 +1675,7 @@ backendServices.reminderForAssigningZero = function reminderForAssigningZero(all
   const allUsers = allUsersFull.slice(1);
   const managerEmails = backendServices.getAllActiveManagerEmails();
 
-  const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-  const dueDateStr = Utilities.formatDate(
-  new Date(date.getFullYear(), date.getMonth(), lastDay),
-  "Asia/Kolkata",
-  "yyyy-MM-dd"
-  );
+  const dueDateStr = formatDateIST(date, "yyyy-MM") + "-27";
   const nowStr = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss");
 
   const tasksSheet = backendServices.getTasksSheet();

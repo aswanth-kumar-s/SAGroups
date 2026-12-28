@@ -2281,6 +2281,28 @@ run("full-lifecycle end-to-end: signup, OTP, login, forgot PIN, finance, gold, e
     assert.equal(context.isCurrentLoginSession(mgrToken), true);
 });
 
+run("scheduled zero reminders run only on the 27th and assignment only on the 28th IST", () => {
+    const { context } = makeServer();
+    const services = context.backendServices;
+    const calls = [];
+    services.isClockTriggerEvent = event => event === "clock";
+    services.reminderForAssigningZero = () => calls.push("reminder");
+    services.assignZeros = () => calls.push("assignment");
+    for (let day = 1; day <= 31; day++) {
+        context.Utilities.formatDate = (_, zone, pattern) => {
+            assert.equal(zone, "Asia/Kolkata");
+            assert.equal(pattern, "d");
+            return String(day);
+        };
+        calls.length = 0;
+        for (const event of [undefined, "clock"]) {
+            context.reminderForAssigningZero(event);
+            context.assignZeros(event);
+        }
+        assert.deepEqual(calls, day === 27 ? ["reminder"] : day === 28 ? ["assignment"] : []);
+    }
+});
+
 run("resetSheets dummy-workbook test: skips closed parties, rolls over chit terms, and sends yearly report", () => {
     const { context, users, emails } = makeServer();
     const services = context.backendServices;
