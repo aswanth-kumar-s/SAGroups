@@ -1251,6 +1251,34 @@ run("ceremony writes reject negative amounts before opening Sheets", () => {
     }
 });
 
+run("a ledger edit checks and writes the displayed year and rejects a stale overview snapshot", () => {
+    const {context} = makeServer();
+    const svc = context.backendServices;
+    const email = "owner@example.test";
+    const party = ["p", "Ledger", email];
+    const month = svc.editLedgerMonth("Ledger");
+    const previous = ["p", "2025", month, "", "", "", "", "", "", 999, "", "", "", ""];
+    let ledger = [previous, ["p", "2026", month, "", "", "", "", "", "", 0, "", "", "", ""]];
+    context.requireAuthSession = () => ({email, roleLower:"admin"});
+    context.canCallerAccessRecord = () => true;
+    svc.getAllUserNameEmailPairs = () => [["Owner",email]];
+    svc.readDecryptedFinTab = tab => ({rows:tab === "MonthlyLedger" ? ledger : [party]});
+    svc.writeFinTabRows = (tab,rows) => { if (tab === "MonthlyLedger") ledger = rows; };
+    const snap = ["Ledger", "", "", "", "", "", "0", "", "", "", ""];
+    const edit = snap.slice();
+    edit[6] = 123;
+    const save = () => JSON.parse(context.saveEditedData("Ledger", JSON.stringify(edit), "token", JSON.stringify(snap)));
+    const result = save();
+    assert.match(result.message, /^Success/);
+    assert.equal(ledger.filter(row => row[1] === "2025").length, 1);
+    assert.equal(ledger.find(row => row[1] === "2025")[9], 999);
+    assert.equal(JSON.parse(result.sheetData).find(row => row[0] === month)[6], 123);
+    edit[6] = 234;
+    const stale = save();
+    assert.equal(stale.conflict, true);
+    assert.equal(JSON.parse(stale.sheetData).find(row => row[0] === month)[6], 123);
+});
+
 run("editing an empty earlier ledger month preserves a later entry when empty and propagates when interest data is entered", () => {
     const { context } = makeServer();
     const november = ["P1", "2026", "November", "", "", "", "", "", "", "", "", "", "", "FALSE"];
@@ -1633,10 +1661,25 @@ run("market updates address only the active subscribers for their own category a
     assert.match(context.backendServices.sendDailyIpoGmpEmail(new Set(["gold@example.test"])), /No subscribed users/);
     assert.equal(emails.length, 2);
     context.backendServices.getGoldWorkbook = () => ({
-        getSheetByName: () => fakeSheet([["Company", "GMP", "Price", "Close Date"], ["Example IPO", "₹25 (10%)", "250", new Date().toDateString()]])
+        getSheetByName: () => fakeSheet([["Company", "GMP", "Close Date", "Fire"], ["Low", "80%", new Date().toDateString(), 2]])
+    });
+    assert.match(context.backendServices.sendDailyIpoGmpEmail(), /No qualifying/);
+    assert.equal(emails.length, 2);
+    context.backendServices.getGoldWorkbook = () => ({
+        getSheetByName: () => fakeSheet([
+            ["Company", "GMP", "Price", "Close Date", "Fire", "Subscription", "Est Listing", "Board"],
+            ["Example IPO", "0%", "250", new Date().toDateString() + " GMP: 456", "\u{1F525}".repeat(3), "17.2x", "500 (100%)", "Mainboard"],
+            ["BelowThreshold", "99%", "250", new Date().toDateString(), 2, "10x"],
+            ["Excluded", "99%", "250", new Date().toDateString(), 4, "10x", "", "SME"],
+            ["Later", "99%", "250", "2040-01-01", 5, "10x"],
+            ["Above", "", "200", new Date().toDateString(), 4, "22x"]
+        ])
     });
     assert.match(context.backendServices.sendDailyIpoGmpEmail(), /^Success/);
     assert.equal(emails[2][0], "gmp@example.test,both@example.test");
+    assert.match(emails[2][3].htmlBody, /Subscription: 17\.2x/);
+    assert.match(emails[2][3].htmlBody, /Above/);
+    assert.doesNotMatch(emails[2][1] + emails[2][3].htmlBody, /BelowThreshold|Excluded|Later|GMP|100%\)|GMP: 456|Grey Market/i);
     const browser = vm.createContext({
         APP_CONFIG: { emailAccessOptions: context.getPublicAppConfig().emailAccessOptions },
         PORTAL_MODULES_META: [{ key: "Gold" }], getConfiguredAppsMeta: () => []
@@ -2387,15 +2430,24 @@ run("collected interest adds signed receipts to chit amounts only on combined ac
     services.isPrivilegedUserRole = () => true;
     services.getAllUserNameEmailPairs = () => [["Owner", email]];
     services.getGoldSheet = () => null;
+    const matrix = [["", "Party 0", "Party 2", "Party 4"], [], [], ["",true,false,true], [], [], [], ["",750]];
+    services.buildChitOverviewMatrix = () => ({values:matrix});
+    services.readChitTermAmount = (name, value) => {
+        assert.equal(name, "party 2");
+        assert.equal(value, 50000);
+        return JSON.stringify([250,400]);
+    };
     const cases = [[300, 1000], [-300, 1000], [0, 1000], [300, 0], [300, 1000, 0]];
     services.readDecryptedFinTab = () => ({rows: cases.map((_,i) => [String(i), "Party " + i, email])});
     services.buildVirtualPartyGrid = party => {
         const [received, chit, principal = 10000] = cases[Number(party[0])];
-        const row = ["", "2026-01-01", principal, 2, 200, 0, received, chit ? 1 : "", chit ? 50000 : "", chit, 0];
+        const row = ["", "2026-01-01", principal, 2, 200, 0, received, chit ? (party[0] === "4" ? 1 : 2) : "", chit ? 50000 : "", chit, 0];
         return {grid: [["Owner", email], [], ...Array(12).fill(row)]};
     };
     const summary = JSON.parse(services.computeDashboardSummary(email));
     assert.deepEqual(summary.interestCollectedSheets.map(item => item.interestAmount), [1300, 700, 0, 300]);
+    assert.deepEqual(summary.chitDueSheets.map(row => row.expectedChitAmount), [1000, 400, ""]);
+    assert.equal(summary.totalChitDueAmount, 1400);
     assert.equal(summary.totalChitPaidAmount, 4000);
     assert.equal(summary.chitPaidSheets.length, 5);
     assert.equal(summary.totalInterestCollected, 2300);

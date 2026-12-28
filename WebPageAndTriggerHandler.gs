@@ -486,7 +486,7 @@ function reportRuntimeError(source, errorMsg, actorEmail, requestDetails) {
     const appTitle = getDynamicAppTitle();
     const ts = Utilities.formatDate(new Date(), "Asia/Kolkata", "dd MMM yyyy, hh:mm:ss a");
     const body = `
-      <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 20px;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 20px;">
         <h3 style="margin-top: 0; color: #dc2626;">Runtime Error Alert - ${escapeHtml(appTitle)}</h3>
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 14px 0;">
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: 700; width: 32%;">Time</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(ts)}</td></tr>
@@ -1055,7 +1055,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="color-scheme" content="light dark">
   <meta name="supported-color-schemes" content="light dark">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400..700&amp;display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
   <title>${titleText}</title>
   <style>
     :root {
@@ -1081,7 +1081,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
     }
   </style>
 </head>
-<body style="margin:0; padding:0; background-color:#f1f5f9; font-family: Google Sans, Segoe UI, Arial, sans-serif; -webkit-font-smoothing:antialiased; color:#1e293b;">
+<body style="margin:0; padding:0; background-color:#f1f5f9; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; -webkit-font-smoothing:antialiased; color:#1e293b;">
   <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-outer-wrap" style="background-color:#f1f5f9; padding:0;">
     <tr>
       <td align="center">
@@ -2053,7 +2053,7 @@ function invalidateSummaryCache_() {
       keys.push("ceremonialToWhom_" + userEmail);
       keys.push("ceremonyNames_" + userEmail);
       keys.push("dashboardSummary_" + userEmail);
-      keys.push("dashboardSummary_v4_" + userEmail);
+      keys.push("dashboardSummary_v5_" + userEmail);
       keys.push("interestSummary_" + userEmail);
       keys.push("currentMonthData_" + userEmail);
       keys.push("chitSummary_" + userEmail);
@@ -2705,9 +2705,9 @@ function doGet(e) {
     <head>
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
       <title>${escapeHtml(appTitle)} - User Approval</title>
-      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400..700&amp;display=swap">
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
       <style>
-        body { font-size: 12px; font-family: Google Sans, Segoe UI, Arial, sans-serif; background: #0b1329; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
+        body { font-size: 12px; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; background: #0b1329; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
         .card { background: #111e38; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); padding: 36px 28px; max-width: 480px; width: 100%; text-align: center; border-top: 5px solid ${isSuccess ? '#10b981' : '#ef4444'}; }
         h2 { margin-top: 0; font-size: 12px; font-weight: 700; color: #ffffff; }
         p { color: #94a3b8; font-size: 12px; line-height: 1.6; margin: 12px 0 20px; }
@@ -2781,8 +2781,8 @@ function doGet(e) {
   } catch (err) {
     const safeMsg = escapeHtml(err && err.message ? err.message : err);
     return HtmlService.createHtmlOutput(
-    "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Google+Sans:wght@400..700&amp;display=swap\">" +
-    "<div style=\"font-family: Google Sans, Segoe UI, Arial, sans-serif;font-size: 12px;padding:30px;color:#d32f2f;background:#fff8f8;border:1px solid #ffcdd2;border-radius:8px;max-width:600px;margin:40px auto;\">" +
+    "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap\">" +
+    "<div style=\"font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif;font-size: 12px;padding:30px;color:#d32f2f;background:#fff8f8;border:1px solid #ffcdd2;border-radius:8px;max-width:600px;margin:40px auto;\">" +
     "<h2>Application Initialization Error</h2>" +
     "<p><b>Message:</b> " + safeMsg + "</p>" +
     "<p style='color:#555;'>Please ensure both WebPageAndTriggerHandler.gs and WebPage.html are saved and deployed as a New Deployment.</p>" +
@@ -3907,7 +3907,7 @@ function adminSendResetPasswordEmail(targetEmail, authToken) {
   const portalUrl = getDynamicPortalUrl();
   const subject = PIN_RESET_SUBJECT;
   const body = `
-    <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto;">
+    <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto;">
       <p style="margin: 0 0 10px;">Dear <b>${escapeHtml(userName)}</b>,</p>
       <p style="margin: 0 0 12px;">Your PIN has been reset by a manager for <strong>${escapeHtml(appTitle)}</strong>.</p>
       <p style="margin: 0 0 14px;">Please sign in to the portal; you will be prompted to set a new PIN:</p>
@@ -5457,7 +5457,7 @@ function getCurrentMonthData(authToken, refresh = false) {
   const ready = refresh === true ? null : backendServices.getScriptCacheJson(key);
   if (ready) return JSON.stringify(ready);
   try {
-    const overview = backendServices.computeCurrentMonthData(session.email, session.roleLower, month);
+    const overview = backendServices.computeCurrentMonthData(session.email, session.roleLower, month, refresh === true);
     backendServices.putScriptCacheJson(key, overview, SUMMARY_CACHE_TTL_SECONDS);
     return JSON.stringify(overview);
   } catch (error) {
@@ -5491,7 +5491,7 @@ function getDashboardSummary(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({});
   const targetEmail = session.email;
-  const cacheKey = `dashboardSummary_v4_${targetEmail}`;
+  const cacheKey = `dashboardSummary_v5_${targetEmail}`;
   return getOrComputeSummary_(cacheKey, () => {
     const summary = backendServices.computeDashboardSummary(targetEmail);
     try {
@@ -5513,7 +5513,7 @@ function getDashboardSummary(authToken) {
 * Helper for independent Finance/Chits tile endpoints using cached dashboard summary.
 */
 backendServices.getDashboardFinanceChitsCached = function getDashboardFinanceChitsCached(targetEmail) {
-  const cacheKey = `dashboardSummary_v4_${targetEmail}`;
+  const cacheKey = `dashboardSummary_v5_${targetEmail}`;
   const raw = getOrComputeSummary_(cacheKey, () => backendServices.computeDashboardSummary(targetEmail));
   return typeof raw === "string" ? JSON.parse(raw) : (raw || {});
 };
@@ -5759,6 +5759,7 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
   let pendingPrincipalAmount = 0;
   const pendingSheets = [];
   const chitDueSheets = [];
+  let dueMatrix, dueColumns;
   const chitPaidSheets = [];
   let totalChitPaidAmount = 0;
   const interestCollectedSheets = [];
@@ -5841,7 +5842,13 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
     if (chitTermThisMonth > 0 && col7Num >= 0) {
       const chitVal = cleanNum(targetRowValues[8]);
       const chitDueAmt = cleanNum(targetRowValues[9]);
-      totalChitDueAmount += chitDueAmt;
+      if (!dueMatrix) {
+        dueMatrix = backendServices.buildChitOverviewMatrix().values;
+        dueColumns = new Map(dueMatrix[0].map((name, col) => [name, col]));
+      }
+      const col = dueColumns.get(p[1]);
+      const expectedChitAmount = col ? backendServices.estimateChitTerm(dueMatrix, col, chitTermThisMonth, chitVal).currChitAmount : "";
+      totalChitDueAmount += cleanNum(expectedChitAmount);
       chitDueSheets.push({
         sheetName: p[1],
         owner: ownerName,
@@ -5851,6 +5858,7 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
         isAuctionChit: String(p[7] || "").toUpperCase() === "TRUE",
         chitTerm: chitTermThisMonth,
         chitValue: chitVal,
+        expectedChitAmount,
         chitDue: chitDueAmt
       });
     }
@@ -6155,7 +6163,7 @@ backendServices.getScopedCurrentMonthParties = function getScopedCurrentMonthPar
   });
 };
 
-backendServices.computeCurrentMonthData = function computeCurrentMonthData(clientEmail, role, month) {
+backendServices.computeCurrentMonthData = function computeCurrentMonthData(clientEmail, role, month, refresh = false) {
   const data = [];
   const parties = backendServices.getScopedCurrentMonthParties(clientEmail, role);
   if (!parties.length) return { data, error: null };
@@ -6170,13 +6178,13 @@ backendServices.computeCurrentMonthData = function computeCurrentMonthData(clien
 
   const rowMeta = [];
   for (const party of parties) {
-    const months = backendServices.getPartyLedgerRows(party[0], undefined, ledgerScope);
+    const months = backendServices.getPartyLedgerRows(party[0], undefined, ledgerScope, refresh && party === parties[0]);
     if (!months[monthIndex]) continue;
     // The current balance depends on preceding rows and on the next principal.
     const { rows, prevBalIsFormula } = backendServices.recalcPartyLedger(party, months.slice(0, monthIndex + 2));
     const cells = backendServices.toFinanceMonthGridRow(rows[monthIndex]);
     if (cells.slice(1).some(value => value !== "" && value !== null && value !== undefined)) {
-      const prevMonthCurBal = monthIndex > 0 ? backendServices.finNumOrBlank(rows[monthIndex - 1] && rows[monthIndex - 1][12]) : "";
+      const prevMonthCurBal = monthIndex > 0 ? backendServices.finNumOrBlank(rows[monthIndex - 1] && rows[monthIndex - 1][13]) : "";
       const hasPrevBalFormula = Boolean(prevBalIsFormula && prevBalIsFormula[monthIndex]);
       visibleRows.push({ party, cells, prevMonthCurBal, hasPrevBalFormula });
     }
@@ -6390,7 +6398,7 @@ function submitFeedback(rating, category, comments, authToken) {
     const ratingLabel = emojiMap[numRating] || (numRating + "/5");
 
     const feedbackMailBody = `
-      <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
         <h3 style="color: #0f172a; margin-top: 0; border-bottom: 2px solid #7953a5; padding-bottom: 8px;">New User Feedback Submitted</h3>
         <p style="font-size: 14px; margin-bottom: 8px;"><strong>Submitted By:</strong> ${escapeHtml(callerName || "User")}</p>
         <p style="font-size: 14px; margin-bottom: 8px;"><strong>Submission Time:</strong> ${nowStr}</p>
@@ -6524,9 +6532,9 @@ backendServices.putScriptCacheJson = function putScriptCacheJson(key, obj, ttlSe
 /**
 * Executes readDecryptedFinTab_.
 */
-backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledgerScope) {
+backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledgerScope, refresh = false) {
   if (!executionCache.finTabs) executionCache.finTabs = {};
-  if (executionCache.finTabs[tabName]) return executionCache.finTabs[tabName];
+  if (!refresh && executionCache.finTabs[tabName]) return executionCache.finTabs[tabName];
 
   let epoch = executionCache.summaryEpoch || "";
   if (!epoch) {
@@ -6538,7 +6546,7 @@ backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledg
     }
   }
   const cacheKey = "finTab_" + epoch + "_" + tabName;
-  const cached = backendServices.getScriptCacheJson(cacheKey);
+  const cached = refresh ? null : backendServices.getScriptCacheJson(cacheKey);
   if (cached && Array.isArray(cached.rows)) {
     const cachedRes = {
       headers: cached.headers || FIN_HEADERS[tabName] || [],
@@ -6629,11 +6637,11 @@ backendServices.finNumOrBlank = function finNumOrBlank(v) {
 /**
 * Executes getPartyLedgerRows_.
 */
-backendServices.getPartyLedgerRows = function getPartyLedgerRows(partyId, targetYear, ledgerScope) {
+backendServices.getPartyLedgerRows = function getPartyLedgerRows(partyId, targetYear, ledgerScope, refresh = false) {
   if (ledgerScope && !executionCache.scopedLedgerTabs) executionCache.scopedLedgerTabs = new WeakMap();
   let ledgerTab = ledgerScope && executionCache.scopedLedgerTabs.get(ledgerScope);
   if (!ledgerTab) {
-    ledgerTab = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER, ledgerScope);
+    ledgerTab = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER, ledgerScope, refresh);
     if (ledgerScope) executionCache.scopedLedgerTabs.set(ledgerScope, ledgerTab);
   }
   if (!ledgerTab.byParty) {
@@ -6647,12 +6655,12 @@ backendServices.getPartyLedgerRows = function getPartyLedgerRows(partyId, target
   }
   const allForParty = ledgerTab.byParty[String(partyId || "")] || [];
   if (allForParty.length === 0) return [];
-  const yrStr = targetYear ? String(targetYear) : "";
+  let yrStr = targetYear ? String(targetYear) : "";
   let yrRows = yrStr ? allForParty.filter((r) => String(r[1] || "") === yrStr) : [];
   if (yrRows.length === 0) {
     const years = Array.from(new Set(allForParty.map((r) => String(r[1] || "")).filter(Boolean))).sort();
-    const latestYr = years[years.length - 1] || String((typeof date !== "undefined" ? date : new Date()).getFullYear());
-    yrRows = allForParty.filter((r) => String(r[1] || "") === latestYr);
+    yrStr = years[years.length - 1] || String((typeof date !== "undefined" ? date : new Date()).getFullYear());
+    yrRows = allForParty.filter((r) => String(r[1] || "") === yrStr);
   }
   const byMonth = {};
   yrRows.forEach((r) => {
@@ -7315,7 +7323,7 @@ backendServices.sendInterestProfitMail = function sendInterestProfitMail(partyNa
     : `<span style='color: green'><b>Profit Amount: `;
     htmlBody += `${profitOrLoss}</b></span><br><br><b>Imaginary Scenarios (Daywise):</b><br>`;
 
-    htmlBody += `<table style="width: 100%; border-collapse: collapse; font-family: Google Sans, Segoe UI, Arial, sans-serif; font-size: 14px; margin-top: 10px;">
+    htmlBody += `<table style="width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; font-size: 14px; margin-top: 10px;">
       <thead><tr style="background-color: #f2f2f2;"><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Title</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Result</th></tr></thead>
       <tbody>
         <tr><td style="padding: 10px; border: 1px solid #ddd;">Total Days</td><td style="padding: 10px; border: 1px solid #ddd;">${totalDays}</td></tr>
@@ -7592,6 +7600,7 @@ function getSheetData(sheetName, authToken, refresh = false) {
       return "[]";
     }
 
+    if (refresh === true && !executionCache.finTabs?.[FIN_TABS.LEDGER]) backendServices.readDecryptedFinTab(FIN_TABS.LEDGER, null, true);
     const { grid } = backendServices.buildVirtualPartyGrid(party);
     const { userMap } = buildUserMaps();
     grid[18][6] = grid[0][1];
@@ -7737,27 +7746,27 @@ function editSheetPersonalDetails(data, name, authToken) {
   });
 }
 
+backendServices.editLedgerMonth = function editLedgerMonth(label) {
+  return monthNames.find(m => m.toLowerCase() === String(label || "").trim().toLowerCase()) ||
+    monthNames[Number(Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyyMM").slice(4)) - 1];
+};
+
 /**
 * Applies monthly interest and chit row edits in MonthlyLedger and recalculates balances.
 */
 backendServices.applySheetRowEdit = function applySheetRowEdit(partyRow, data) {
   const partyId = String(partyRow[0]);
   const allLedger = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows.map((r) => r.slice());
-  const partyMonths = allLedger.filter((r) => String(r[0] || "") === partyId).map((r) => r.slice()).sort((a, b) => {
-    const idxA = monthNames.findIndex((m) => m.toLowerCase() === String(a[2] || "").trim().toLowerCase());
-    const idxB = monthNames.findIndex((m) => m.toLowerCase() === String(b[2] || "").trim().toLowerCase());
-    return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB);
-  });
-  const yearStr = String((partyMonths[0] && partyMonths[0][1]) || (typeof date !== "undefined" ? date : new Date()).getFullYear());
+  const partyMonths = backendServices.getPartyLedgerRows(partyId);
+  if (!partyMonths.length) throw new Error("No ledger found for this record.");
+  const yearStr = String(partyMonths[0][1]);
 
   let foundRow = false;
   let chitTerm = data[7];
   let isInterestClosed = false;
   let priorInterestSeries = null;
 
-  const targetMonth = (data[0] && monthNames.some(m => m.toLowerCase() === String(data[0]).trim().toLowerCase()))
-    ? monthNames.find(m => m.toLowerCase() === String(data[0]).trim().toLowerCase())
-    : monthNames[new Date().getMonth()];
+  const targetMonth = backendServices.editLedgerMonth(data[0]);
 
   const isOverridden = data[12] === true || data[12] === "true";
   const isRestoreFormula = data[12] === "restore_formula";
@@ -7897,27 +7906,20 @@ function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null) 
       if (backendServices.isClosedFinanceParty(party)) {
         return JSON.stringify({ message: "Error - Closed records cannot be edited." });
       }
-      if (expectedSnapshot) {
-        try {
-          const prev = typeof expectedSnapshot === "string" ? JSON.parse(expectedSnapshot) : expectedSnapshot;
-          if (Array.isArray(prev) && prev.length >= 10) {
-            const targetM = String(data[0] || "").trim().toLowerCase();
-            const liveRows = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows;
-            const liveRow = liveRows.find((lr) => String(lr[0] || "") === String(party[0] || "") && String(lr[2] || "").trim().toLowerCase() === targetM);
-            if (liveRow) {
-              const normSnap = (v) => (v === null || v === undefined) ? "" : String(v).trim();
-              const liveSig = [liveRow[3], liveRow[4], liveRow[5], liveRow[9], liveRow[10], liveRow[11], liveRow[12]].map(normSnap);
-              const prevSig = [prev[1], prev[2], prev[3], prev[6], prev[7], prev[8], prev[9]].map(normSnap);
-              if (liveSig.some((val, idx) => val !== prevSig[idx] && !(val === "" && prevSig[idx] === "") && !(Number(val) === Number(prevSig[idx]) && val !== "" && prevSig[idx] !== ""))) {
-                return JSON.stringify({
-                  conflict: true,
-                  message: "This record was updated by another user. Refreshing with the latest data.",
-                  sheetData: getSheetData(cleanSheetName, authToken, true)
-                });
-              }
-            }
-          }
-        } catch (snapErr) {}
+      const prev = typeof expectedSnapshot === "string" ? JSON.parse(expectedSnapshot) : expectedSnapshot;
+      backendServices.readDecryptedFinTab(FIN_TABS.LEDGER, null, true);
+      if (Array.isArray(prev) && prev.length >= 10) {
+        const targetMonth = backendServices.editLedgerMonth(data[0]);
+        const liveRow = backendServices.getPartyLedgerRows(party[0])[monthNames.indexOf(targetMonth)];
+        const live = liveRow && backendServices.toFinanceMonthGridRow(liveRow);
+        const normalize = (v, i) => i === 1 ? String(v ?? "").trim() : backendServices.finNumOrBlank(v);
+        if (!live || [1, 2, 3, 6, 7, 8, 9].some(i => normalize(live[i], i) !== normalize(prev[i], i))) {
+          return JSON.stringify({
+            conflict: true,
+            message: "The record changed. Your edit was not saved. Refreshing the latest values.",
+            sheetData: getSheetData(cleanSheetName, authToken, true)
+          });
+        }
       }
       const editedTerm = Number(data[7]);
       const editedAmt = (data[9] !== undefined && data[9] !== "" && !isNaN(Number(data[9]))) ? Number(data[9]) : "";
@@ -8020,13 +8022,13 @@ function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null) 
       if (isInterestClosed) backendServices.sendMailToCloseSheets(party[1]);
 
       const ownerClean = extractCleanEmail(party[2]) || String(party[2] || "").trim().toLowerCase();
-      if (editedTerm >= 1 || partiesDirty || (expectedSnapshot && Array.isArray(JSON.parse(expectedSnapshot || "null")) && Number(JSON.parse(expectedSnapshot)[7]) >= 1)) {
+      if (editedTerm >= 1 || partiesDirty || (Array.isArray(prev) && Number(prev[7]) >= 1)) {
         backendServices.refreshChitOverview(ownerClean ? new Set([ownerClean]) : null);
       }
 
       return JSON.stringify({
         message: "Success - Data saved successfully",
-        sheetData: getSheetData(cleanSheetName, authToken),
+        sheetData: getSheetData(cleanSheetName, authToken, true),
       });
     });
   } catch (e) {
@@ -8843,6 +8845,16 @@ function getChitTermAmount(columnName, value, authToken, nonAuctionId) {
   return backendServices.readChitTermAmount(columnName, value, nonAuctionId);
 }
 
+backendServices.estimateChitTerm = function estimateChitTerm(matrix, column, term, value) {
+  const lastChitAmount = term > 1 ? Number(matrix[7 + term - 2]?.[column]) || 0 : "";
+  if (matrix[3][column]) {
+    return { lastChitAmount, currChitAmount: lastChitAmount ? lastChitAmount + 250 : "" };
+  }
+  const organiser = matrix[0][column].toLowerCase().split("-")[0].trim();
+  const terms = JSON.parse(backendServices.readChitTermAmount(organiser, value));
+  return { lastChitAmount, currChitAmount: Array.isArray(terms) ? terms[term - 1] ?? "" : "" };
+};
+
 backendServices.readChitTermAmount = function readChitTermAmount(columnName, value, nonAuctionId) {
   const data = backendServices.buildNonAuctionMatrix();
   const headerRows = data.slice(0, 8);
@@ -9117,7 +9129,7 @@ function deleteFinanceSheet(sheetName, authToken) {
                 <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: #0f172a;">Complete Sheet Data</h3>
               </div>
               <div style="overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); max-width: 100%;">
-                <table style="width: 100%; border-collapse: collapse; font-family: Google Sans, Segoe UI, Arial, sans-serif; min-width: 500px;">
+                <table style="width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; min-width: 500px;">
                   <thead><tr>${headerRowHtml}</tr></thead>
                   <tbody>${bodyRowsHtml}</tbody>
                 </table>
@@ -9170,7 +9182,7 @@ function deleteFinanceSheet(sheetName, authToken) {
 
       const emailSubject = "Finance Sheet Deleted Alert";
       const emailBody = `
-        <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
+        <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 16px; border-bottom: 2px solid #ef4444; padding-bottom: 12px;">
             <h2 style="margin: 0; color: #ef4444; font-size: 18px; font-weight: 700;">Finance Sheet Deleted &bull; Complete Audit Backup</h2>
           </div>
@@ -11512,7 +11524,7 @@ backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaint
     const ts = Utilities.formatDate(now, "Asia/Kolkata", "dd MMM yyyy, hh:mm:ss a");
 
     const alertHtml = `
-      <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif;">
         <div style="background: #dc2626; color: #ffffff; padding: 14px 16px; font-weight: 800; font-size: 16px; border-radius: 8px 8px 0 0;">SECURITY ALERT: Malicious Activity Detected — App Locked</div>
         <div style="padding: 14px 0; color: #1e293b; font-size: 13.5px; line-height: 1.6;">
           <p>The application has automatically entered <b>Under Maintenance</b> mode (<code>${escapeHtml(maintStr)}</code>) to block further access.</p>
@@ -12084,7 +12096,7 @@ backendServices.notifyAppDetailChange = function notifyAppDetailChange(action, k
       '</tr>';
     }
 
-    const bodyHtml = '<div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b; margin: 0 auto;">' +
+    const bodyHtml = '<div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b; margin: 0 auto;">' +
     '<p style="font-size: 14px; line-height: 1.6; color: #334155; margin: 0 0 16px 0;">' +
     'An application configuration setting in <strong>App Details</strong> has been <strong>' + actionBadge.toLowerCase() + '</strong> by <strong>' + escapeHtml(performedByDisplay) + '</strong>:' +
     '</p>' +

@@ -91,10 +91,10 @@ function executeManualAutomatedSelfTests(suiteKey, authToken) {
 }
 
 /**
-* Manually triggers daily IPO GMP alert email dispatch for privileged users.
+* Manually triggers daily IPO subscription alert email dispatch for privileged users.
 */
 function executeManualGmpAlertEmail(authToken) {
-  return backendServices.executeManualTriggerAction(session => backendServices.sendDailyIpoGmpEmail(backendServices.getManualTriggerScopeSet(session)), "Success - Live GMP email check triggered successfully", authToken, "executeManualGmpAlertEmail");
+  return backendServices.executeManualTriggerAction(session => backendServices.sendDailyIpoGmpEmail(backendServices.getManualTriggerScopeSet(session)), "Success - IPO subscription email check triggered successfully", authToken, "executeManualGmpAlertEmail");
 }
 
 /**
@@ -447,7 +447,7 @@ backendServices.sendMaintenanceCancelledBroadcast = function sendMaintenanceCanc
   const activeUserEmails = backendServices.getAllActiveUserEmails();
 
   const body = `
-    <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+    <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
       <h3 style="margin-top:0; color:#10b981; font-size:18px;">Scheduled Maintenance Cancelled - Services Restored</h3>
       <p style="font-size:14px; color:#475569;">The scheduled maintenance window for ${escapeHtml(getDynamicAppName())} has been cancelled. All services and normal access for members have been fully restored.</p>
       <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin:20px 0; font-size:13.5px;">
@@ -830,7 +830,6 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     return matchingRow ? matchingRow[0] : null;
   });
 
-  const chitDataRows = data.slice(7);
   const targetMonthIndex = (String(monthMode || "").toLowerCase() === "last")
   ? (date.getMonth() === 0 ? 11 : date.getMonth() - 1)
   : date.getMonth();
@@ -915,16 +914,7 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     if (!currChitRow) continue;
 
     const chitTerm = currChitRow[7];
-    const lastChitAmount =
-    chitTerm !== 1 ? Number(chitDataRows[chitTerm - 2]?.[col]) || 0 : "";
-
-    let currChitAmount = 0;
-    if (data[3][col]) {
-      currChitAmount = lastChitAmount ? lastChitAmount + 250 : "";
-    } else {
-      const chitRow = JSON.parse(backendServices.readChitTermAmount(organiser, currChitRow[8]));
-      currChitAmount = chitRow.includes("Error") ? "" : chitRow[chitTerm - 1];
-    }
+    const { lastChitAmount, currChitAmount } = backendServices.estimateChitTerm(data, col, chitTerm, currChitRow[8]);
 
     const ownChitInterest = Number(currChitRow[4]) || 0;
     let interestParts = ownChitInterest > 0 ? [{ sheetName: fullOrganiser, amount: ownChitInterest }] : [];
@@ -1411,7 +1401,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
         });
         if (!deactivated) return;
         const body = `
-          <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+          <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
             <h3 style="margin-top:0; color:#ef4444; font-size:18px;">Account Deactivated Due to Inactivity</h3>
             <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
             <p style="font-size:14px; color:#475569;">
@@ -1434,7 +1424,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
       const propKey = "inactivity_warn_1day_" + userEmail;
       if (!props.getProperty(propKey)) {
         const body = `
-          <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+          <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
             <h3 style="margin-top:0; color:#f59e0b; font-size:18px;">Urgent: Account Deactivation in 1 Day</h3>
             <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
             <p style="font-size:14px; color:#475569;">
@@ -1457,7 +1447,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
       const propKey = "inactivity_warn_1week_" + userEmail;
       if (!props.getProperty(propKey)) {
         const body = `
-          <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+          <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
             <h3 style="margin-top:0; color:#f59e0b; font-size:18px;">Notice: Account Inactivity Warning (7 Days Remaining)</h3>
             <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
             <p style="font-size:14px; color:#475569;">
@@ -2408,7 +2398,7 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
   if (!silverRowsHtml) silverRowsHtml = '<tr><td colspan="2" style="padding:10px;">Live silver rates are unavailable.</td></tr>';
 
   const body = `
-      <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; max-width: 520px; color:#1e293b;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 520px; color:#1e293b;">
           <!-- Gold Rates Section -->
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
               <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Gold Rates - ${todayStr}</h2>
@@ -2489,17 +2479,9 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
     const idxCompany = headers.findIndex(h => h.includes("company") || h.includes("ipo") || h.includes("name"));
     const colCompany = idxCompany !== -1 ? idxCompany : 0;
 
-    const idxGmp = headers.findIndex(h => h.includes("gmp"));
-    const colGmp = idxGmp !== -1 ? idxGmp : 1;
-
-    const idxRating = headers.findIndex(h => h.includes("rating") || h.includes("fire"));
-    const colRating = idxRating !== -1 ? idxRating : -1;
-
-    const idxSub = headers.findIndex(h => h.includes("sub") || h.includes("status"));
-    const colSub = idxSub !== -1 ? idxSub : -1;
-
-    const idxPrice = headers.findIndex(h => (h.includes("price") || h.includes("band")) && !h.includes("gmp") && !h.includes("listing"));
-    const colPrice = idxPrice !== -1 ? idxPrice : 2;
+    const colRating = headers.findIndex(h => /rating|fire|\uD83D\uDD25/.test(h) && !h.includes("gmp"));
+    const colSub = headers.findIndex(h => /subscr|\bsub\b/.test(h) && !h.includes("gmp"));
+    const colPrice = headers.findIndex(h => (h.includes("price") || h.includes("band")) && !h.includes("gmp") && !h.includes("listing"));
 
     const idxIpoSize = headers.findIndex(h => h.includes("ipo size") || (h.includes("size") && !h.includes("lot")));
     const colIpoSize = idxIpoSize !== -1 ? idxIpoSize : -1;
@@ -2510,14 +2492,11 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
     const idxOpen = headers.findIndex(h => h.includes("open"));
     const colOpen = idxOpen !== -1 ? idxOpen : -1;
 
-    const idxDate = headers.findIndex(h => h.includes("close") || h.includes("due") || h.includes("end") || h.includes("date"));
-    const colDate = idxDate !== -1 ? idxDate : 4;
+    const idxClose = headers.findIndex(h => /clos|due|end/.test(h));
+    const colDate = idxClose >= 0 ? idxClose : headers.indexOf("date");
 
     const idxBoa = headers.findIndex(h => h.includes("boa") || h.includes("allot"));
     const colBoa = idxBoa !== -1 ? idxBoa : -1;
-
-    const idxListing = headers.findIndex(h => h.includes("listing") || h.includes("est"));
-    const colListing = idxListing !== -1 ? idxListing : 3;
 
     const idxType = headers.findIndex(h => h.includes("type") || h.includes("board") || h.includes("category"));
     const colType = idxType !== -1 ? idxType : -1;
@@ -2540,33 +2519,11 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
       .trim();
     };
 
-    const formatOpenCloseWithGmp = (val) => {
-      const cleaned = cleanCellText(val);
-      if (cleaned === "-") return "-";
-      const m = cleaned.match(/^(.*?)\s+GMP:\s*(.+)$/i);
-      if (m) {
-        const dtPart = m[1].trim();
-        const gmpPart = m[2].trim().replace(/^₹\s*/, "");
-        return `${dtPart} (GMP: ₹${gmpPart})`;
-      }
-      return cleaned;
-    };
-
-    const parseGmpAmount = (gmpRaw) => {
-      const s = String(gmpRaw || "").replace(/\*/g, "").trim();
-      const m = s.match(/₹?\s*([+-]?\d+(?:,\d+)*(?:\.\d+)?)/);
-      return m ? ("₹" + m[1]) : cleanCellText(gmpRaw);
-    };
-
-    const formatRatingHtml = (val) => {
-      const raw = String(val || "").replace(/\*/g, "").trim();
-      if (!raw) return "-";
-      const fireCount = (raw.match(/\uD83D\uDD25/g) || []).length;
-      if (fireCount > 0) {
-        return Array(fireCount).fill("&#128293;").join(" ");
-      }
-      const cleaned = raw.replace(/\uFFFD/g, "").replace(/\s{2,}/g, " ").trim();
-      return cleaned ? escapeHtml(cleaned) : "-";
+    const cleanIpoField = val => cleanCellText(val).split(/\s*\(?\s*GMP\b/i)[0].trim() || "-";
+    const countFires = val => {
+      const raw = String(val ?? "").trim();
+      const icons = (raw.match(/\uD83D\uDD25/g) || []).length;
+      return icons || (/^\d+$/.test(raw) ? Number(raw) : 0);
     };
 
     const todayIstStr = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd");
@@ -2603,21 +2560,6 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
       return false;
     };
 
-    const parseGmpPercent = (gmpRaw, priceRaw) => {
-      const gmpStr = String(gmpRaw || "").trim();
-      const pctMatch = gmpStr.match(/([+-]?\d+(?:\.\d+)?)\s*%/);
-      if (pctMatch) return parseFloat(pctMatch[1]);
-
-      const gmpNumMatch = gmpStr.replace(/,/g, "").match(/([+-]?\d+(?:\.\d+)?)/);
-      const gmpNum = gmpNumMatch ? parseFloat(gmpNumMatch[1]) : NaN;
-      const priceNums = (String(priceRaw || "").replace(/,/g, "").match(/\d+(?:\.\d+)?/g) || []).map(Number).filter(n => !isNaN(n) && n > 0);
-      const priceNum = priceNums.length ? Math.max(...priceNums) : NaN;
-      if (!isNaN(gmpNum) && !isNaN(priceNum) && priceNum > 0) {
-        return (gmpNum / priceNum) * 100;
-      }
-      return !isNaN(gmpNum) ? gmpNum : 0;
-    };
-
     const isMainboard = (row) => {
       const typeStr = (colType !== -1 && colType < row.length ? String(row[colType] || "") : "").toLowerCase();
       const nameStr = (colCompany < row.length ? String(row[colCompany] || "") : "").toLowerCase();
@@ -2636,30 +2578,23 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
       const dateVal = colDate < row.length ? row[colDate] : "";
       const isClosingToday = isDateToday(dateVal);
       const isMain = isMainboard(row);
-      const gmpRaw = colGmp < row.length ? row[colGmp] : "";
-      const priceRaw = colPrice < row.length ? row[colPrice] : "";
-      const gmpPct = parseGmpPercent(gmpRaw, priceRaw);
-
-      if (isClosingToday && isMain && gmpPct >= 5) {
+      const fires = countFires(row[colRating]);
+      if (isClosingToday && isMain && fires >= 3) {
         qualifyingIpos.push({
-          company: company,
-          gmpAmount: parseGmpAmount(gmpRaw),
-          gmpPct: gmpPct.toFixed(1) + "%",
-          ratingHtml: colRating !== -1 && colRating < row.length ? formatRatingHtml(row[colRating]) : "-",
-          sub: colSub !== -1 && colSub < row.length ? cleanCellText(row[colSub]) : "-",
-          price: cleanCellText(priceRaw),
+          company,
+          sub: cleanIpoField(row[colSub]),
+          price: cleanIpoField(row[colPrice]),
           ipoSize: colIpoSize !== -1 && colIpoSize < row.length ? cleanCellText(row[colIpoSize]) : "-",
           lot: colLot !== -1 && colLot < row.length ? cleanCellText(row[colLot]) : "-",
-          openDate: colOpen !== -1 && colOpen < row.length ? formatOpenCloseWithGmp(row[colOpen]) : "-",
-          closeDate: formatOpenCloseWithGmp(dateVal),
+          openDate: colOpen !== -1 && colOpen < row.length ? cleanIpoField(row[colOpen]) : "-",
+          closeDate: cleanIpoField(dateVal),
           boaDate: colBoa !== -1 && colBoa < row.length ? cleanCellText(row[colBoa]) : "-",
-          listing: colListing < row.length ? cleanCellText(row[colListing]) : "-"
         });
       }
     }
 
     if (qualifyingIpos.length === 0) {
-      return "No qualifying Mainboard IPOs with >= 5% GMP closing today.";
+      return "No qualifying Mainboard IPOs with at least three fires closing today.";
     }
 
     let ipoCardsHtml = "";
@@ -2670,40 +2605,35 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
           <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
             <div style="font-size: 16px; font-weight: 800; color: #0f172a;">${escapeHtml(ipo.company)}</div>
             <div style="display: inline-block; background: #ecfdf5; border: 1px solid #a7f3d0; color: #059669; font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 14px;">
-              &#9650; ${escapeHtml(ipo.gmpPct)} GMP (${escapeHtml(ipo.gmpAmount)})
+              Subscription: ${escapeHtml(ipo.sub)}
             </div>
           </div>
           <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="font-size: 13px; line-height: 1.5;">
             <tr>
-              <td style="padding: 5px 6px 5px 0; color: #64748b; width: 33%;"><strong>Rating:</strong> <span style="color: #1e293b;">${ipo.ratingHtml}</span></td>
-              <td style="padding: 5px 6px 5px 0; color: #64748b; width: 33%;"><strong>Sub:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.sub)}</span></td>
               <td style="padding: 5px 0; color: #64748b; width: 34%;"><strong>Price (&#8377;):</strong> <span style="color: #1e293b;">${escapeHtml(ipo.price)}</span></td>
-            </tr>
-            <tr>
               <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>IPO Size:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.ipoSize)}</span></td>
               <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>Lot:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.lot)}</span></td>
-              <td style="padding: 5px 0; color: #64748b;"><strong>BOA Dt:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.boaDate)}</span></td>
             </tr>
             <tr>
+              <td style="padding: 5px 0; color: #64748b;"><strong>BOA Dt:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.boaDate)}</span></td>
               <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>Open:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.openDate)}</span></td>
               <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>Close:</strong> <span style="color: #dc2626; font-weight: 700;">${escapeHtml(ipo.closeDate)}</span></td>
-              <td style="padding: 5px 0; color: #64748b;"><strong>Listing:</strong> <span style="color: #059669; font-weight: 700;">${escapeHtml(ipo.listing)}</span></td>
             </tr>
           </table>
         </div>
       `;
     });
 
-    const emailSubject = "Live GMP Price Alert - Mainboard IPOs Closing Today";
+    const emailSubject = "IPO Subscription Alert - Mainboard IPOs Closing Today";
     const emailBody = `
       <p style="font-size: 14px; color: #334155; line-height: 1.6; margin-top: 0; margin-bottom: 18px;">
-        Qualifying issues with Grey Market Premium &ge; 5% are listed below:
+        Mainboard IPOs closing today with a rating of at least three fires are shown below.
       </p>
 
       ${ipoCardsHtml}
 
       <div style="background-color: #f8fafc; border-left: 4px solid #7953a5; padding: 12px 14px; border-radius: 6px; margin: 18px 0; font-size: 12px; color: #475569; line-height: 1.5;">
-        <strong>Reference:</strong> Rates retrieved live from <em>investorgain.com</em>.
+        <strong>Reference:</strong> Subscription data from <em>investorgain.com</em>.
       </div>
 
       <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 22px; font-size: 13px; color: #475569;">
@@ -2712,8 +2642,8 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
       </div>
     `;
 
-    if (!backendServices.sendMail(emailSubject, activeEmails.join(","), emailBody, null, null, false, null, { replyToAllManagers: true })) return "Error - Failed to send the Live GMP Price Alert.";
-    return "Success: Sent Live GMP Price Alert for " + qualifyingIpos.length + " IPOs to " + activeEmails.length + " active user(s).";
+    if (!backendServices.sendMail(emailSubject, activeEmails.join(","), emailBody, null, null, false, null, { replyToAllManagers: true })) return "Error - Failed to send the IPO Subscription Alert.";
+    return "Success: Sent IPO Subscription Alert for " + qualifyingIpos.length + " IPOs to " + activeEmails.length + " active user(s).";
   } catch (err) {
     return "Error: " + (err.message || err);
   }
@@ -2809,7 +2739,7 @@ backendServices.sendDailyTaskReminders = function sendDailyTaskReminders(allowed
 
       const emailSubject = "Daily Plan My Day Briefing";
       const emailBody = `
-        <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; max-width: 650px; margin: 0 auto; color: #334155; line-height: 1.5;">
+        <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 650px; margin: 0 auto; color: #334155; line-height: 1.5;">
           <div style="background: linear-gradient(135deg, #312e81 0%, #603884 50%, #7953a5 100%); padding: 24px; border-radius: 8px 8px 0 0; color: #ffffff; text-align: center;">
             <h2 style="margin: 0; font-size: 20px; font-weight: 700;">Daily Plan My Day Briefing</h2>
             <p style="margin: 6px 0 0; font-size: 13px; opacity: 0.9;">${escapeHtml(getDynamicAppTitle())}</p>
@@ -2984,7 +2914,7 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
   const endFmt = Utilities.formatDate(new Date(endTs), tz, "dd MMM yyyy, hh:mm a");
 
   const body = `
-    <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+    <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
       <h3 style="margin-top:0; color:#4338ca; font-size:18px;">${milestoneTitle}</h3>
       <p style="font-size:14px; color:#475569;">${milestoneMessage}</p>
       <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin:20px 0; font-size:13.5px;">
@@ -3337,7 +3267,7 @@ backendServices.sendNonAuctionUpdateEmails = function sendNonAuctionUpdateEmails
     const ccEmail = isActive ? mgrRecipients.join(",") : null;
     if (!toEmail) return;
 
-    const bodyHtml = `<div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b;">
+    const bodyHtml = `<div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b;">
       <p>Hello ${escapeHtml(isActive ? ownerName : "Manager")},</p>
       <p>The Non-Auction Chit <strong>${escapeHtml(task.organiser || "")}</strong> has been updated by <strong>${escapeHtml(actorName)}</strong> for sheet(s): <strong>${escapeHtml([...sheetSet].join(", "))}</strong>.</p>
       ${changesList.length ? `<ul>${changesList.join("")}</ul>` : ""}
