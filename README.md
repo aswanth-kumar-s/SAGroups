@@ -81,3 +81,13 @@ Use Asia/Kolkata for the project and timers. Install one trigger per handler. Re
 For January through November, assignZeros recalculates changed parties and saves the closing balance as the next existing month's opening balance when automatic carry-forward applies. Manual balances are preserved. On December 28 it fills missing entries only. On December 31 resetSheets carries December's balance into January.
 
 Allow separate time windows for dependent jobs. The Manager Portal can run either alert check on demand. Annual reset is scheduled only.
+
+## PIN upgrade and session cache
+
+1. Restrict project and workbook access. Back up Users in a private location and verify that it can be restored. Pause user edits and sign-ins during migration.
+2. Deploy WebPageAndTriggerHandler.gs and WebPage.html together. Retire older deployments that still write legacy hashes. Confirm sign-in before proceeding.
+3. Add TempPinMigration.gs in the editor. Run `previewPinMigration_`. Check the counts against Users. Resolve any flagged row numbers first. Unknown formats, malformed history and formula-backed credentials require review. Never post PINs or hashes in logs.
+4. Run `applyPinMigration_` once. This activates PIN2 for new credentials and wraps existing SHA-256 verifiers and history with HMAC-SHA-256. Store PIN_PEPPER_V2 and PIN_KEY_CHECK_V2 securely outside the project and away from the sheet backup. Never regenerate them for protected records.
+5. Preview again. Expect zero pending current and history cells. Test sign-in and PIN changes with a test account. Remove TempPinMigration.gs from the editor. If execution stopped partway through, retain both properties, repeat preview and resume apply. Writes are per cell. Do not revert to a server that cannot read PIN2. For recovery, restore the matching keys and only affected cells after checking for newer changes.
+
+A valid login refreshes App Details, with cached settings available if the sheet read fails. Other requests use a five-minute cache. Logout clears client account data and invalidates server App Details and summary caches when the active token is revoked. Old summary entries expire naturally. Remember Me and theme preferences remain. Timing tests use local mocks, so measure real execution times in Apps Script before setting latency targets.

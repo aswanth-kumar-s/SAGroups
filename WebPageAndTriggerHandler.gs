@@ -280,8 +280,8 @@ function requireAuthSession(tokenOrObj, options = {}) {
 */
 backendServices.revokeAuthSession = function revokeAuthSession(token) {
   const identity = backendServices.getCurrentSessionIdentity(token);
-  if (!identity) return;
-  withScriptLock(() => {
+  if (!identity) return false;
+  return withScriptLock(() => {
     const props = PropertiesService.getScriptProperties();
     if (props.getProperty(identity.sessionKey) !== identity.jti) return;
     props.deleteProperty(identity.sessionKey);
@@ -291,6 +291,7 @@ backendServices.revokeAuthSession = function revokeAuthSession(token) {
       userProps.deleteProperty("userRole");
       userProps.deleteProperty("userRoleIsUser");
     }
+    return true;
   });
 };
 
@@ -2897,11 +2898,11 @@ function saveNewUser(data) {
         const sheetRow = existingUserIndex + 1;
         const uuid = String(existingRow[cols.uuidCol] || Utilities.getUuid()).trim();
         const stored = String(existingRow[cols.pinCol] || "");
-        if (cleanPinStr && (backendServices.isPreviouslyUsedPin(cleanPinStr, uuid, existingRow, cols) || stored && (constantTimeEquals(stored, computeSha256Hex(cleanPinStr + uuid)) || constantTimeEquals(backendServices.decryptValue(stored), cleanPinStr)))) {
+        if (cleanPinStr && (backendServices.isPreviouslyUsedPin(cleanPinStr, uuid, existingRow, cols) || stored && (backendServices.pinDigestMatches(stored, computeSha256Hex(cleanPinStr + uuid)) || constantTimeEquals(backendServices.decryptValue(stored), cleanPinStr)))) {
           return "Error - Choose a PIN that differs from your current and last three PINs.";
         }
         if (cleanPinStr) backendServices.writeOldPinHistory(usersSheet, sheetRow, cols, existingRow, uuid);
-        const encryptedPIN = cleanPinStr ? computeSha256Hex(cleanPinStr + uuid) : "";
+        const encryptedPIN = cleanPinStr ? backendServices.newPinHash(cleanPinStr, uuid) : "";
         usersSheet.getRange(sheetRow, cols.nameCol + 1).setValue(backendServices.encryptValue(userName));
         usersSheet.getRange(sheetRow, cols.emailCol + 1).setValue(backendServices.encryptValue(cleanNewUserEmail));
         usersSheet.getRange(sheetRow, cols.managerViewCol + 1).setValue(backendServices.encryptValue(managersList.join(", ")));
@@ -2951,7 +2952,7 @@ function saveNewUser(data) {
     const moduleAccessStr = normalizedMods.length > 0 ? normalizedMods.join(";") : "";
 
     const uuid = Utilities.getUuid().replace(/-/g, "");
-    const encryptedPIN = cleanPinStr ? computeSha256Hex(cleanPinStr + uuid) : "";
+    const encryptedPIN = cleanPinStr ? backendServices.newPinHash(cleanPinStr, uuid) : "";
     const effCols = cols;
     const identityEmail = sharing.shared ? uuid + "@inactive.portal.invalid" : cleanNewUserEmail;
 
@@ -3089,24 +3090,48 @@ backendServices.sendRegistrationWelcome = function sendRegistrationWelcome(statu
 /**
 * Updates a user's PIN or profile details after verifying either an active session + current PIN or a valid OTP.
 */
+backendServices.pinKey = function(required) {
+  const props = PropertiesService.getScriptProperties();
+  const key = props.getProperty("PIN_PEPPER_V2");
+  const check = props.getProperty("PIN_KEY_CHECK_V2");
+  if (!key && !check && !required) return "";
+  if (!key || !check || computeSha256Hex(key) !== check) throw new Error("PIN key unavailable. Restore the original Script Properties.");
+  return key;
+};
+
+backendServices.protectPinDigest = function(digest, key) {
+  return key && /^[a-f0-9]{64}$/i.test(digest)
+    ? "PIN2$" + computeHmacSha256Hex("pin-v2|" + digest.toLowerCase(), key) : digest;
+};
+
+backendServices.newPinHash = function(pin, uuid) {
+  return backendServices.protectPinDigest(computeSha256Hex(pin + uuid), backendServices.pinKey(false));
+};
+
+backendServices.pinDigestMatches = function(stored, digest) {
+  const key = String(stored).startsWith("PIN2$") ? backendServices.pinKey(true) : "";
+  return constantTimeEquals(stored, backendServices.protectPinDigest(digest, key));
+};
+
 backendServices.readOldPinHashes = function readOldPinHashes(value) {
   try {
     const entries = JSON.parse(String(value || "[]"));
-    return Array.isArray(entries) ? entries.filter(entry => typeof entry === "string" && /^[a-f0-9]{64}$/i.test(entry)).slice(0, 3) : [];
+    return Array.isArray(entries) ? entries.filter(entry => typeof entry === "string" && /^(?:PIN2\$)?[a-f0-9]{64}$/i.test(entry)).slice(0, 3) : [];
   } catch (error) { return []; }
 };
 
 backendServices.isPreviouslyUsedPin = function isPreviouslyUsedPin(pin, uuid, row, cols) {
   const hash = computeSha256Hex(pin + uuid);
-  return backendServices.readOldPinHashes(row[cols.oldPinsCol]).some(previous => constantTimeEquals(previous, hash));
+  return backendServices.readOldPinHashes(row[cols.oldPinsCol]).some(previous => backendServices.pinDigestMatches(previous, hash));
 };
 
 backendServices.writeOldPinHistory = function writeOldPinHistory(sheet, rowNumber, cols, row, uuid) {
   if (cols.oldPinsCol < 0) return;
   const previous = String(row[cols.pinCol] || "").trim();
-  const legacy = /^[a-f0-9]{64}$/i.test(previous) ? "" : backendServices.decryptValue(previous);
-  const hash = /^[a-f0-9]{64}$/i.test(previous) ? previous : (/^\d{4,6}$/.test(legacy) ? computeSha256Hex(legacy + uuid) : "");
-  const hashes = [...new Set([hash, ...backendServices.readOldPinHashes(row[cols.oldPinsCol])].filter(Boolean))].slice(0, 3);
+  const legacy = /^(?:PIN2\$)?[a-f0-9]{64}$/i.test(previous) ? "" : backendServices.decryptValue(previous);
+  const hash = /^(?:PIN2\$)?[a-f0-9]{64}$/i.test(previous) ? previous : (/^\d{4,6}$/.test(legacy) ? computeSha256Hex(legacy + uuid) : "");
+  const key = backendServices.pinKey(false);
+  const hashes = [...new Set([hash, ...backendServices.readOldPinHashes(row[cols.oldPinsCol])].filter(Boolean).map(h => backendServices.protectPinDigest(h, key)))].slice(0, 3);
   sheet.getRange(rowNumber, cols.oldPinsCol + 1).setValue(backendServices.encryptValue(JSON.stringify(hashes)));
 };
 
@@ -3186,13 +3211,14 @@ function saveUserDetails(data) {
     if (newPinErr) return newPinErr;
     const otpRes = hasOtp ? backendServices.verifyEmailOtpCode(targetUserEmail, userData.loggeduserotp, "pin_reset", true) : null;
     if (otpRes && !otpRes.ok) return otpRes.message;
-    const encryptedPIN = computeSha256Hex(cleanNewPin + uuid);
+    const encryptedPIN = backendServices.newPinHash(cleanNewPin, uuid);
     const existingPinStr = String(oldPin !== undefined && oldPin !== null ? oldPin : "").trim();
 
     if (hasOldPin) {
       const inputOldPin = String(userData.loggeduseroldpin).trim();
       const encryptedInputOldPin = computeSha256Hex(inputOldPin + uuid);
-      const isOldMatch = constantTimeEquals(existingPinStr, encryptedInputOldPin) ||
+      if (!/^\d{4,6}$/.test(inputOldPin)) return "Error - Current PIN is incorrect";
+      const isOldMatch = backendServices.pinDigestMatches(existingPinStr, encryptedInputOldPin) ||
       constantTimeEquals(existingPinStr, inputOldPin) ||
       constantTimeEquals(backendServices.decryptValue(existingPinStr), inputOldPin);
       if (!isOldMatch) {
@@ -3201,7 +3227,7 @@ function saveUserDetails(data) {
     }
 
     const isSameAsExisting = Boolean(existingPinStr) && (
-      constantTimeEquals(existingPinStr, encryptedPIN) ||
+      backendServices.pinDigestMatches(existingPinStr, computeSha256Hex(cleanNewPin + uuid)) ||
       constantTimeEquals(existingPinStr, cleanNewPin) ||
       constantTimeEquals(backendServices.decryptValue(existingPinStr), cleanNewPin)
     );
@@ -3424,7 +3450,7 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
 
   if (!cleanId) return { success: false, message: "Please enter your username or email." };
   if (!cleanPin || cleanPin.length < 4) return { success: false, message: "Please enter a valid PIN (at least 4 digits)." };
-  if (cleanPin.length > 32) return { success: false, message: "Error - Invalid PIN entered." };
+  if (!/^\d{4,32}$/.test(cleanPin)) return { success: false, message: "Error - Invalid PIN entered." };
 
   const uSheet = backendServices.getUsersSheet();
   if (!uSheet) {
@@ -3539,6 +3565,8 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
       const storedStr = String(storedPIN).trim();
       if (storedStr.includes("GMT") || /^\d{4}[-/]\d{1,2}[-/]\d{1,2}/.test(storedStr)) continue;
 
+      const pinKey = storedStr.startsWith("PIN2$") ? backendServices.pinKey(true) : "";
+      const digestMatches = digest => constantTimeEquals(storedStr, backendServices.protectPinDigest(digest, pinKey));
       const sha256WithUuid = computeSha256Hex(cleanPin + uuid);
       const sha256WithStrippedUuid = computeSha256Hex(cleanPin + uuid.replace(/-/g, ""));
       const sha256Plain = computeSha256Hex(cleanPin);
@@ -3562,10 +3590,10 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
       } catch (e) {}
 
       let isEmailSaltMatch = false;
-      if (uEmail && !constantTimeEquals(storedStr, sha256WithUuid)) {
+      if (uEmail && !digestMatches(sha256WithUuid)) {
         const aliases = [uEmail, ...backendServices.legacyPinEmails(props, backendServices.legacyPinEmailKey(uuid))];
-        isEmailSaltMatch = aliases.some(email => constantTimeEquals(storedStr, computeSha256Hex(cleanPin + email)) ||
-          constantTimeEquals(storedStr, computeSha256Hex(cleanPin + email.split("@")[0])));
+        isEmailSaltMatch = aliases.some(email => digestMatches(computeSha256Hex(cleanPin + email)) ||
+          digestMatches(computeSha256Hex(cleanPin + email.split("@")[0])));
       }
 
       let isMd5Match = false;
@@ -3575,9 +3603,9 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
         if (constantTimeEquals(storedStr, md5Uuid) || constantTimeEquals(storedStr, md5Plain)) isMd5Match = true;
       } catch (e) {}
 
-      pinMatches = constantTimeEquals(storedStr, sha256WithUuid) ||
-      constantTimeEquals(storedStr, sha256WithStrippedUuid) ||
-      constantTimeEquals(storedStr, sha256Plain) ||
+      pinMatches = digestMatches(sha256WithUuid) ||
+      digestMatches(sha256WithStrippedUuid) ||
+      digestMatches(sha256Plain) ||
       isPlaintextMatch ||
       isNumericPlaintextMatch ||
       isLegacyCipherMatch ||
@@ -3590,7 +3618,7 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
         authenticatedRow = r;
         authenticatedPinCol = cellObj.col;
         authenticatedStoredStr = storedStr;
-        authenticatedSha256WithUuid = sha256WithUuid;
+        authenticatedSha256WithUuid = backendServices.protectPinDigest(sha256WithUuid, pinKey || backendServices.pinKey(false));
         break;
       }
     }
@@ -3661,7 +3689,9 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
   if (storedStr !== sha256WithUuid) {
     try {
       const targetPinCol = authenticatedPinCol !== -1 ? authenticatedPinCol : userCols.pinCol;
-      backendServices.getUsersSheet().getRange(userRowIndex + 2, targetPinCol + 1).setValue(sha256WithUuid);
+      const cell = backendServices.getUsersSheet().getRange(userRowIndex + 2, targetPinCol + 1);
+      if (String(cell.getValues()[0][0]).trim() !== storedStr) throw new Error("PIN changed");
+      cell.setValue(sha256WithUuid);
       const oldSaltKey = backendServices.legacyPinEmailKey(String(userRow[userCols.uuidCol] || ""));
       if (oldSaltKey) props.deleteProperty(oldSaltKey);
     } catch (upgradeErr) {}
@@ -3669,6 +3699,7 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
 
   const userRoleStr = String(userRow[roleCol] || "User").trim();
   const isPrivileged = (userRoleStr === "Manager" || userRoleStr === "Admin");
+  const loginConfig = backendServices.getAppDetailsConfig(true);
   const maintWindow = checkIsUnderMaintenance();
   const isMaintenanceActive = maintWindow.isUnderMaintenance;
 
@@ -3826,6 +3857,7 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
   return {
     success: true,
     sessionToken: sessionToken,
+    publicConfig: buildPublicAppConfig(loginConfig),
     message: "Success - Logging in",
     user: safeProfile,
     userNames: uniqueNameSet,
@@ -3844,7 +3876,7 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
 * Revokes the active session token and clears stored session state on logout.
 */
 function logoutUser(authToken) {
-  backendServices.revokeAuthSession(authToken);
+  if (backendServices.revokeAuthSession(authToken)) clearAppDetailsCache_();
   return "Success - Logged out";
 }
 
@@ -3878,7 +3910,7 @@ function validateUser(value) {
   const storedPIN = userRow[cols.pinCol];
   const encryptedPIN = computeSha256Hex(String(parsed && parsed.pin ? parsed.pin : parsed) + uuid);
 
-  return constantTimeEquals(storedPIN, encryptedPIN)
+  return backendServices.pinDigestMatches(storedPIN, encryptedPIN)
   ? "Success - Logging in"
   : "Error - Invalid PIN";
 }
@@ -11539,7 +11571,7 @@ backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaint
         else sheet.appendRow(["appScheduledMaintanenceDate", maintStr]);
       }
       executionCache.appDetailsConfig = null;
-      try { CacheService.getScriptCache().remove("app_details_config_v3"); } catch (cErr) {}
+      try { CacheService.getScriptCache().remove("app_details_config_v4"); } catch (cErr) {}
     } catch (mErr) {}
 
     const actorDisplay = actorEmail ? (backendServices.getUserNameByEmail(actorEmail) || String(actorEmail).split("@")[0]) : "Unknown / Unauthenticated";
@@ -11582,11 +11614,11 @@ backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaint
 /**
 * Loads and caches key-value application settings including maintenance window state.
 */
-backendServices.getAppDetailsConfig = function getAppDetailsConfig() {
-  if (executionCache.appDetailsConfig) return executionCache.appDetailsConfig;
-  const cacheKey = "app_details_config_v3";
+backendServices.getAppDetailsConfig = function getAppDetailsConfig(refresh) {
+  if (!refresh && executionCache.appDetailsConfig) return executionCache.appDetailsConfig;
+  const cacheKey = "app_details_config_v4";
   try {
-    const cached = CacheService.getScriptCache().get(cacheKey);
+    const cached = !refresh && CacheService.getScriptCache().get(cacheKey);
     if (cached) {
       const parsed = JSON.parse(cached);
       if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 2 &&
@@ -11611,6 +11643,10 @@ backendServices.getAppDetailsConfig = function getAppDetailsConfig() {
           const v = String(backendServices.decryptValue(String(rawV)) || rawV).trim();
           if (k) {
             config[k] = v;
+            if (/^app[ _-]?version$/i.test(k)) {
+              config.appVersion = typeof rawV === "number"
+                ? sheet.getRange(i + 1, cols.valIdx + 1).getDisplayValue().trim() : v;
+            }
             hasSheetEntries = true;
           }
         }
@@ -11625,11 +11661,12 @@ backendServices.getAppDetailsConfig = function getAppDetailsConfig() {
 
     if (hasSheetEntries) {
       try {
-        CacheService.getScriptCache().put(cacheKey, JSON.stringify(config), 21600);
+        CacheService.getScriptCache().put(cacheKey, JSON.stringify(config), 300);
       } catch (cErr) {}
     }
   } catch (err) {}
 
+  if (refresh && !hasSheetEntries) return backendServices.getAppDetailsConfig();
   executionCache.appDetailsConfig = config;
   return config;
 };
@@ -11642,7 +11679,7 @@ backendServices.getCachedAppDetailsConfigOnly = function getCachedAppDetailsConf
     return executionCache.appDetailsConfig;
   }
   try {
-    const cached = CacheService.getScriptCache().get("app_details_config_v3");
+    const cached = CacheService.getScriptCache().get("app_details_config_v4");
     if (cached) {
       const parsed = JSON.parse(cached);
       if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 2 &&
@@ -11967,7 +12004,7 @@ function clearAppDetailsCache_(clearUrlDiscovery = false) {
       try { PropertiesService.getScriptProperties().deleteProperty("AUTO_DISCOVERED_APP_DETAILS_SPREADSHEET_URL"); } catch (pErr2) {}
     }
     const sc = CacheService.getScriptCache();
-    const keysToRemove = ["app_details_config_v3", "app_details_config"];
+    const keysToRemove = ["app_details_config_v4", "app_details_config_v3", "app_details_config"];
     if (clearUrlDiscovery) {
       keysToRemove.push("wb_url_finance", "wb_url_gold", "wb_url_ceremony", "wb_url_tasks", "wb_url_base", "liveGoldPrice", "liveSilverPrice");
     }

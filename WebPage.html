@@ -15853,6 +15853,11 @@
                   pinInput.focus();
               }
               if (resObj && (resObj.success || (typeof resObj.message === "string" && resObj.message.toLowerCase().includes("success")))) {
+                  if (resObj.publicConfig) {
+                      Object.assign(APP_CONFIG, resObj.publicConfig);
+                      publicAppConfigReady = true;
+                      applyAppConfigToUI(resObj.publicConfig);
+                  }
                   window.appAuthEpoch = (window.appAuthEpoch || 1) + 1;
                   AUTH_SESSION_TOKEN = resObj.sessionToken || "";
                   const warnInBackground = document.hidden || backgroundEpoch !== window.portalBackgroundEpoch;
@@ -26618,7 +26623,7 @@
           const authEpochAtStart = window.appAuthEpoch;
           google.script.run
               .withSuccessHandler((cfg) => {
-                  if (!cfg || typeof cfg !== "object") return;
+                  if (!cfg || typeof cfg !== "object" || authEpochAtStart !== window.appAuthEpoch || IS_LOGGED_IN) return;
                   const wasUnderMaintenance = Boolean(APP_CONFIG.isUnderMaintenance || window.maintenanceActive);
                   Object.assign(APP_CONFIG, cfg);
                   publicAppConfigReady = true;
@@ -28258,6 +28263,7 @@
           window.pendingReopenToken = "";
           window.financeChanged = false;
           clearClientCache();
+          window.allCeremonyData = null;
           clearRetiredBrowserStorage();
           APP_USER_DATA = [];
           APP_USER_NAMES = [];

@@ -24,7 +24,7 @@ function run(name, test) {
 
 function fakeSheet(rows, stats) {
     return {
-        getDataRange: () => ({ getValues: () => {
+        getDataRange: () => ({ getFormulas: () => rows.map(r => r.map((_,i) => r.formula && i === 6 ? "=1" : "")), getValues: () => {
             if (stats) stats.reads++;
             return rows;
         } }),
@@ -39,6 +39,7 @@ function fakeSheet(rows, stats) {
         insertColumnAfter: column => rows.forEach(row => row.splice(column, 0, "")),
         deleteColumn: column => rows.forEach(row => row.splice(column - 1, 1)),
         getRange: (row, column, rowCount = 1, colCount = 1) => ({
+            getFormulas: () => [[]],
             getValues: () => Array.from({ length: rowCount }, (_, index) => (rows[row + index - 1] || []).slice(column - 1, column - 1 + colCount)),
             setValues: values => {
                 if (stats) stats.writes++;
@@ -92,10 +93,12 @@ function makeServer({ projectUserIdentities = false } = {}) {
         CacheService: { getScriptCache: () => ({
             get: key => cache.get(key),
             put: (key, value) => cache.set(key, value),
+            removeAll: keys => keys.forEach(key => cache.delete(key)),
             remove: key => cache.delete(key)
         }), getUserCache: () => ({
             get: key => cache.get(key),
             put: (key, value) => cache.set(key, value),
+            removeAll: keys => keys.forEach(key => cache.delete(key)),
             remove: key => cache.delete(key)
         }) },
         PropertiesService: { getUserProperties: () => ({
@@ -152,6 +155,8 @@ function makeServer({ projectUserIdentities = false } = {}) {
     const sheetEncode = context.backendServices.encryptValue;
     const sheetDecode = context.backendServices.decryptValue;
     const projectUsers = context.backendServices.decryptUsersMatrix;
+    context.realConfig = context.backendServices.getAppDetailsConfig;
+    context.realInvalidate = context.invalidateSummaryCache_;
     Object.assign(context.backendServices, {
         getAppDetailsConfig: () => config,
         getUsersSheet: () => sheet,
@@ -1050,9 +1055,17 @@ run("a new sign-in replaces only the previous session for the same account", () 
     assert.equal(context.isCurrentLoginSession(old), false);
     assert.equal(context.backendServices.verifyAuthSession(old), null);
     assert.equal(context.isCurrentLoginSession(other), true);
+    const cache = context.CacheService.getScriptCache();
+    context.invalidateSummaryCache_ = context.realInvalidate;
+    cache.put("app_details_config_v4", "cached");
+    cache.put("summary_cache_epoch", "old");
     context.logoutUser(old);
+    assert.equal(cache.get("app_details_config_v4"), "cached");
     assert.equal(context.isCurrentLoginSession(current), true);
     context.logoutUser(current);
+    assert.equal(cache.get("app_details_config_v4"), undefined);
+    assert.notEqual(cache.get("summary_cache_epoch"), "old");
+    assert(context.isCurrentLoginSession(other));
     assert.equal(context.isCurrentLoginSession(current), false);
 });
 
@@ -1583,6 +1596,67 @@ run("changing an email reveals a required signup-style OTP field before save", (
         browser.resetInlineEmailCode(mode);
         assert(panel.hidden && !code.required && !code.value);
     }
+});
+
+run("login config bypasses stale cache and preserves the displayed version", () => {
+    const {context:c} = makeServer();
+    const b = c.backendServices;
+    b.getAppDetailsConfig = c.realConfig;
+    const cache = c.CacheService.getScriptCache();
+    cache.put("app_details_config_v4", JSON.stringify({appName:"QA", appVersion:"pre-prod", allowSignup:"Yes"}));
+    assert.equal(b.getAppDetailsConfig().appVersion, "pre-prod");
+    b.getAppDetailsSheet = () => ({
+        getDataRange: () => ({getValues: () => [["Key","Value"],["App Version",2],["appName","QA"],["allowSignup","Yes"]]}),
+        getRange: () => ({getDisplayValue: () => "2.0"})
+    });
+    assert.equal(b.getAppDetailsConfig(true).appVersion, "2.0");
+    assert.equal(JSON.parse(cache.get("app_details_config_v4")).appVersion, "2.0");
+    b.getAppDetailsSheet = () => { throw new Error("offline"); };
+    assert.equal(b.getAppDetailsConfig(true).appVersion, "2.0");
+});
+
+run("PIN migration previews, blocks unsafe rows, protects history and survives retries", () => {
+    const {context:c, users, properties} = makeServer({projectUserIdentities:true});
+    const b = c.backendServices;
+    new vm.Script(read("TempPinMigration.gs")).runInContext(c);
+    c.SpreadsheetApp = {flush() {}};
+    users[0] = [...headers, "Old PINs"];
+    const hash = pin => c.computeSha256Hex(pin + "salt");
+    users.push(["Owner","owner@example.test","","Active","User","salt",hash("4829"),new Date(),"","manager@example.test","Finance","","","",JSON.stringify([hash("7392")])]);
+    const original = JSON.stringify(users);
+    assert.equal(c.previewPinMigration_().current, 1);
+    assert.equal(JSON.stringify(users), original);
+    assert(!properties.has("PIN_PEPPER_V2"));
+    users[1][14] = "invalid";
+    assert.throws(() => c.applyPinMigration_(), /Review/);
+    users[1][14] = JSON.stringify([hash("7392")]);
+    users[1].formula = true;
+    assert.throws(() => c.applyPinMigration_(), /Review/);
+    delete users[1].formula;
+    assert.equal(c.applyPinMigration_().history, 1);
+    const protectedPin = users[1][6];
+    assert.match(protectedPin, /^PIN2\$[0-9a-f]{64}$/);
+    assert(!users[1][14].includes(hash("7392")));
+    assert.equal(c.applyPinMigration_().current, 0);
+    let reads = 0;
+    b.getAppDetailsConfig = refresh => ({appName:"QA", appVersion:refresh ? String(++reads) : "pre-prod",pinExpiryDays:"30"});
+    assert(!c.loginUser("owner@example.test","8471").success);
+    assert.equal(reads, 0);
+    for (const v of ["1","2"]) {
+        const res = c.loginUser("owner@example.test","4829");
+        assert(res.success, res.message);
+        assert.equal(res.publicConfig.appVersion, v);
+        assert.equal(users[1][6], protectedPin);
+    }
+    c.requireAuthSession = () => ({email:"owner@example.test", roleLower:"user"});
+    const change = pin => c.saveUserDetails(JSON.stringify({loggeduseroldpin:"4829", loggeduserpin:pin}));
+    assert.match(change("7392"), /last three/);
+    assert.match(change("6174"), /^Success/);
+    assert.equal(JSON.parse(users[1][14])[0], protectedPin);
+    assert.equal(users[1][6], b.newPinHash("6174","salt"));
+    properties.delete("PIN_PEPPER_V2");
+    assert.throws(() => c.applyPinMigration_(), /key unavailable/);
+    assert(!c.loginUser("owner@example.test","6174").success);
 });
 
 run("PIN history stores only the previous three PIN hashes and rejects reuse", () => {
