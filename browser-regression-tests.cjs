@@ -883,7 +883,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             const figures = [...dashboardCard.children, ...homeGold.querySelectorAll(".market-price, dt"), ...homeSilver.querySelectorAll(".market-price")];
             const sharedType = new Set(figures.map(figure => getComputedStyle(figure).fontSize)).size === 1 &&
                 [...figures, document.body, document.getElementById("account-name"), document.getElementById("modal-title")]
-                    .every(element => getComputedStyle(element).fontFamily.includes("Plus Jakarta Sans"));
+                    .every(element => getComputedStyle(element).fontFamily.includes("Google Sans"));
             APP_USER_DATA[1] = "owner@example.test";
             showTasksSummaryModal();
             await Promise.resolve();
@@ -1175,10 +1175,10 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             applyAppConfigToUI({ appLogoUrl: "" });
             const imports = [...document.querySelectorAll('link[rel="stylesheet"][href]')].map(link => new URL(link.href));
             const googleFonts = imports.length === 2 && imports.every(url => url.origin === "https://fonts.googleapis.com") &&
-                imports.some(url => url.searchParams.get("family") === "Plus Jakarta Sans:wght@400..800") &&
+                imports.some(url => url.searchParams.get("family") === "Google Sans:wght@400..700") &&
                 imports.some(url => url.searchParams.get("family") === "Material Icons");
             results.textContent = JSON.stringify([[label + details, passed], [label + " with compact branding", brandIsProminent],
-                ["Plus Jakarta Sans and Material Icons use only the official Google Fonts stylesheets", googleFonts],
+                ["Google Sans and Material Icons use only the official Google Fonts stylesheets", googleFonts],
                 ["Contact Us uses one icon beside the theme control", supportAligned],
                 ["Profile and user forms keep their sections and readable labels", formsAreGrouped && readableControls],
                 ["Table actions use purple text with no fill and a divider", textActions], ["Login controls have clear hierarchy", loginStyle],
@@ -1237,7 +1237,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 ["Login Silver cards render the five sample weights and price changes", loginSilverCards],
                 ["Silver weight and Gold purity headings share the gold accent", matchingRateHeadings],
                 ["Home Gold and Silver share the card layout and price changes", Boolean(sharedGold && sameSilverBackground)],
-                ["App text, headings, fields, and prices use Plus Jakarta Sans", Boolean(sharedType)],
+                ["App text, headings, fields, and prices use Google Sans", Boolean(sharedType)],
                 ["PIN eye and slash stay centered when visibility changes", Boolean(revealed && restoredMask && centeredEye)],
                 ["Finance choices are transparent until selected and reset when removed" + (financeStates.every(Boolean) ? "" : " (" + financeStates.join(", ") + ")"), financeStates.every(Boolean)]]);
             document.body.appendChild(results);
@@ -1320,6 +1320,7 @@ function buildSessionFixture() {
           window.nonAuctionRawData = rows;
           showNonAuctionChitOverview(null, true);
           results.push(["Non-Auction Chit Overview first column centered", centered("non-auction-overview-table")]);
+          results.push(["Google Sans is the primary body font", getComputedStyle(document.body).fontFamily.split(",")[0].includes("Google Sans")]);
           const modalBody = document.querySelector("#modal .modal-body");
           for (const kind of ["OPEN", "OVERDUE"]) {
             showTasksSummaryModal(kind);

@@ -14,7 +14,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Portal</title>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400..800&amp;display=swap" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400..700&amp;display=swap" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons" />
 
     <script>
@@ -132,7 +132,7 @@
         --sticky-bg: #121e30;
         --sticky-header-bg: #1b2d46;
         --glass-blur: blur(12px) saturate(135%);
-        --font-main: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
+        --font-main: "Google Sans", "Segoe UI", system-ui, sans-serif;
         --transition-fast: 0.18s cubic-bezier(0.16, 1, 0.3, 1);
         --transition-smooth: 0.28s cubic-bezier(0.16, 1, 0.3, 1);
         --border-radius-sm: 15px;
@@ -8019,9 +8019,6 @@
         .navbar .brand-crest [hidden] { display: none !important; }
         #navbar-brand-title, #navbar-brand-title .app-name-display {
           font-size: clamp(17px, 2.2vw, 20px) !important;
-        }
-        :root[data-theme] body .dashboard-card:has(#card-chit-paid) .card-icon-wrap {
-          box-shadow: 0 0 14px 2px var(--card-accent-glow) !important;
         }
         :root[data-theme="dark"] body .dashboard-card::before { opacity: .5; }
         :root[data-theme="dark"] body .dashboard-card .card-icon-wrap {
@@ -16932,7 +16929,7 @@
                   <div class="dashboard-grid">
                       ${makeCard('card-active-chits', 'Active Chits', 'all_inclusive', '#8b5cf6', 'rgba(139, 92, 246, 0.22)', true, 'showActiveChitsSummaryModal()')}
                       ${makeCard('card-chit-due', 'Chit Due', 'payments', '#ec4899', 'rgba(236, 72, 153, 0.22)', true, 'showChitDueModal()')}
-                      ${makeCard('card-chit-paid', "This Month's Chit Amount Paid", 'paid', '#65a30d', 'rgba(132, 204, 22, 0.31)', true, 'showChitDueModal(true)')}
+                      ${makeCard('card-chit-paid', "This Month's Chit Amount Paid", 'paid', '#65a30d', 'rgba(132, 204, 22, 0.22)', true, 'showChitDueModal(true)')}
                       ${makeCard('card-chits-ending', 'Chits Ending Sooner', 'event_available', '#d97706', 'rgba(217, 119, 6, 0.22)', true, 'showChitsEndingThisYearModal()')}
                       ${makeActionCard('Chits Summary', 'assessment', '#0d9488', 'rgba(13, 148, 136, 0.24)', 'showChitsSummaryModal()')}
                       ${makeActionCard('Non-Auction Chits', 'account_balance_wallet', '#c026d3', 'rgba(192, 38, 211, 0.22)', 'showNonAuctionChitOverview()')}
