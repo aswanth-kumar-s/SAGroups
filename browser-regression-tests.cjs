@@ -81,7 +81,7 @@ const authInputs = `
             Object.defineProperty(document, "hidden", { configurable: true, value: true });
             document.dispatchEvent(new Event("visibilitychange"));
             const deadline = window.inactivityWarningDeadline;
-            modal.style.display = "none";
+            passed = passed && window.isWarningPopupOpen && modal.style.display === "flex";
             Object.defineProperty(document, "hidden", { configurable: true, value: false });
             document.dispatchEvent(new Event("visibilitychange"));
             passed = passed && window.isWarningPopupOpen && modal.style.display === "flex"
@@ -1260,9 +1260,8 @@ function buildSessionFixture() {
           window.dispatchEvent(new Event("blur"));
           results.push(["signed-out blur stays quiet", !window.isWarningPopupOpen]);
           AUTH_SESSION_TOKEN = "test-session";
-          IS_LOGGED_IN = true;
-          document.body.classList.remove("auth-mode");
-          resetInactivityTimer();
+          APP_USER_DATA = ["Owner", "owner@example.test"];
+          setAuthUI(true);
           const modal = document.getElementById("inactivity-modal");
           const button = document.getElementById("btn-continue-session");
           const visible = () => window.isWarningPopupOpen && modal.getClientRects().length > 0 &&
@@ -1271,6 +1270,9 @@ function buildSessionFixture() {
             Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
             document.dispatchEvent(new Event("visibilitychange"));
           }
+          showInactivityWarning("background");
+          button.click();
+          results.push(["Continue after a login-time warning", !window.isWarningPopupOpen]);
           for (let i = 1; i <= 3; i++) {
             visibility(true);
             const deadline = window.inactivityWarningDeadline;
@@ -1279,14 +1281,6 @@ function buildSessionFixture() {
             button.click();
             results.push(["Continue " + i, !window.isWarningPopupOpen && modal.getClientRects().length === 0]);
           }
-          const watcher = portalFocusWatch;
-          Object.defineProperty(document, "hidden", { configurable: true, value: true });
-          checkPortalFocus();
-          Object.defineProperty(document, "hidden", { configurable: true, value: false });
-          checkPortalFocus();
-          results.push(["missed tab events after Continue", Boolean(visible())]);
-          button.click();
-          results.push(["one focus watcher after Continue", watcher !== null && watcher === portalFocusWatch]);
           button.dispatchEvent(new Event("blur", { bubbles: false }));
           results.push(["control blur stays quiet", !window.isWarningPopupOpen]);
           for (let i = 1; i <= 3; i++) {
@@ -1320,7 +1314,7 @@ function buildSessionFixture() {
           window.dispatchEvent(new Event("blur"));
           window.inactivityWarningDeadline = Date.now() - 1;
           window.dispatchEvent(new Event("focus"));
-          results.push(["expired countdown still signs out", !IS_LOGGED_IN && !getAuthToken() && !visible() && portalFocusWatch === null]);
+          results.push(["expired countdown still signs out", !IS_LOGGED_IN && !getAuthToken() && !visible()]);
         } catch (err) { results.push([String(err.stack), false]); }
         report.textContent = JSON.stringify(results);
         document.body.appendChild(report);

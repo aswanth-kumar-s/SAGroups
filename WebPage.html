@@ -28164,10 +28164,6 @@
           }
           const isUserLoggedIn = Boolean(typeof IS_LOGGED_IN !== "undefined" && IS_LOGGED_IN && !document.body.classList.contains("auth-mode"));
           if (isUserLoggedIn) {
-              if (portalFocusWatch === null) {
-                  portalWasFocused = document.hasFocus();
-                  portalFocusWatch = setInterval(checkPortalFocus, 1000);
-              }
               const timeoutMs = getInactivityTimeoutMs();
               if (!Number.isFinite(timeoutMs)) return;
               INACTIVITY_TIMER = setTimeout(() => {
@@ -28181,48 +28177,26 @@
 
       function warnWhenPortalIsHidden() {
           window.portalBackgroundEpoch = (window.portalBackgroundEpoch || 0) + 1;
-          const isUserLoggedIn = Boolean(typeof IS_LOGGED_IN !== "undefined" && IS_LOGGED_IN && !document.body.classList.contains("auth-mode"));
-          if (isUserLoggedIn && !window.isWarningPopupOpen) {
+          if (IS_LOGGED_IN && getAuthToken() && !document.body.classList.contains("auth-mode")) {
               showInactivityWarning("background");
           }
       }
 
-      let portalFocusWatch = null;
-      let portalWasFocused = false;
-      function checkPortalFocus() {
-          if (!IS_LOGGED_IN || document.body.classList.contains("auth-mode")) return;
-          const focused = !document.hidden && document.hasFocus();
-          if (document.hidden || (portalWasFocused && !focused && document.activeElement?.tagName !== "IFRAME")) {
-              if (!window.isWarningPopupOpen) warnWhenPortalIsHidden();
-          } else if (focused && !portalWasFocused && window.isWarningPopupOpen) {
-              restorePortalWarning();
+      window.addEventListener("blur", () => {
+          if (IS_LOGGED_IN && !document.hidden && document.activeElement?.tagName !== "IFRAME") {
+              warnWhenPortalIsHidden();
           }
-          portalWasFocused = focused;
-      }
-
-      function restorePortalWarning() {
-          if (document.hidden) return;
-          checkInactivityElapsed();
-          if (!window.isWarningPopupOpen || Date.now() >= window.inactivityWarningDeadline) return;
-          const modal = document.getElementById("inactivity-modal");
-          if (modal) modal.style.display = "flex";
-      }
-
+      });
+      window.addEventListener("focus", () => {
+          if (window.isWarningPopupOpen) checkInactivityElapsed();
+      });
       document.addEventListener("visibilitychange", () => {
           if (document.hidden) warnWhenPortalIsHidden();
           else {
-              restorePortalWarning();
+              checkInactivityElapsed();
               checkCurrentLoginSession();
           }
       });
-      window.addEventListener("blur", () => {
-          if (!IS_LOGGED_IN || document.hidden || window.isWarningPopupOpen) return;
-          if (document.activeElement?.tagName === "IFRAME") return;
-          warnWhenPortalIsHidden();
-      });
-      window.addEventListener("pagehide", warnWhenPortalIsHidden);
-      window.addEventListener("pageshow", restorePortalWarning);
-      window.addEventListener("focus", restorePortalWarning);
 
       // Displays the session timeout warning modal with a live countdown.
       function showInactivityWarning(reason = "idle") {
@@ -28289,9 +28263,6 @@
               window.inactivityHeartbeatInterval = null;
           }
           window.isWarningPopupOpen = false;
-          window.inactivityWarningDeadline = 0;
-          window.inactivityWarningReason = "";
-          portalWasFocused = document.hasFocus();
           resetInactivityTimer();
       }
 
@@ -28301,9 +28272,6 @@
 
       // Revokes the active session token, clears client state, and returns to the Login view.
       function logoutApp(isAutoLogout = false, reason = "") {
-          clearInterval(portalFocusWatch);
-          portalFocusWatch = null;
-          portalWasFocused = false;
           clearInterval(sessionCheckTimer);
           sessionCheckInFlight = "";
           if (INACTIVITY_TIMER) {
