@@ -39,7 +39,7 @@ const SYSTEM_SHEET_NAMES = ["users", "app details", "gold", "event", "transactio
 backendServices.getHmacSecret = function getHmacSecret() {
   if (executionCache.hmacSecret) return executionCache.hmacSecret;
   const props = PropertiesService.getScriptProperties();
-  const key = "APP_HMAC_SECRET_V2";
+  const key = "APP_HMAC_SECRET";
   const existing = props.getProperty(key);
   if (existing) return (executionCache.hmacSecret = existing);
 
@@ -5160,7 +5160,7 @@ backendServices.otpHash = function otpHash(email, otp, purpose) {
 };
 
 backendServices.otpCacheKey = function otpCacheKey(email, purpose) {
-  return "active_otp_v2_" + computeSha256Hex(purpose + "|" + email).slice(0, 32);
+  return "active_otp_" + computeSha256Hex(purpose + "|" + email).slice(0, 32);
 };
 
 backendServices.verifyEmailOtpCode = function verifyEmailOtpCode(targetEmail, rawOtp, purpose, deferConsumption = false) {
@@ -6917,7 +6917,7 @@ backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
 */
 backendServices.getNonAuctionMetaMap = function getNonAuctionMetaMap() {
   try {
-    const raw = PropertiesService.getScriptProperties().getProperty("nonauc_chit_meta_v1");
+    const raw = PropertiesService.getScriptProperties().getProperty("nonauc_chit_meta");
     if (!raw) return {};
     const dec = backendServices.decryptValue(raw) || raw;
     const parsed = JSON.parse(dec);
@@ -6938,7 +6938,7 @@ backendServices.saveNonAuctionMetaEntry = function saveNonAuctionMetaEntry(naId,
     } else {
       map[naId] = { ...(map[naId] || {}), ...(entry || {}) };
     }
-    props.setProperty("nonauc_chit_meta_v1", backendServices.encryptValue(JSON.stringify(map)));
+    props.setProperty("nonauc_chit_meta", backendServices.encryptValue(JSON.stringify(map)));
   } catch (e) {}
 };
 
@@ -12083,7 +12083,7 @@ backendServices.notifyAppDetailChange = function notifyAppDetailChange(action, k
 /**
 * Queues App Details email + audit log notifications to run asynchronously via a 1s time-based trigger.
 */
-const ASYNC_JOB_PREFIX = "async_job_v2_";
+const ASYNC_JOB_PREFIX = "async_job_";
 const ASYNC_QUEUE_HANDLER = "flushAsyncNotificationQueue";
 
 backendServices.scheduleAsyncNotificationQueue = function scheduleAsyncNotificationQueue(delayMs = 1000) {

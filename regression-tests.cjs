@@ -540,7 +540,7 @@ run("registration still completes when invalidation replaces the execution cache
     const otp = issueSignup(server, "test@example.test");
     server.context.invalidateSummaryCache_ = () => vm.runInContext("executionCache = {};", server.context);
     assert.match(register(server, otp), /^Success/);
-    const pending = [...server.properties.keys()].filter(key => /^async_job_v2_\d+_[0-9a-f-]+$/i.test(key));
+    const pending = [...server.properties.keys()].filter(key => /^async_job_\d+_[0-9a-f-]+$/i.test(key));
     assert.equal(pending.length, 1);
     assert.equal(server.taskRows.length, 2);
     assert.equal(server.emails.length, 2);
@@ -762,7 +762,7 @@ run("updating both status and name queues one account notice", () => {
     assert.match(result, /^Success/);
     assert.equal(users[1][0], "Updated Name");
     assert.equal(users[1][3], "Inactive");
-    const queueEntries = [...properties.keys()].filter(key => /^async_job_v2_\d+_[0-9a-f-]+$/i.test(key));
+    const queueEntries = [...properties.keys()].filter(key => /^async_job_\d+_[0-9a-f-]+$/i.test(key));
     assert.equal(queueEntries.length, 1);
     const task = JSON.parse(properties.get(queueEntries[0] + "_0"));
     assert.equal(task.type, "accountUpdated");
