@@ -14,7 +14,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Portal</title>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400..700&amp;display=swap" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400..800&amp;display=swap" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons" />
 
     <script>
@@ -132,7 +132,7 @@
         --sticky-bg: #121e30;
         --sticky-header-bg: #1b2d46;
         --glass-blur: blur(12px) saturate(135%);
-        --font-main: "Google Sans", "Segoe UI", system-ui, sans-serif;
+        --font-main: "Plus Jakarta Sans", "Segoe UI", system-ui, sans-serif;
         --transition-fast: 0.18s cubic-bezier(0.16, 1, 0.3, 1);
         --transition-smooth: 0.28s cubic-bezier(0.16, 1, 0.3, 1);
         --border-radius-sm: 15px;
@@ -11490,8 +11490,8 @@
                       <span>Sends the latest live 22K/24K Gold and Silver rate summary email.</span>
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualGmpAlertEmail()">
-                      <span>Send Live GMP Email</span>
-                      <span>Dispatches IPO Grey Market Premium (GMP) alert emails.</span>
+                      <span>Send IPO Subscription Email</span>
+                      <span>Mainboard IPOs closing today with three or more fires.</span>
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualMaintenanceAlerts()">
                       <span>Send Maintenance Alerts</span>
@@ -11683,9 +11683,9 @@
           }
           if (d.chitDueCount !== undefined || d.totalChitPaidAmount !== undefined) {
               const cCount = Number(d.chitDueCount) || 0;
-              setVal('card-chit-due', String(cCount), cCount > 0 ? '#ec4899' : 'var(--text-heading)');
+              setVal('card-chit-due', fmt(d.totalChitDueAmount) + '(' + cCount + ')', cCount > 0 ? '#ec4899' : 'var(--text-heading)');
               setVal('card-chit-paid', fmt(d.totalChitPaidAmount || 0));
-              cacheTile("chitDue", { chitDueCount: cCount, totalChitPaidAmount: Number(d.totalChitPaidAmount) || 0 });
+              cacheTile("chitDue", { chitDueCount: cCount, totalChitDueAmount: Number(d.totalChitDueAmount) || 0, totalChitPaidAmount: Number(d.totalChitPaidAmount) || 0 });
           }
           if (d.chitsEndingSooner !== undefined || d.chitsEndingThisYear !== undefined) {
               setVal('card-chits-ending', String(d.chitsEndingSooner !== undefined ? d.chitsEndingSooner : (d.chitsEndingThisYear || 0)));
@@ -17164,7 +17164,7 @@
 
               loadHomeTileAsync("chitDue", "getHomeChitDueTile", (d) => {
                   const cCount = Number(d.chitDueCount) || 0;
-                  setVal('card-chit-due', String(cCount), cCount > 0 ? '#ec4899' : 'var(--text-heading)');
+                  setVal('card-chit-due', fmt(d.totalChitDueAmount) + '(' + cCount + ')', cCount > 0 ? '#ec4899' : 'var(--text-heading)');
                   setVal('card-chit-paid', fmt(d.totalChitPaidAmount || 0));
               }, ['card-chit-due', 'card-chit-paid']);
 
@@ -17555,9 +17555,9 @@
           triggerManualAction("executeManualChitOverviewAmount", null, "Chit Overamount calculation completed.", "Error updating Chit Overamount", () => clearClientCache());
       }
 
-      // Manually dispatches the live IPO GMP alert email.
+      // Manually dispatches the IPO subscription alert email.
       function triggerManualGmpAlertEmail() {
-          triggerManualAction("executeManualGmpAlertEmail", "Are you sure you want to execute and send the Live GMP Price Email immediately?", "Live GMP Price Email dispatched successfully.", "Error triggering Live GMP Email");
+          triggerManualAction("executeManualGmpAlertEmail", "Are you sure you want to execute and send the IPO Subscription Email immediately?", "IPO Subscription Email dispatched successfully.", "Error triggering IPO Subscription Email");
       }
 
       // Manually dispatches the daily Gold & Silver price email.
@@ -19189,10 +19189,10 @@
               });
 
               const headers = ["Organiser", "Chit Type", "Chit Term"];
-              if (paid) headers.push("Amount Paid");
+              headers.push(paid ? "Amount Paid" : "Expected Chit Amount");
               modalBody.innerHTML = "";
 
-              let grandPaidTotal = 0;
+              let grandChitTotal = 0;
               sortOwnersLoggedInFirst(Object.keys(grouped)).forEach(owner => {
                   const ownerTitle = document.createElement("h3");
                   ownerTitle.className = "owner-table-header";
@@ -19215,11 +19215,12 @@
                   });
                   table.appendChild(headerTr);
 
-                  let ownerPaidTotal = 0;
+                  let ownerChitTotal = 0;
                   grouped[owner].forEach(item => {
-                      const chitVal = Number(item.amount) || 0;
-                      ownerPaidTotal += chitVal;
-                      grandPaidTotal += chitVal;
+                      const amount = paid ? item.amount : item.expectedChitAmount;
+                      const chitVal = Number(amount) || 0;
+                      ownerChitTotal += chitVal;
+                      grandChitTotal += chitVal;
                       const chitTypeLabel = item.isAuctionChit ? "Auction" : "Non-Auction";
                       const phoneVal = item.phone ? String(item.phone).trim() : "";
                       const phoneLink = phoneVal ? ` <a href="tel:${escapeHtml(phoneVal)}" title="Call ${escapeHtml(phoneVal)}" style="display:inline-flex; align-items:center; justify-content:center; vertical-align:middle; margin-left:6px; width:22px; height:22px; border-radius:50%; background:rgba(16,185,129,0.14); color:#10b981; text-decoration:none;"><i class="material-icons" style="--component-font-size:13px; color:#10b981;">call</i></a>` : "";
@@ -19229,7 +19230,7 @@
                           <td style="font-weight:700; color:var(--accent-text); font-family:var(--font-main); white-space:nowrap;">${escapeHtml(item.sheetName || "")}${phoneLink}</td>
                           <td style="font-family:var(--font-main);">${chitTypeLabel}</td>
                           <td style="text-align:center; font-family:var(--font-main);">${item.chitTerm || ""}</td>
-                          ${paid ? `<td>${chitVal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</td>` : ""}
+                          <td>${amount == null || amount === "" ? "&mdash;" : chitVal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</td>
                       `;
                       table.appendChild(tr);
                   });
@@ -19240,7 +19241,7 @@
                   totalTr.innerHTML = `
                       <td class="subtotal-sticky-cell" style="position: sticky !important; left: 0 !important; z-index: 25 !important; background: var(--sticky-header-bg, #1a253d) !important; font-weight:800; color:var(--gold-text); font-family:var(--font-main); white-space: nowrap;">Subtotal: ${ownerCount} ${ownerCount === 1 ? 'Party' : 'Parties'}</td>
                       <td colspan="2"></td>
-                      ${paid ? `<td>${ownerPaidTotal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</td>` : ""}
+                      <td>${ownerChitTotal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</td>
                   `;
                   table.appendChild(totalTr);
 
@@ -19252,7 +19253,7 @@
               summaryFooter.style.cssText = "padding: 10px 0; background: transparent; border: none; display: flex; justify-content: space-between; align-items: center; margin-top: 10px;";
               summaryFooter.innerHTML = `
                   <span style="font-weight:700; color:var(--text-muted); --component-font-size:13.5px;">Total ${label} (${chitList.length} ${chitList.length === 1 ? 'Party' : 'Parties'})</span>
-                  ${paid ? `<strong>${grandPaidTotal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</strong>` : ""}
+                  <strong>${grandChitTotal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</strong>
               `;
               modalBody.appendChild(summaryFooter);
           };
@@ -22757,7 +22758,7 @@
                   if (dropdown.options.length > 0) {
                       const ctx = document.getElementById("content-container");
                       if (ctx) ctx.style.display = "flex";
-                      loadSheetData();
+                      loadSheetData(refresh);
                   } else {
                       endLoad();
                       clearContainers();
@@ -22810,7 +22811,7 @@
       }
 
       // Fetches the selected finance sheet rows with caching and stale-load guards.
-      function loadSheetData() {
+      function loadSheetData(refresh = false) {
           updateFinanceDropdownHeight();
           if (window.currentActiveTabId && window.currentActiveTabId !== "interestandchit") {
               endLoad();
@@ -22827,7 +22828,7 @@
               return;
           }
 
-          const cachedTable = APP_CLIENT_CACHE.get("sheetData_" + sheetName, 180000);
+          const cachedTable = refresh ? null : APP_CLIENT_CACHE.get("sheetData_" + sheetName, 180000);
           if (cachedTable) {
               endLoad();
               renderTable(cachedTable);
@@ -22854,7 +22855,7 @@
               renderTable(parsedSheetData);
           }).withFailureHandler(() => {
               renderFailure("Unable to load this finance ledger. Select it again to retry.");
-          }).getSheetData(sheetName, getAuthToken());
+          }).getSheetData(sheetName, getAuthToken(), refresh);
       }
 
       /**
@@ -23674,6 +23675,7 @@
           currentEditRecordContext = {
               monthOrOrganiser,
               sheetName,
+              overviewId: options.trElement?.closest("#defaultMonthOverview, #tableContainer")?.id || "defaultMonthOverview",
               isOverviewTable,
               isJanOrOpening,
               isPrevRowEmpty,
@@ -23684,6 +23686,7 @@
               origDate: formattedDate,
               getIsOverridden: () => isOverridden,
               getRestoreFormula: () => restoreFormula,
+              snapshot: rowValues.slice(0, 11),
               previousData: [
                   monthOrOrganiser,
                   formattedDate,
@@ -24074,8 +24077,12 @@
               try { parsed = JSON.parse(response); } catch (e) { parsed = null; }
               if (parsed && parsed.conflict) {
                   closePopup();
-                  showToast(parsed.message || "This record was updated by another user. Refreshing with the latest data.");
+                  showToast(parsed.message || "The record changed. Your edit was not saved. Refreshing the latest values.");
                   refreshRelatedFinanceClientCaches({ nonAuction: true, chit: true, activeChits: true });
+                  if (currentEditRecordContext.isOverviewTable) {
+                      showCurrentMonthOverview(null, currentEditRecordContext.overviewId, true);
+                      return;
+                  }
                   if (parsed.sheetData) {
                       let freshSheetData = parsed.sheetData;
                       if (typeof freshSheetData === "string") {
@@ -24143,8 +24150,10 @@
                       APP_CLIENT_CACHE.set("sheetData_" + sheetName, validSheetData);
                   }
 
-                  if (document.getElementById('defaultMonthOverview')) {
-                      showCurrentMonthOverview(null, 'defaultMonthOverview');
+                  if (currentEditRecordContext.isOverviewTable) {
+                      showCurrentMonthOverview(null, currentEditRecordContext.overviewId, true);
+                  } else if (document.getElementById('defaultMonthOverview')) {
+                      showCurrentMonthOverview(null, 'defaultMonthOverview', true);
                   }
                   if (!currentEditRecordContext.isOverviewTable) {
                       if (Array.isArray(validSheetData) && validSheetData.length > 0) {
@@ -24161,7 +24170,7 @@
                   submitBtn.style.pointerEvents = "auto";
               }
               showToast("Error saving data: " + err);
-          }).saveEditedData(sheetName, JSON.stringify(data), getAuthToken(), JSON.stringify(currentEditRecordContext.previousData || null));
+          }).saveEditedData(sheetName, JSON.stringify(data), getAuthToken(), JSON.stringify(currentEditRecordContext.snapshot || null));
       }
 
       // Attaches delegated row Edit click listeners to a finance ledger table container.
@@ -24576,7 +24585,7 @@
           const monthKey = new Intl.DateTimeFormat("en", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit" }).format();
           let hasRenderedCached = false;
           const cachedMonthData = APP_CLIENT_CACHE.get("currentMonthData");
-          if (!window.financeChanged && cachedMonthData?.monthKey === monthKey) {
+          if (!refresh && !window.financeChanged && cachedMonthData?.monthKey === monthKey) {
               try {
                   renderMonthData(cachedMonthData.result);
                   hasRenderedCached = true;

@@ -883,7 +883,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             const figures = [...dashboardCard.children, ...homeGold.querySelectorAll(".market-price, dt"), ...homeSilver.querySelectorAll(".market-price")];
             const sharedType = new Set(figures.map(figure => getComputedStyle(figure).fontSize)).size === 1 &&
                 [...figures, document.body, document.getElementById("account-name"), document.getElementById("modal-title")]
-                    .every(element => getComputedStyle(element).fontFamily.includes("Google Sans"));
+                    .every(element => getComputedStyle(element).fontFamily.includes("Plus Jakarta Sans"));
             APP_USER_DATA[1] = "owner@example.test";
             showTasksSummaryModal();
             await Promise.resolve();
@@ -1175,10 +1175,10 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             applyAppConfigToUI({ appLogoUrl: "" });
             const imports = [...document.querySelectorAll('link[rel="stylesheet"][href]')].map(link => new URL(link.href));
             const googleFonts = imports.length === 2 && imports.every(url => url.origin === "https://fonts.googleapis.com") &&
-                imports.some(url => url.searchParams.get("family") === "Google Sans:wght@400..700") &&
+                imports.some(url => url.searchParams.get("family") === "Plus Jakarta Sans:wght@400..800") &&
                 imports.some(url => url.searchParams.get("family") === "Material Icons");
             results.textContent = JSON.stringify([[label + details, passed], [label + " with compact branding", brandIsProminent],
-                ["Google Sans and Material Icons use only the official Google Fonts stylesheets", googleFonts],
+                ["Plus Jakarta Sans and Material Icons use only the official Google Fonts stylesheets", googleFonts],
                 ["Contact Us uses one icon beside the theme control", supportAligned],
                 ["Profile and user forms keep their sections and readable labels", formsAreGrouped && readableControls],
                 ["Table actions use purple text with no fill and a divider", textActions], ["Login controls have clear hierarchy", loginStyle],
@@ -1237,7 +1237,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 ["Login Silver cards render the five sample weights and price changes", loginSilverCards],
                 ["Silver weight and Gold purity headings share the gold accent", matchingRateHeadings],
                 ["Home Gold and Silver share the card layout and price changes", Boolean(sharedGold && sameSilverBackground)],
-                ["App text, headings, fields, and prices use Google Sans", Boolean(sharedType)],
+                ["App text, headings, fields, and prices use Plus Jakarta Sans", Boolean(sharedType)],
                 ["PIN eye and slash stay centered when visibility changes", Boolean(revealed && restoredMask && centeredEye)],
                 ["Finance choices are transparent until selected and reset when removed" + (financeStates.every(Boolean) ? "" : " (" + financeStates.join(", ") + ")"), financeStates.every(Boolean)]]);
             document.body.appendChild(results);
@@ -1320,7 +1320,7 @@ function buildSessionFixture() {
           window.nonAuctionRawData = rows;
           showNonAuctionChitOverview(null, true);
           results.push(["Non-Auction Chit Overview first column centered", centered("non-auction-overview-table")]);
-          results.push(["Google Sans is the primary body font", getComputedStyle(document.body).fontFamily.split(",")[0].includes("Google Sans")]);
+          results.push(["Plus Jakarta Sans is the primary body font", getComputedStyle(document.body).fontFamily.split(",")[0].includes("Plus Jakarta Sans")]);
           const modalBody = document.querySelector("#modal .modal-body");
           for (const kind of ["OPEN", "OVERDUE"]) {
             showTasksSummaryModal(kind);
@@ -1331,10 +1331,10 @@ function buildSessionFixture() {
           showDashboard(true);
           await Promise.resolve();
           applyHomeDashboardTiles({chitDueCount:8, totalChitDueAmount:999, totalChitPaidAmount:1234});
-          results.push(["due count and paid total", document.querySelector("#card-chit-due")?.textContent.trim() === "8" && document.querySelector("#card-chit-paid")?.textContent.includes("1,234")]);
-          LAST_DASHBOARD_DATA = {chitDueSheets:[{owner:"Owner",sheetName:"Due",chitTerm:1,chitValue:50000}],chitPaidSheets:[{owner:"Owner",sheetName:"Paid",amount:1234}]};
+          results.push(["expected due total, count and paid total", document.querySelector("#card-chit-due")?.textContent.includes("999.00 (8)") && document.querySelector("#card-chit-paid")?.textContent.includes("1,234")]);
+          LAST_DASHBOARD_DATA = {chitDueSheets:[{owner:"Owner",sheetName:"Due",chitTerm:1,chitValue:50000,expectedChitAmount:999}],chitPaidSheets:[{owner:"Owner",sheetName:"Paid",amount:1234}]};
           showChitDueModal();
-          results.push(["due detail omits amount", modalBody.textContent.includes("Due") && !modalBody.textContent.includes("50,000")]);
+          results.push(["due detail shows expected amount", modalBody.textContent.includes("Expected Chit Amount") && modalBody.textContent.includes("999.00") && !modalBody.textContent.includes("50,000")]);
           showChitDueModal(true);
           results.push(["paid detail includes amount", modalBody.textContent.includes("1,234")]);
           LAST_DASHBOARD_DATA = { interestCollectedSheets: [300, -300, 0].map((amount, i) => ({
