@@ -12221,18 +12221,22 @@ function saveAppDetail(key, value, authToken, description) {
     let oldDesc = "";
     let actualKeyName = cleanKey;
 
+    const duplicateRowsToDelete = [];
     for (let i = 1; i < vals.length; i++) {
       const decK = String(backendServices.decryptValue(String(vals[i][cols.keyIdx] || "")) || vals[i][cols.keyIdx] || "").trim();
       if (decK.toLowerCase() === cleanKey.toLowerCase()) {
-        foundRow = i + 1;
-        actualKeyName = decK || cleanKey;
-        const rawOldV = vals[i][cols.valIdx] !== undefined && vals[i][cols.valIdx] !== null ? vals[i][cols.valIdx] : "";
-        oldVal = String(backendServices.decryptValue(String(rawOldV)) || rawOldV).trim();
-        if (cols.descIdx >= 0) {
-          const rawOldD = vals[i][cols.descIdx] !== undefined && vals[i][cols.descIdx] !== null ? vals[i][cols.descIdx] : "";
-          oldDesc = String(backendServices.decryptValue(String(rawOldD)) || rawOldD).trim();
+        if (foundRow === -1) {
+          foundRow = i + 1;
+          actualKeyName = decK || cleanKey;
+          const rawOldV = vals[i][cols.valIdx] !== undefined && vals[i][cols.valIdx] !== null ? vals[i][cols.valIdx] : "";
+          oldVal = String(backendServices.decryptValue(String(rawOldV)) || rawOldV).trim();
+          if (cols.descIdx >= 0) {
+            const rawOldD = vals[i][cols.descIdx] !== undefined && vals[i][cols.descIdx] !== null ? vals[i][cols.descIdx] : "";
+            oldDesc = String(backendServices.decryptValue(String(rawOldD)) || rawOldD).trim();
+          }
+        } else {
+          duplicateRowsToDelete.push(i + 1);
         }
-        break;
       }
     }
 
@@ -12241,23 +12245,22 @@ function saveAppDetail(key, value, authToken, description) {
     const encKey = backendServices.encryptValue(actualKeyName);
     const encDesc = nextDesc ? backendServices.encryptValue(nextDesc) : "";
     const encVal = cleanVal ? backendServices.encryptValue(cleanVal) : "";
+    const rowWidth = Math.max(cols.colCount, cols.keyIdx + 1, cols.valIdx + 1, cols.descIdx + 1);
+    const rowArr = new Array(rowWidth).fill("");
+    rowArr[cols.keyIdx] = encKey;
+    rowArr[cols.valIdx] = encVal;
+    if (cols.descIdx >= 0) rowArr[cols.descIdx] = encDesc;
     if (!isCreate) {
-      if (cols.colCount >= 3) {
-        sheet.getRange(foundRow, 1, 1, 3).setValues([[encKey, encDesc, encVal]]);
-        vals[foundRow - 1][0] = encKey;
-        vals[foundRow - 1][1] = encDesc;
-        vals[foundRow - 1][2] = encVal;
-      } else {
-        sheet.getRange(foundRow, 1, 1, 2).setValues([[encKey, encVal]]);
-        vals[foundRow - 1][0] = encKey;
-        vals[foundRow - 1][1] = encVal;
+      sheet.getRange(foundRow, 1, 1, rowWidth).setValues([rowArr]);
+      for (let c = 0; c < rowWidth; c++) vals[foundRow - 1][c] = rowArr[c];
+      for (let dIdx = duplicateRowsToDelete.length - 1; dIdx >= 0; dIdx--) {
+        const dupRow = duplicateRowsToDelete[dIdx];
+        sheet.deleteRow(dupRow);
+        vals.splice(dupRow - 1, 1);
       }
-    } else if (cols.colCount >= 3) {
-      sheet.appendRow([encKey, encDesc, encVal]);
-      vals.push([encKey, encDesc, encVal]);
     } else {
-      sheet.appendRow([encKey, encVal]);
-      vals.push([encKey, encVal]);
+      sheet.appendRow(rowArr);
+      vals.push(rowArr);
     }
 
     const isUrlKey = cleanKey.toLowerCase().includes("url");

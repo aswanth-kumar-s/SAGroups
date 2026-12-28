@@ -28185,6 +28185,10 @@
 
       function warnWhenPortalIsHidden() {
           window.portalBackgroundEpoch = (window.portalBackgroundEpoch || 0) + 1;
+          const isUserLoggedIn = Boolean(typeof IS_LOGGED_IN !== "undefined" && IS_LOGGED_IN && !document.body.classList.contains("auth-mode"));
+          if (isUserLoggedIn && !window.isWarningPopupOpen) {
+              showInactivityWarning("background");
+          }
       }
 
       document.addEventListener("visibilitychange", () => {
