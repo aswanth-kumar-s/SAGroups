@@ -1559,7 +1559,7 @@ backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, 
       const statusColumn = cols.idxStatus >= 0 ? cols.idxStatus : (hasId && hasCalendar ? 6 : 5);
       for (const row of values.slice(1)) {
         if (decryptTaskField_(row[statusColumn]).toLowerCase() === "closed") continue;
-        const assignee = extractCleanEmail(row[assigneeColumn]);
+        const assignee = extractCleanEmail(decryptTaskField_(row[assigneeColumn]));
         if (targets.includes(assignee) && decryptTaskField_(row[textColumn]).toLowerCase().includes(token)) {
           openDuplicates.add(assignee);
         }
@@ -2041,7 +2041,7 @@ function invalidateSummaryCache_() {
       keys.push("ceremonialToWhom_" + userEmail);
       keys.push("ceremonyNames_" + userEmail);
       keys.push("dashboardSummary_" + userEmail);
-      keys.push("dashboardSummary_" + userEmail);
+      keys.push("dashboardSummary_v3_" + userEmail);
       keys.push("interestSummary_" + userEmail);
       keys.push("currentMonthData_" + userEmail);
       keys.push("chitSummary_" + userEmail);
@@ -5477,7 +5477,7 @@ function getDashboardSummary(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({});
   const targetEmail = session.email;
-  const cacheKey = `dashboardSummary_${targetEmail}`;
+  const cacheKey = `dashboardSummary_v3_${targetEmail}`;
   return getOrComputeSummary_(cacheKey, () => {
     const summary = backendServices.computeDashboardSummary(targetEmail);
     try {
@@ -5499,7 +5499,7 @@ function getDashboardSummary(authToken) {
 * Helper for independent Finance/Chits tile endpoints using cached dashboard summary.
 */
 backendServices.getDashboardFinanceChitsCached = function getDashboardFinanceChitsCached(targetEmail) {
-  const cacheKey = `dashboardSummary_${targetEmail}`;
+  const cacheKey = `dashboardSummary_v3_${targetEmail}`;
   const raw = getOrComputeSummary_(cacheKey, () => backendServices.computeDashboardSummary(targetEmail));
   return typeof raw === "string" ? JSON.parse(raw) : (raw || {});
 };
@@ -5837,7 +5837,7 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
     if (isCol7NonEmpty) {
       const hasChitInRow = cleanNum(targetRowValues[7]) > 0 || cleanNum(targetRowValues[8]) > 0 || cleanNum(targetRowValues[9]) > 0;
       const chitDueAmt = cleanNum(targetRowValues[9]);
-      const interest = hasChitInRow ? (chitDueAmt - Math.abs(col7Num)) : col7Num;
+      const interest = hasChitInRow ? (col7Num + chitDueAmt) : col7Num;
       totalInterestCollected += interest;
       if (byOwner[ownerName]) {
         byOwner[ownerName].interestCollected += interest;

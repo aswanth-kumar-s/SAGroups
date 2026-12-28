@@ -81,7 +81,7 @@ const authInputs = `
             Object.defineProperty(document, "hidden", { configurable: true, value: true });
             document.dispatchEvent(new Event("visibilitychange"));
             const deadline = window.inactivityWarningDeadline;
-            modal.style.display = "none";
+            passed = passed && window.isWarningPopupOpen && modal.style.display === "flex";
             Object.defineProperty(document, "hidden", { configurable: true, value: false });
             document.dispatchEvent(new Event("visibilitychange"));
             passed = passed && window.isWarningPopupOpen && modal.style.display === "flex"
@@ -1260,9 +1260,8 @@ function buildSessionFixture() {
           window.dispatchEvent(new Event("blur"));
           results.push(["signed-out blur stays quiet", !window.isWarningPopupOpen]);
           AUTH_SESSION_TOKEN = "test-session";
-          IS_LOGGED_IN = true;
-          document.body.classList.remove("auth-mode");
-          resetInactivityTimer();
+          APP_USER_DATA = ["Owner", "owner@example.test"];
+          setAuthUI(true);
           const modal = document.getElementById("inactivity-modal");
           const button = document.getElementById("btn-continue-session");
           const visible = () => window.isWarningPopupOpen && modal.getClientRects().length > 0 &&
@@ -1271,6 +1270,9 @@ function buildSessionFixture() {
             Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
             document.dispatchEvent(new Event("visibilitychange"));
           }
+          showInactivityWarning("background");
+          button.click();
+          results.push(["Continue after a login-time warning", !window.isWarningPopupOpen]);
           for (let i = 1; i <= 3; i++) {
             visibility(true);
             const deadline = window.inactivityWarningDeadline;
@@ -1298,6 +1300,33 @@ function buildSessionFixture() {
           button.click();
           window.dispatchEvent(new Event("focus"));
           results.push(["focus after Continue stays quiet", !window.isWarningPopupOpen]);
+          APP_USER_DATA = ["Owner", "owner@example.test"];
+          APP_USER_DATA[4] = "Manager";
+          document.getElementById("modal").style.display = "flex";
+          const rows = Array.from({ length: 31 }, (_, i) => [i === 30 ? "Total" : "Row " + i, i === 6 ? "Owner" : 100, i === 6 ? "Second" : 200]);
+          const centered = id => {
+            const cells = [...document.querySelectorAll("#" + id + " tr > :first-child")];
+            return cells.length > 20 && cells.every(cell => {
+              const style = getComputedStyle(cell);
+              return style.textAlign === "center" && style.paddingLeft === style.paddingRight;
+            });
+          };
+          renderChitsSummaryMatrix(rows.map(row => row.map(value => ({value}))), document.querySelector("#modal .modal-body"));
+          results.push(["Chit Overview first column centered", centered("chits-summary-matrix-table")]);
+          for (const owner of ["SECOND", "OWNER", "ALL"]) {
+            const pill = [...document.querySelectorAll(".chit-owner-pill")].find(p => p.dataset.owner === owner);
+            pill.click();
+            results.push(["centered after owner filter " + owner, pill.classList.contains("active") && centered("chits-summary-matrix-table")]);
+          }
+          window.nonAuctionRawData = rows;
+          showNonAuctionChitOverview(null, true);
+          results.push(["Non-Auction Chit Overview first column centered", centered("non-auction-overview-table")]);
+          LAST_DASHBOARD_DATA = { interestCollectedSheets: [300, -300].map((amount, i) => ({
+            owner: "Owner", sheetName: "Party " + i, rowData: ["", "", 10000, 2, 200, 0, amount, 1, 50000, 1000, 0]
+          })) };
+          showInterestCollectedModal();
+          const detail = document.querySelector("#modal .modal-body").textContent;
+          results.push(["interest detail includes signed amounts and matching totals", detail.includes("1,300.00") && detail.includes("700.00") && detail.split("2,000.00").length >= 3]);
           window.dispatchEvent(new Event("blur"));
           window.inactivityWarningDeadline = Date.now() - 1;
           window.dispatchEvent(new Event("focus"));

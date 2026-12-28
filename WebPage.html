@@ -2404,6 +2404,12 @@
         background-color: var(--sticky-header-bg) !important;
       }
 
+      :root[data-theme] body :is(#chits-summary-matrix-table, #non-auction-overview-table) tr > :is(th, td):first-child {
+        text-align: center !important;
+        vertical-align: middle !important;
+        padding-inline: 12px !important;
+      }
+
       #chits-summary-matrix-table th:not(:first-child),
       #chits-summary-matrix-table td:not(:first-child),
       #non-auction-overview-table th:not(:first-child),
@@ -19682,11 +19688,7 @@
                   }
                   if (columnIndex === 0 || rowIndex <= 6 || isTotalRow) td.style.fontWeight = "700";
                   if (rowIndex <= 6) td.style.color = "var(--accent-text)";
-                  if (columnIndex !== 0) {
-                      td.style.setProperty("text-align", "center", "important");
-                  } else {
-                      td.style.textAlign = "left";
-                  }
+                  td.style.setProperty("text-align", "center", "important");
 
                   if (isHeaderRow) {
                       td.style.backgroundColor = "var(--sticky-header-bg)";
@@ -20646,11 +20648,7 @@
                           styleStr += "color: var(--accent-text);";
                       }
 
-                      if (columnIndex !== 0) {
-                          styleStr += "text-align: center;";
-                      } else {
-                          styleStr += "text-align: left;";
-                      }
+                      styleStr += "text-align: center !important;";
                       let innerContent = content !== null && content !== undefined ? content : '';
                       if (rowIndex === 0 && columnIndex !== 0 && innerContent !== '') {
                           const rawContact = (validRows[5] && validRows[5][columnIndex] !== undefined) ? String(validRows[5][columnIndex]).replace(/^'/, "").trim() : "";
@@ -26893,7 +26891,7 @@
                   const chitDueAmt = cleanNum(r[9]);
                   const hasChitInRow = cleanNum(r[7]) > 0 || chitValAmt > 0 || chitDueAmt > 0;
                   const amt = hasChitInRow
-                      ? (chitDueAmt - Math.abs(rawAmt))
+                      ? (rawAmt + chitDueAmt)
                       : (item.interestAmount != null && item.interestAmount !== "" ? cleanNum(item.interestAmount) : rawAmt);
                   const expAmt = cleanNum(r[4] || item.actualInterestAmount || item.actualinterestamount);
                   grandTotalInterest += amt;
@@ -26955,7 +26953,7 @@
                       const currBalAmt = cleanNum(r[10] || item.balance);
                       const hasChitInRow = cleanNum(r[7]) > 0 || chitValAmt > 0 || chitDueAmt > 0;
                       const displayIntAmt = hasChitInRow
-                          ? (chitDueAmt - Math.abs(rawIntAmt))
+                          ? (rawIntAmt + chitDueAmt)
                           : (item.interestAmount != null && item.interestAmount !== "" ? cleanNum(item.interestAmount) : rawIntAmt);
                       ownerPrincipalTotal += princAmt;
                       ownerInterestTotal += displayIntAmt;
@@ -28185,37 +28183,26 @@
 
       function warnWhenPortalIsHidden() {
           window.portalBackgroundEpoch = (window.portalBackgroundEpoch || 0) + 1;
-          const isUserLoggedIn = Boolean(typeof IS_LOGGED_IN !== "undefined" && IS_LOGGED_IN && !document.body.classList.contains("auth-mode"));
-          if (isUserLoggedIn && !window.isWarningPopupOpen) {
+          if (IS_LOGGED_IN && getAuthToken() && !document.body.classList.contains("auth-mode")) {
               showInactivityWarning("background");
           }
       }
 
-      function restorePortalWarning() {
-          if (document.hidden) return;
-          checkInactivityElapsed();
-          if (!window.isWarningPopupOpen || Date.now() >= window.inactivityWarningDeadline) return;
-          // A restored page may have lost the dialog's visible state. Keep the original deadline.
-          const modal = document.getElementById("inactivity-modal");
-          if (modal) modal.style.display = "flex";
-      }
-
+      window.addEventListener("blur", () => {
+          if (IS_LOGGED_IN && !document.hidden && document.activeElement?.tagName !== "IFRAME") {
+              warnWhenPortalIsHidden();
+          }
+      });
+      window.addEventListener("focus", () => {
+          if (window.isWarningPopupOpen) checkInactivityElapsed();
+      });
       document.addEventListener("visibilitychange", () => {
           if (document.hidden) warnWhenPortalIsHidden();
           else {
-              restorePortalWarning();
+              checkInactivityElapsed();
               checkCurrentLoginSession();
           }
       });
-      // Switching apps can blur a still-visible browser window without hiding the page.
-      window.addEventListener("blur", () => {
-          if (!IS_LOGGED_IN || document.hidden || window.isWarningPopupOpen) return;
-          if (document.activeElement?.tagName === "IFRAME") return;
-          warnWhenPortalIsHidden();
-      });
-      window.addEventListener("pagehide", warnWhenPortalIsHidden);
-      window.addEventListener("pageshow", restorePortalWarning);
-      window.addEventListener("focus", restorePortalWarning);
 
       // Displays the session timeout warning modal with a live countdown.
       function showInactivityWarning(reason = "idle") {
@@ -28282,8 +28269,6 @@
               window.inactivityHeartbeatInterval = null;
           }
           window.isWarningPopupOpen = false;
-          window.inactivityWarningDeadline = 0;
-          window.inactivityWarningReason = "";
           resetInactivityTimer();
       }
 

@@ -408,7 +408,6 @@ backendServices.sendMemberBroadcast = function sendMemberBroadcast(subject, body
   return backendServices.sendMail(subject, to, body, null, backendServices.getNotificationManagers(to).join(","), active.join(","), null, { replyToAccount: to });
 };
 
-// Prefer the background worker. If trigger creation fails, deliver inline.
 backendServices.queueAlert = function queueAlert(task) {
   if (!backendServices.enqueueAsyncAppDetailNotification(task)) {
     try { backendServices.processSingleAsyncNotificationTask(task); }
@@ -539,8 +538,6 @@ backendServices.assignZeros = function assignZeros(allowedEmails = null, runDate
       }
     }
   });
-  // Calculate on copies so unrelated months and manual overrides stay untouched.
-  // resetSheets handles the December-to-January carry across workbook years.
   if (month < 11) {
     for (const pid of changedParties) {
       const months = byParty.get(pid);
@@ -1732,27 +1729,15 @@ backendServices.reminderForAssigningZero = function reminderForAssigningZero(all
   const managerEmails = backendServices.getAllActiveManagerEmails();
 
   const dueDateStr = formatDateIST(date, "yyyy-MM") + "-27";
-  const nowStr = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss");
-
-  const tasksSheet = backendServices.getTasksSheet();
-  const taskHeaders = (tasksSheet.getRange(1, 1, 1, Math.max(1, tasksSheet.getLastColumn())).getValues()[0] || [])
-  .map((h) => String(h || "").trim().toLowerCase());
-  const hasTaskIdCol = taskHeaders.some(
-  (h) => h.includes("task id") || h.includes("unique id") || h === "id"
-  );
-  const hasCalCol = taskHeaders.some(
-  (h) => h.includes("calendar") || h.includes("invite") || h.includes("event")
-  );
-
-  const existingRows = tasksSheet.getDataRange().getValues().slice(1);
   const consolidatedByAssignee = new Map();
 
   missingSheets.forEach((item) => {
     const b1Raw = item.ownerRaw || "";
+    const ownerAddress = extractCleanEmail(b1Raw);
     const ownerUser = allUsers.find((r) => {
       const email = extractCleanEmail(r[uCols.emailCol]) || String(r[uCols.emailCol] || "").trim().toLowerCase();
       const name = String(r[uCols.nameCol] || "").toLowerCase();
-      return email === b1Raw || name === b1Raw || b1Raw.includes(email) || (name && b1Raw.includes(name));
+      return backendServices.isValidMailbox(ownerAddress) ? email === ownerAddress : Boolean(name && name === b1Raw);
     });
     const ownerEmail = ownerUser
       ? (extractCleanEmail(ownerUser[uCols.emailCol]) || String(ownerUser[uCols.emailCol] || "").toLowerCase())
@@ -1784,65 +1769,12 @@ backendServices.reminderForAssigningZero = function reminderForAssigningZero(all
   });
 
   const monthLabel = `${monthNames[date.getMonth()]} ${date.getFullYear()}`;
+  const reminder = `Update missing details for ${monthLabel}`;
   consolidatedByAssignee.forEach((itemsList, assignee) => {
-    const desc = `Update missing details for ${monthLabel}: ${itemsList.join("; ")}`;
-    const alreadyExists = existingRows.some((row) => {
-      const rowAssignee = backendServices.decryptValue(row[1]).toLowerCase();
-      const rowDesc = backendServices.decryptValue(row[2]).toLowerCase();
-      const rowStatus = String(row[6] || row[4] || "").toLowerCase();
-      return (
-        rowAssignee === assignee &&
-        rowDesc.includes("update missing details") &&
-        rowDesc.includes(monthLabel.toLowerCase()) &&
-        rowStatus !== "closed"
-      );
+    const desc = reminder + ": " + itemsList.join("; ");
+    backendServices.createSystemTask(assignee, desc, dueDateStr, "System", reminder, true, {
+      requireActiveRecipients: true
     });
-
-    if (!alreadyExists) {
-      const taskId = "TSK-" + Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyyMMdd") + "-" + Math.floor(1000 + Math.random() * 9000);
-      let newRow = [];
-      if (hasTaskIdCol) {
-        if (hasCalCol || taskHeaders.length >= 10) {
-          newRow = [
-            taskId,
-            backendServices.encryptValue(assignee),
-            backendServices.encryptValue(desc),
-            backendServices.encryptValue("None"),
-            backendServices.encryptValue("No"),
-            backendServices.encryptValue("High"),
-            backendServices.encryptValue("Open"),
-            backendServices.encryptValue(dueDateStr),
-            backendServices.encryptValue(nowStr),
-            backendServices.encryptValue("System")
-          ];
-        } else {
-          newRow = [
-            taskId,
-            backendServices.encryptValue(assignee),
-            backendServices.encryptValue(desc),
-            backendServices.encryptValue("High"),
-            backendServices.encryptValue("Open"),
-            backendServices.encryptValue(dueDateStr),
-            backendServices.encryptValue(nowStr),
-            backendServices.encryptValue("System"),
-            backendServices.encryptValue("None")
-          ];
-        }
-      } else {
-        newRow = [
-          backendServices.encryptValue(assignee),
-          backendServices.encryptValue(desc),
-          backendServices.encryptValue("None"),
-          backendServices.encryptValue("High"),
-          backendServices.encryptValue("No"),
-          backendServices.encryptValue("Open"),
-          backendServices.encryptValue(dueDateStr),
-          backendServices.encryptValue(nowStr),
-          backendServices.encryptValue("System")
-        ];
-      }
-      tasksSheet.appendRow(newRow);
-    }
   });
 };
 
