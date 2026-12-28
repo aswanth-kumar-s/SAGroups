@@ -32,7 +32,14 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
   const origGmailSend = GmailApp.sendEmail;
   const origGmailSearch = GmailApp.search;
   const origGetScriptCache = CacheService.getScriptCache;
+  const origGetScriptProps = PropertiesService.getScriptProperties;
+  const origGetProjectTriggers = ScriptApp.getProjectTriggers;
+  const origNewTrigger = ScriptApp.newTrigger;
   const dummyCacheStore = {};
+  const dummyPropsStore = {
+    encryptKey: "QA-Dummy-Encrypt-Key",
+    APP_HMAC_SECRET: "qa-dummy-hmac-secret-0123456789abcdef0123456789abcdef"
+  };
   const sentEmails = [];
 
   function assertTrue(condition, message) {
@@ -193,6 +200,28 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
         removeAll: function (keys) { (keys || []).forEach(function (k) { delete dummyCacheStore[k]; }); }
       };
     };
+    PropertiesService.getScriptProperties = function () {
+      return {
+        getProperty: function (k) { return Object.prototype.hasOwnProperty.call(dummyPropsStore, k) ? dummyPropsStore[k] : null; },
+        setProperty: function (k, v) { dummyPropsStore[k] = String(v); },
+        deleteProperty: function (k) { delete dummyPropsStore[k]; },
+        getProperties: function () { return Object.assign({}, dummyPropsStore); },
+        getKeys: function () { return Object.keys(dummyPropsStore); },
+        setProperties: function (obj) { Object.keys(obj || {}).forEach(function (k) { dummyPropsStore[k] = String(obj[k]); }); }
+      };
+    };
+    ScriptApp.getProjectTriggers = function () { return []; };
+    ScriptApp.newTrigger = function () {
+      return {
+        timeBased: function () {
+          return {
+            after: function () {
+              return { create: function () { return null; } };
+            }
+          };
+        }
+      };
+    };
 
     suiteFn({
       wb: dummyWb,
@@ -215,6 +244,9 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     GmailApp.sendEmail = origGmailSend;
     GmailApp.search = origGmailSearch;
     CacheService.getScriptCache = origGetScriptCache;
+    PropertiesService.getScriptProperties = origGetScriptProps;
+    ScriptApp.getProjectTriggers = origGetProjectTriggers;
+    ScriptApp.newTrigger = origNewTrigger;
     Object.keys(executionCache).forEach(function (k) { delete executionCache[k]; });
     Object.assign(executionCache, origExecutionCache);
 
