@@ -145,6 +145,8 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     ]);
 
     const pmdSheet = dummyWb.insertSheet("Plan My Day");
+    executionCache.tasksSheet = pmdSheet;
+    executionCache.tasksWorkbook = dummyWb;
     pmdSheet.appendRow(["Task ID", "Assignee", "Description", "Recurrence", "Priority", "Due Date", "Status", "Created By", "Calendar Event ID"]);
 
     const eventsSheet = dummyWb.insertSheet("Events");
@@ -554,6 +556,33 @@ function runQaSuite4_GoldEventsAndTasks() {
       }
       const badStatus = String(updateTaskStatus("non-existent-id", "Closed", ""));
       ctx.assertTrue(badStatus.toLowerCase().indexOf("unauthorized") !== -1 || badStatus.toLowerCase().indexOf("error") !== -1, "Unsigned task status update blocked");
+    });
+
+    ctx.recordTest("Plan My Day access removal preserves active delegates and emergency tasks use the shared lock", function () {
+      const originalSheet = backendServices.getTasksSheet;
+      const originalUsers = backendServices.getAllUsersSheetData;
+      const creator = "qa.manager@example.com", delegate = "qa.member@example.com";
+      try {
+        backendServices.getTasksSheet = () => ctx.pmdSheet;
+        backendServices.getAllUsersSheetData = () => ctx.usersSheet.getDataRange().getValues();
+        ctx.pmdSheet.appendRow(["TSK-QA-KEEP", delegate, "Delegated", "Weekly", "High", "2000-01-01", "Open", creator, ""]);
+        ctx.pmdSheet.appendRow(["TSK-QA-SELF", creator, "Personal", "None", "Normal", "", "Open", creator, ""]);
+        backendServices.purgeUserDataAsync(creator, creator, "QA access removal", false, [], ["Plan My Day"]);
+        const remaining = ctx.pmdSheet.getDataRange().getValues();
+        ctx.assertTrue(remaining.some(r => r[0] === "TSK-QA-KEEP"), "Active delegate lost task");
+        ctx.assertTrue(!remaining.some(r => r[0] === "TSK-QA-SELF"), "Personal task was retained");
+        backendServices.getTasksSheet = () => {
+          ctx.assertTrue(scriptLockHeld, "Emergency write is outside the lock");
+          return ctx.pmdSheet;
+        };
+        backendServices.appendSystemTasks([creator], "QA investigation", "2026-12-28", "System", null, true);
+        const first = ctx.pmdSheet.getDataRange().getValues()[1];
+        ctx.assertEqual(decryptTaskField_(first[7]), "System", "Unexpected investigation creator");
+        ctx.assertEqual(decryptTaskField_(first[6]), "Open", "Unexpected investigation status");
+      } finally {
+        backendServices.getTasksSheet = originalSheet;
+        backendServices.getAllUsersSheetData = originalUsers;
+      }
     });
   });
 }

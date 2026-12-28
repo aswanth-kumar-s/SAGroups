@@ -136,10 +136,10 @@ function sanitizeSheetInput(val) {
 /**
 * Executes a callback under a short-lived script lock to prevent concurrent sheet corruption.
 */
-function withScriptLock(fn) {
+function withScriptLock(fn, waitMs = 1200) {
   if (scriptLockHeld) return fn();
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(1200)) {
+  if (!lock.tryLock(waitMs)) {
     throw new Error("System is busy processing another request. Please try again.");
   }
   try {
@@ -1552,7 +1552,7 @@ backendServices.buildTaskCalendarIcs = function buildTaskCalendarIcs(taskId, des
   ].join("\r\n");
 };
 
-backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, dueStr, creator, dedupeContains) {
+backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, dueStr, creator, dedupeContains, prepend = false) {
   const targets = backendServices.mailboxes(assignees.join(","));
   if (!targets.length || !desc) return [];
 
@@ -1601,7 +1601,10 @@ backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, 
       const fields = [assignee, desc, "None", ...(hasCalendar ? ["No"] : []), "High", "Open", dueStr, timestamp, creator];
       return [...(hasId ? [rowId()] : []), ...fields.map(value => backendServices.encryptValue(value))];
     });
-    if (rows.length === 1) {
+    if (prepend) {
+      sheet.insertRowsBefore(2, rows.length);
+      sheet.getRange(2, 1, rows.length, rows[0].length).setValues(rows.reverse());
+    } else if (rows.length === 1) {
       sheet.appendRow(rows[0]);
     } else {
       const firstRow = sheet.getLastRow() + 1;
@@ -1612,7 +1615,7 @@ backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, 
     }
     invalidateSummaryCache_();
     return created;
-  });
+  }, prepend ? 30000 : 1200);
 };
 
 backendServices.createSystemTask = function createSystemTask(assigneeEmail, desc, dueDateStr, createdByEmail, dedupeContains, notify = true, mailMeta = null) {
@@ -4645,14 +4648,29 @@ backendServices.purgeUserDataAsync = function purgeUserDataAsync(targetEmail, ac
         const tData = tSheet.getDataRange().getValues();
         const tCols = getTaskSheetColumnIndices(tData[0] || []);
         const rowsToDelete = [];
+        let activeAssignees;
+        if (removedApps && tData.length > 1) {
+          const users = backendServices.getAllUsersSheetData();
+          const cols = getUsersColumnIndices(users[0] || []);
+          if (users.length < 2 || cols.statusCol < 0 || cols.emailCol < 0 || tCols.idxAssignee < 0 || tCols.idxStatus < 0 || tCols.idxCreatedBy < 0) {
+            throw new Error("Cannot verify task ownership or account status.");
+          }
+          activeAssignees = new Set(users.slice(1).filter(row => backendServices.isActiveAccount(row[cols.statusCol]))
+            .map(row => extractCleanEmail(row[cols.emailCol])).filter(Boolean));
+        }
         for (let i = 1; i < tData.length; i++) {
           const ownerColumn = removedApps ? tCols.idxCreatedBy : tCols.idxAssignee;
           if (extractCleanEmail(decryptTaskField_(tData[i][ownerColumn])) === cleanEmail) {
+            const status = tCols.idxStatus >= 0 ? decryptTaskField_(tData[i][tCols.idxStatus]) : "";
+            if (removedApps && !["closed", "completed", "hold"].includes(status.toLowerCase())) {
+              const assignee = extractCleanEmail(decryptTaskField_(tData[i][tCols.idxAssignee]));
+              if (assignee !== cleanEmail && activeAssignees.has(assignee)) continue;
+            }
             archive.tasks.push({
               taskId: tCols.idxTaskId >= 0 ? String(tData[i][tCols.idxTaskId] || "") : "",
               desc: tCols.idxDesc >= 0 ? decryptTaskField_(tData[i][tCols.idxDesc]) : "",
               priority: tCols.idxPriority >= 0 ? decryptTaskField_(tData[i][tCols.idxPriority]) : "",
-              status: tCols.idxStatus >= 0 ? decryptTaskField_(tData[i][tCols.idxStatus]) : "",
+              status,
               dueDate: tCols.idxDueDate >= 0 ? decryptTaskField_(tData[i][tCols.idxDueDate]) : "",
               recurrence: tCols.idxRec >= 0 ? decryptTaskField_(tData[i][tCols.idxRec]) : ""
             });
@@ -11553,30 +11571,11 @@ backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaint
     }
 
     try {
-      const tasksSheet = backendServices.getTasksSheet();
-      if (tasksSheet) {
-        const taskHeaders = (tasksSheet.getRange(1, 1, 1, Math.max(1, tasksSheet.getLastColumn())).getValues()[0] || []).map(h => String(h || "").trim().toLowerCase());
-        const hasTaskIdCol = taskHeaders.some(h => h.includes("task id") || h.includes("unique id") || h === "id");
-        const hasCalCol = taskHeaders.some(h => h.includes("calendar") || h.includes("invite") || h === "event");
-        const dueStr = Utilities.formatDate(now, "Asia/Kolkata", "yyyy-MM-dd");
-        const nowStr = Utilities.formatDate(now, "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss");
-        const sysEmail = "System";
-        const taskDesc = `SECURITY INVESTIGATION: ${reason} at ${source} by ${actorDisplay} (${ts}). Payload: ${String(offendingPayload || "").slice(0, 120)}`;
-        allMgrs.forEach((mgrEmail) => {
-          const tId = "TSK-" + Utilities.formatDate(now, "Asia/Kolkata", "yyyyMMdd") + "-" + Math.floor(1000 + Math.random() * 9000);
-          let row = [];
-          if (hasTaskIdCol && (hasCalCol || taskHeaders.length >= 10)) {
-            row = [tId, backendServices.encryptValue(mgrEmail), backendServices.encryptValue(taskDesc), backendServices.encryptValue("None"), backendServices.encryptValue("No"), backendServices.encryptValue("High"), backendServices.encryptValue("Open"), backendServices.encryptValue(dueStr), backendServices.encryptValue(nowStr), backendServices.encryptValue(sysEmail)];
-          } else if (hasTaskIdCol) {
-            row = [tId, backendServices.encryptValue(mgrEmail), backendServices.encryptValue(taskDesc), backendServices.encryptValue("None"), backendServices.encryptValue("High"), backendServices.encryptValue("Open"), backendServices.encryptValue(dueStr), backendServices.encryptValue(nowStr), backendServices.encryptValue(sysEmail)];
-          } else {
-            row = [backendServices.encryptValue(mgrEmail), backendServices.encryptValue(taskDesc), backendServices.encryptValue("None"), backendServices.encryptValue("No"), backendServices.encryptValue("High"), backendServices.encryptValue("Open"), backendServices.encryptValue(dueStr), backendServices.encryptValue(nowStr), backendServices.encryptValue(sysEmail)];
-          }
-          tasksSheet.insertRowBefore(2);
-          tasksSheet.getRange(2, 1, 1, row.length).setValues([row]);
-        });
-      }
-    } catch (tErr) {}
+      const taskDesc = `SECURITY INVESTIGATION: ${reason} at ${source} by ${actorDisplay} (${ts}). Payload: ${String(offendingPayload || "").slice(0, 120)}`;
+      backendServices.appendSystemTasks(allMgrs, taskDesc, Utilities.formatDate(now, "Asia/Kolkata", "yyyy-MM-dd"), "System", null, true);
+    } catch (tErr) {
+      console.error("Could not create emergency investigation tasks.");
+    }
   } catch (e) {}
 };
 

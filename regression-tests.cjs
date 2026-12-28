@@ -690,7 +690,13 @@ run("approved removal queues cleanup only for the removed apps and preserves oth
     context.backendServices.getEventSheet = () => assert.fail("unrelated Event must never be opened by the cleanup");
     context.backendServices.removeManagerFromAllUsers = () => assert.fail("access removal must preserve manager assignments");
     context.backendServices.getTasksSheet = () => ({ ...fakeSheet(taskRows), deleteRow: row => taskRows.splice(row - 1, 1) });
-    taskRows.push(["TSK-OWNED", other, "Created by the owner", "None", "", "Normal", "Open", "", "", owner]);
+    users.push(["Delegate", other, "", "Active", "User"], ["Inactive", "inactive@example.test", "", "Inactive", "User"]);
+    const removedEvents = [];
+    context.CalendarApp = {getDefaultCalendar: () => ({getEventById:id => ({deleteEvent:()=>removedEvents.push(id)})})};
+    taskRows.push(["TSK-OWNED", other.toUpperCase(), "Created by the owner", "Weekly", "keep-event", "Normal", "Open", "2000-01-01", "", owner]);
+    taskRows.push(["TSK-SELF", owner, "Self", "None", "self-event", "Normal", "Open", "", "", owner]);
+    taskRows.push(["TSK-CLOSED", other, "Closed", "None", "closed-event", "Normal", "Closed", "", "", owner]);
+    taskRows.push(["TSK-INACTIVE", "inactive@example.test", "Inactive", "None", "", "Normal", "Open", "", "", owner]);
     taskRows.push(["TSK-ASSIGNED", owner, "Owned by another user", "None", "", "Normal", "Open", "", "", other]);
 
     const approval = JSON.stringify({ sessionToken: "admin", email: owner, status: "Active" });
@@ -710,7 +716,10 @@ run("approved removal queues cleanup only for the removed apps and preserves oth
     assert.deepEqual(Array.from(tabs.MonthlyLedger, row => row[0]), ["P2"]);
     assert.deepEqual(Array.from(tabs.ChitOverview, row => row[0]), ["P2"]);
     assert.deepEqual(Array.from(tabs.NonAuctionChits, row => row[0]), ["Shared organiser"]);
-    assert.deepEqual(taskRows.slice(1).map(row => row[0]), ["TSK-ASSIGNED"]);
+    assert.deepEqual(taskRows.slice(1).map(row => row[0]), ["TSK-OWNED", "TSK-ASSIGNED"]);
+    assert.deepEqual(removedEvents,["self-event","closed-event"]);
+    assert.equal(taskRows[1][3],"Weekly");
+    assert.equal(taskRows[1][4],"keep-event");
     assert.equal(emails.length, 1);
     assert.equal(emails[0][1], "User Account Update");
     assert.match(emails[0][3].htmlBody, /were cleared:.*Plan My Day, Finance/);
@@ -2450,6 +2459,70 @@ run("managers share unlinked non-auction schemes without sharing other teams' li
     assert.deepEqual(view("manager","other@test.example")[1].slice(1),["C","S"]);
     assert.deepEqual(view("user","a@test.example")[1].slice(1),["A"]);
     assert.deepEqual(view("admin","admin@test.example")[1].slice(1),["D","A","B","C","S"]);
+});
+
+run("Suite 4 exercises delegation and locked investigation insertion on a nine-column dummy sheet", () => {
+    const {context} = makeServer();
+    new vm.Script(read("AutomatedSelfTest.gs")).runInContext(context);
+    const rows = [["Task ID","Assignee","Description","Recurrence","Priority","Due Date","Status","Created By","Calendar Event ID"]];
+    const sheet = fakeSheet(rows);
+    sheet.insertRowsBefore = (row,n) => rows.splice(row-1,0,...Array.from({length:n},()=>[]));
+    const usersSheet = fakeSheet([["Name","Email","Status"],["Manager","qa.manager@example.com","Active"],["Member","qa.member@example.com","Active"]]);
+    context.loginUser = () => "{}";
+    let ran = false;
+    context.withDummyQaEnvironment_ = (_,fn) => fn({
+        parseObj:JSON.parse,assertTrue:assert.ok,assertEqual:assert.equal,usersSheet,pmdSheet:sheet,
+        recordTest(name,test) {
+            if (name.startsWith("Plan My Day access removal")) { test(); ran = true; }
+        }
+    });
+    context.runQaSuite4_GoldEventsAndTasks();
+    assert(ran);
+    assert.equal(rows.length,3);
+    assert.equal(rows[2][0],"TSK-QA-KEEP");
+});
+
+run("emergency tasks use the shared lock, preserve existing rows and do not send duplicate mail", () => {
+    const {context,taskRows} = makeServer();
+    const svc = context.backendServices;
+    const original = ["TSK-KEEP","member@example.test","Keep","None","","Normal","Open"];
+    taskRows.push(original);
+    const calls = [];
+    const base = fakeSheet(taskRows);
+    const locked = () => vm.runInContext("scriptLockHeld", context);
+    svc.getAppDetailsSheet = () => null;
+    svc.sendMail = () => { calls.push(["alert",locked()]); return true; };
+    svc.getTasksSheet = () => ({
+        ...base,
+        insertRowsBefore(row,count) {
+            calls.push(["insert",locked(),row,count]);
+            taskRows.splice(row-1,0,...Array.from({length:count},()=>[]));
+        },
+        getRange(...args) {
+            calls.push(["write",locked()]);
+            return base.getRange(...args);
+        }
+    });
+    const trigger = () => svc.triggerEmergencyMaintenanceLock("QA","actor@example.test","test","fixture");
+    trigger();
+    assert.deepEqual(calls,[["alert",false],["insert",true,2,2],["write",true]]);
+    assert.equal(taskRows[3],original);
+    assert.deepEqual(taskRows.slice(1,3).map(row=>row[1]).sort(),["manager@example.test","other@example.test"]);
+    for (const row of taskRows.slice(1,3)) {
+        assert.equal(row[9],"System");
+        assert.equal(row[6],"Open");
+        assert.equal(row[5],"High");
+    }
+    assert.equal(locked(),false);
+    const lock = context.LockService.getScriptLock();
+    assert(lock.tryLock(1));
+    trigger();
+    lock.releaseLock();
+    assert.equal(taskRows.length,4);
+    assert.deepEqual(calls.slice(3),[["alert",false]]);
+    context.withScriptLock(trigger);
+    assert.equal(taskRows.length,6);
+    assert.equal(locked(),false);
 });
 
 run("closed task cleanup deletes only expired terminal rows and leaves open, held and concurrent tasks intact", () => {
