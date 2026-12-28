@@ -12221,18 +12221,22 @@ function saveAppDetail(key, value, authToken, description) {
     let oldDesc = "";
     let actualKeyName = cleanKey;
 
+    const duplicateRowsToDelete = [];
     for (let i = 1; i < vals.length; i++) {
       const decK = String(backendServices.decryptValue(String(vals[i][cols.keyIdx] || "")) || vals[i][cols.keyIdx] || "").trim();
       if (decK.toLowerCase() === cleanKey.toLowerCase()) {
-        foundRow = i + 1;
-        actualKeyName = decK || cleanKey;
-        const rawOldV = vals[i][cols.valIdx] !== undefined && vals[i][cols.valIdx] !== null ? vals[i][cols.valIdx] : "";
-        oldVal = String(backendServices.decryptValue(String(rawOldV)) || rawOldV).trim();
-        if (cols.descIdx >= 0) {
-          const rawOldD = vals[i][cols.descIdx] !== undefined && vals[i][cols.descIdx] !== null ? vals[i][cols.descIdx] : "";
-          oldDesc = String(backendServices.decryptValue(String(rawOldD)) || rawOldD).trim();
+        if (foundRow === -1) {
+          foundRow = i + 1;
+          actualKeyName = decK || cleanKey;
+          const rawOldV = vals[i][cols.valIdx] !== undefined && vals[i][cols.valIdx] !== null ? vals[i][cols.valIdx] : "";
+          oldVal = String(backendServices.decryptValue(String(rawOldV)) || rawOldV).trim();
+          if (cols.descIdx >= 0) {
+            const rawOldD = vals[i][cols.descIdx] !== undefined && vals[i][cols.descIdx] !== null ? vals[i][cols.descIdx] : "";
+            oldDesc = String(backendServices.decryptValue(String(rawOldD)) || rawOldD).trim();
+          }
+        } else {
+          duplicateRowsToDelete.push(i + 1);
         }
-        break;
       }
     }
 
@@ -12249,6 +12253,11 @@ function saveAppDetail(key, value, authToken, description) {
     if (!isCreate) {
       sheet.getRange(foundRow, 1, 1, rowWidth).setValues([rowArr]);
       for (let c = 0; c < rowWidth; c++) vals[foundRow - 1][c] = rowArr[c];
+      for (let dIdx = duplicateRowsToDelete.length - 1; dIdx >= 0; dIdx--) {
+        const dupRow = duplicateRowsToDelete[dIdx];
+        sheet.deleteRow(dupRow);
+        vals.splice(dupRow - 1, 1);
+      }
     } else {
       sheet.appendRow(rowArr);
       vals.push(rowArr);

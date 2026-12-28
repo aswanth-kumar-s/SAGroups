@@ -35,6 +35,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
   const origGetScriptProps = PropertiesService.getScriptProperties;
   const origGetProjectTriggers = ScriptApp.getProjectTriggers;
   const origNewTrigger = ScriptApp.newTrigger;
+  const origGetDefaultCal = typeof CalendarApp !== "undefined" ? CalendarApp.getDefaultCalendar : null;
   const dummyCacheStore = {};
   const dummyPropsStore = {
     encryptKey: "QA-Dummy-Encrypt-Key",
@@ -222,6 +223,16 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
         }
       };
     };
+    if (typeof CalendarApp !== "undefined") {
+      CalendarApp.getDefaultCalendar = function () {
+        const fakeEvt = { getId: function () { return "qa-cal-evt-1"; }, setTitle: function () {}, setDescription: function () {}, setTime: function () {}, deleteEvent: function () {} };
+        return {
+          createAllDayEvent: function () { return fakeEvt; },
+          createEvent: function () { return fakeEvt; },
+          getEventById: function () { return fakeEvt; }
+        };
+      };
+    }
 
     suiteFn({
       wb: dummyWb,
@@ -247,6 +258,9 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     PropertiesService.getScriptProperties = origGetScriptProps;
     ScriptApp.getProjectTriggers = origGetProjectTriggers;
     ScriptApp.newTrigger = origNewTrigger;
+    if (typeof CalendarApp !== "undefined" && origGetDefaultCal) {
+      CalendarApp.getDefaultCalendar = origGetDefaultCal;
+    }
     Object.keys(executionCache).forEach(function (k) { delete executionCache[k]; });
     Object.assign(executionCache, origExecutionCache);
 
