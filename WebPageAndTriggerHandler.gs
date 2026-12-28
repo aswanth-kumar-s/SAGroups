@@ -2979,7 +2979,7 @@ function saveNewUser(data) {
 
   const { status, email, name, managers, id, dob } = registration;
   if (status !== "reopened") {
-    backendServices.completeRegistrationStep({ type: "maxSafeUsersCheck" });
+    backendServices.queueAlert({ type: "maxSafeUsersCheck" });
   }
   const pending = ["pending", "pending approval", "reopened"].includes(status);
   const failed = [];

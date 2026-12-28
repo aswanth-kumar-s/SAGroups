@@ -60,7 +60,7 @@ node regression-tests.cjs
 
 ### Apps Script clock triggers
 
-New registrations check maxSafeUsers immediately after insertion. Managers receive a capacity alert only above the limit. Reopening an account does not add a user. The daily timer also checks the count.
+New registrations queue a maxSafeUsers check after insertion. The worker counts users when it runs. If scheduling fails, the registration handler runs the check directly. Managers receive a capacity alert only above the limit. Reopening an account does not add a user. The daily timer also checks the count.
 
 Saving, changing or cancelling a maintenance window queues a member email immediately. The background worker skips superseded updates. Notices use the Scheduled Maintenance Gmail thread when the recipients match and Gmail threading is available. Delivery time depends on the queue. The minutes timer handles later reminders, start and completion.
 

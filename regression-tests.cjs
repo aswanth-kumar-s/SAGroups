@@ -541,7 +541,8 @@ run("registration still completes when invalidation replaces the execution cache
     server.context.invalidateSummaryCache_ = () => vm.runInContext("executionCache = {};", server.context);
     assert.match(register(server, otp), /^Success/);
     const pending = [...server.properties.keys()].filter(key => /^async_job_\d+_[0-9a-f-]+$/i.test(key));
-    assert.equal(pending.length, 1);
+    assert.equal(pending.length, 2);
+    assert.equal(pending.filter(key => server.properties.get(key + "_0").includes("maxSafeUsersCheck")).length, 1);
     assert.equal(server.taskRows.length, 2);
     assert.equal(server.emails.length, 2);
     assert.equal(server.triggers.length, 1);
@@ -1964,13 +1965,16 @@ run("directory count, queued export, and delivery honor the requester's live acc
     assert.equal(context.getUserDirectoryReportCount("manager"), null);
 });
 
-run("new registration checks actual user count and only alerts above the limit", () => {
+run("new registration queues the user count check and only alerts above the limit", () => {
     for (const over of [false, true]) {
         const server = makeServer();
         server.users.push(["Manager", "manager@example.test", "", "Active", "Manager"]);
         server.config.maxSafeUsers = String(server.users.length - Number(over));
         const otp = issueSignup(server, "test@example.test");
         assert.match(register(server, otp), /^Success/);
+        assert(!server.emails.some(mail => mail[1] === "User Capacity Alert"));
+        assert([...server.properties.values()].some(value => String(value).includes("maxSafeUsersCheck")));
+        server.context.flushAsyncNotificationQueue({ triggerUid: server.triggers[0].getUniqueId(), authMode: clockAuth });
         const alerts = server.emails.filter(mail => mail[1] === "User Capacity Alert");
         assert.equal(alerts.length, Number(over));
         if (over) assert(alerts[0][0].includes("manager@example.test"));
