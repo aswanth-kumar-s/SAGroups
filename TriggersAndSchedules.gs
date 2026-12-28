@@ -440,7 +440,7 @@ backendServices.sendMaintenanceCancelledBroadcast = function sendMaintenanceCanc
 * Fills unassigned monthly balance cells with zeros across active sheets.
 */
 function assignZeros(event) {
-  if (backendServices.isClockTriggerEvent(event)) return backendServices.assignZeros();
+  if (backendServices.isClockTriggerEvent(event) && backendServices.isLastDayOfMonth(new Date())) return backendServices.assignZeros();
 }
 
 backendServices.assignZeros = function assignZeros(allowedEmails = null) {
@@ -738,7 +738,12 @@ function enforceMonthlyBillPayments(event) {
 
 backendServices.enforceMonthlyBillPayments = function enforceMonthlyBillPayments(bypassDateCheck = false, allowedEmails = null) {
   const today = new Date();
-  if (!bypassDateCheck && Number(formatDateIST(today, "d")) !== getDynamicIntConfig("billingEnforcementDay")) return "Skipped - Today is outside the configured billing enforcement day.";
+  if (!bypassDateCheck) {
+    const day = Number(formatDateIST(today, "d"));
+    const configured = Number(getDynamicIntConfig("billingEnforcementDay"));
+    const shortMonth = configured > day && configured <= 31 && backendServices.isLastDayOfMonth(today);
+    if (day !== configured && !shortMonth) return "Skipped - Today is outside the configured billing enforcement day.";
+  }
   return withScriptLock(() => {
     const sheet = backendServices.getUsersSheet();
     const rows = backendServices.decryptUsersMatrix(sheet.getDataRange().getValues());
@@ -1462,8 +1467,6 @@ backendServices.processSingleAsyncNotificationTask = function processSingleAsync
     return backendServices.processAccountUpdateNotice(task);
   } else if (task.type === "birthdayCheck") {
     backendServices.triggerBirthdayWishIfDobIsToday(task.dob, task.email);
-  } else if (task.type === "maxSafeUsersCheck") {
-    backendServices.checkMaxSafeUsers();
   } else if (task.type === "publicContact") {
     backendServices.processPublicContact(task);
   } else if (task.type === "financeInterestApprovalTask") {
@@ -1597,7 +1600,12 @@ backendServices.refreshChitOverview = function refreshChitOverview(allowedEmails
 * Checks for missing zero entries at month-end and creates reminder tasks.
 */
 function reminderForAssigningZero(event) {
-  if (backendServices.isClockTriggerEvent(event)) return backendServices.reminderForAssigningZero();
+  if (!backendServices.isClockTriggerEvent(event)) return;
+  const today = new Date();
+  const tomorrow = new Date(today.getTime() + 86400000);
+  if (backendServices.isLastDayOfMonth(today) || backendServices.isLastDayOfMonth(tomorrow)) {
+    return backendServices.reminderForAssigningZero();
+  }
 }
 
 backendServices.reminderForAssigningZero = function reminderForAssigningZero(allowedEmails = null) {
@@ -1796,8 +1804,8 @@ function resetSheets(event) {
   if (backendServices.isClockTriggerEvent(event)) return backendServices.resetSheets();
 }
 
-backendServices.resetSheets = function resetSheets() {
-  if (date.getMonth() !== 11) return;
+backendServices.resetSheets = function resetSheets(date = new Date()) {
+  if (formatDateIST(date, "yyyy-MM-dd").slice(5) !== "12-31") return;
 
   const originalSpreadsheet = backendServices.getSpreadsheet();
   const origName = String(originalSpreadsheet.getName() || "").trim();
@@ -2899,7 +2907,7 @@ backendServices.createMissingMobileTaskAsync = function createMissingMobileTaskA
 */
 function sendMonthlyBills(event) {
   if (!backendServices.isClockTriggerEvent(event)) return;
-  return backendServices.isLastDayOfMonth(new Date()) ? backendServices.sendMonthlyBills() : backendServices.accrueDailyBills();
+  if (backendServices.isLastDayOfMonth(new Date())) return backendServices.sendMonthlyBills();
 }
 
 backendServices.sendMonthlyBills = function sendMonthlyBills(bypassDateCheck = false, allowedEmails = null) {
@@ -3216,20 +3224,11 @@ function acknowledgeLoginMilestone(authToken, scope, category, milestoneAmount) 
   return true;
 }
 
-backendServices.enqueueMaxSafeUsersCheckIfConfigured = function enqueueMaxSafeUsersCheckIfConfigured() {
-  try {
-    const maxSafe = getDynamicIntConfig("maxSafeUsers");
-    if (maxSafe > 0) {
-      backendServices.enqueueAsyncAppDetailNotification({ type: "maxSafeUsersCheck" });
-    }
-  } catch (e) {}
-};
-
 /**
 * Checks whether total user count exceeds maxSafeUsers in App Details and notifies all active managers on a shared thread.
 */
 function checkMaxSafeUsersScheduled(event) {
-  if (!event || backendServices.isClockTriggerEvent(event)) {
+  if (backendServices.isClockTriggerEvent(event)) {
     return backendServices.checkMaxSafeUsers();
   }
 }

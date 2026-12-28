@@ -2976,7 +2976,6 @@ function saveNewUser(data) {
   });
   if (typeof registration === "string") return registration;
 
-  backendServices.enqueueMaxSafeUsersCheckIfConfigured();
 
   const { status, email, name, managers, id, dob } = registration;
   const pending = ["pending", "pending approval", "reopened"].includes(status);
@@ -3244,7 +3243,6 @@ function saveUserDetails(data) {
         }
       }
     }
-    backendServices.enqueueMaxSafeUsersCheckIfConfigured();
 
     if (session && ("portalModules" in userData || "moduleAccess" in userData || "accessTo" in userData)) {
       const { loggeduserpin, pin, loggeduseroldpin, loggeduserotp, loggedusername, loggeduserdob, ...profile } = userData;
@@ -4241,7 +4239,6 @@ function updateUser(data) {
     if (dobChange && Object.prototype.hasOwnProperty.call(userData, "dob") && userData.dob) {
       backendServices.enqueueAsyncAppDetailNotification({ type: "birthdayCheck", email: targetEmail, dob: userData.dob });
     }
-    backendServices.enqueueMaxSafeUsersCheckIfConfigured();
 
     return "Success - User updated successfully";
   });
@@ -5144,7 +5141,6 @@ function saveAccountDetails(data) {
         }
       }
     }
-    backendServices.enqueueMaxSafeUsersCheckIfConfigured();
 
     return accessApprovalRequested
       ? "Success - Profile updated. Your requested access change is Pending Access Approval from a Manager."
@@ -12095,7 +12091,7 @@ backendServices.enqueueAsyncAppDetailNotification = function enqueueAsyncAppDeta
   try {
     return withScriptLock(() => {
       const props = PropertiesService.getScriptProperties();
-      if (taskPayload && (taskPayload.type === "refreshChitOverview" || taskPayload.type === "checkMaxSafeUsers")) {
+      if (taskPayload && taskPayload.type === "refreshChitOverview") {
         const allProps = props.getProperties();
         const prefixKeys = Object.keys(allProps).filter((k) => k.startsWith(ASYNC_JOB_PREFIX) && !/_\d+$/.test(k));
         for (const pk of prefixKeys) {

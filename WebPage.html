@@ -28191,13 +28191,25 @@
           }
       }
 
+      function restorePortalWarning() {
+          if (document.hidden) return;
+          checkInactivityElapsed();
+          if (!window.isWarningPopupOpen || Date.now() >= window.inactivityWarningDeadline) return;
+          // A restored page may have lost the dialog's visible state. Keep the original deadline.
+          const modal = document.getElementById("inactivity-modal");
+          if (modal) modal.style.display = "flex";
+      }
+
       document.addEventListener("visibilitychange", () => {
           if (document.hidden) warnWhenPortalIsHidden();
           else {
-              checkInactivityElapsed();
+              restorePortalWarning();
               checkCurrentLoginSession();
           }
       });
+      window.addEventListener("pagehide", warnWhenPortalIsHidden);
+      window.addEventListener("pageshow", restorePortalWarning);
+      window.addEventListener("focus", restorePortalWarning);
 
       // Displays the session timeout warning modal with a live countdown.
       function showInactivityWarning(reason = "idle") {
@@ -28264,6 +28276,8 @@
               window.inactivityHeartbeatInterval = null;
           }
           window.isWarningPopupOpen = false;
+          window.inactivityWarningDeadline = 0;
+          window.inactivityWarningReason = "";
           resetInactivityTimer();
       }
 

@@ -2302,8 +2302,12 @@ run("resetSheets dummy-workbook test: skips closed parties, rolls over chit term
     services.getSpreadsheet = () => ({ getName: () => "Finance 2026", getId: () => "wb-2026" });
     context.DriveApp = { getFileById: () => ({ makeCopy: () => ({ getId: () => "wb-bak" }), setName: () => {} }) };
     context.SpreadsheetApp = { openById: () => ({ getUrl: () => "https://docs.google.com/spreadsheets/d/wb-bak" }) };
-    context.date = new Date(2026, 11, 28);
-    services.resetSheets();
+    for (const day of ["2026-01-01", "2026-11-30", "2026-12-01", "2026-12-30"]) {
+        services.resetSheets(new Date(day + "T12:00:00Z"));
+        assert.equal(emails.length, 0);
+        assert.deepEqual(written, {});
+    }
+    services.resetSheets(new Date("2026-12-31T12:00:00Z"));
     assert(emails.some(e => e[1] === "Yearly Finance Report" && e[3].htmlBody.includes("Open Chit - 1") && !e[3].htmlBody.includes("Closed Chit - 1")));
     const openNextRows = (written.MonthlyLedger || []).filter(r => r[0] === "P1");
     assert.equal(openNextRows.length, 12);

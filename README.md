@@ -57,3 +57,20 @@ node regression-tests.cjs
 ### Apps Script Automated QA Self-Tests
 - **From the Web App:** Log in as a Manager, open **Manager Portal → Triggers**, and click **Run Automated QA Self-Tests**.
 - **From the Apps Script Editor:** Run `runAllAutomatedSelfTests()` or any individual `runQaSuite1_*`–`runQaSuite7_*` function.
+
+### Apps Script clock triggers
+
+Use Asia/Kolkata for the project and timers. Install one trigger per handler. Replace overlapping schedules. Each daily trigger checks its own date before doing the work.
+
+| Handler | Timer | Automatic action |
+| --- | --- | --- |
+| sendScheduledMaintenanceAlerts | Minutes timer, every 15 or 30 minutes | Checks upcoming, active and completed maintenance |
+| checkMaxSafeUsersScheduled | Day timer, daily | Alerts managers above maxSafeUsers |
+| notifyChitsEndingInTwoMonths | Day timer, daily | First day of the month |
+| estimatedChitAmount | Month timer, 25th | Runs on every invocation |
+| enforceMonthlyBillPayments | Day timer, daily | Configured day, capped at month-end |
+| reminderForAssigningZero | Day timer, daily | Last two calendar days |
+| assignZeros, prepareOwnerMonthlyReport, sendMonthlyBills, sendChitProfitMail | Separate daily timers | Last calendar day, with zero assignment before reports and daily accrual before billing |
+| resetSheets | Day timer, daily | December 31 only, after all monthly jobs and before midnight IST |
+
+Allow separate time windows for dependent jobs. The Manager Portal can run either alert check on demand. Annual reset is scheduled only.
