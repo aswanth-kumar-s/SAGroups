@@ -136,6 +136,7 @@ function makeServer({ projectUserIdentities = false } = {}) {
             base64DecodeWebSafe: value => [...Buffer.from(value, "base64")],
             base64EncodeWebSafe: value => Buffer.from(value).toString("base64").replace(/\+/g, "-").replace(/\//g, "_"),
             formatDate: (date, timeZone, pattern) => {
+                if (pattern === "yyyy-MM") return date.toISOString().slice(0, 7);
                 if (pattern === "yyyyMMdd") return date.toISOString().slice(0, 10).replace(/-/g, "");
                 if (pattern === "yyyyMM") return date.toISOString().slice(0, 7).replace(/-/g, "");
                 if (pattern === "yyyy-MM-dd") return date.toISOString().slice(0, 10);
@@ -2335,6 +2336,41 @@ run("full-lifecycle end-to-end: signup, OTP, login, forgot PIN, finance, gold, e
     assert.match(String(closeRes), /Success|closed|inactive/i);
     assert.equal(context.isCurrentLoginSession(userToken), false);
     assert.equal(context.isCurrentLoginSession(mgrToken), true);
+});
+
+run("27th reminder queues one email per new consolidated task and skips encrypted duplicates", () => {
+    const { context, users, taskRows, emails, triggers, createSystemTask, sheetEncode, sheetDecode } = makeServer();
+    const services = context.backendServices;
+    const owner = "owner@example.test", manager = "manager@example.test", other = "other@example.test";
+    users.push(["Other owner", other, "", "Active", "User", "", "", "", "", manager, "Finance"],
+        ["Owner", owner, "", "Active", "User", "", "", "", "", manager, "Plan My Day"],
+        ["Manager", manager, "", "Active", "Manager"]);
+    Object.assign(services, { createSystemTask, encryptValue: sheetEncode, decryptValue: sheetDecode });
+    services.readDecryptedFinTab = () => ({rows: [
+        ["1", "Alpha", owner, "", "", "", "Monthly"],
+        ["2", "Beta", owner, "", "", "", "Monthly"],
+        ["3", "Gamma", other, "", "", "", "Monthly"]
+    ]});
+    services.buildVirtualPartyGrid = () => ({grid: Array.from({length: 14}, () => Array(11).fill(""))});
+    services.reminderForAssigningZero();
+    services.reminderForAssigningZero();
+    assert.equal(taskRows.length, 3);
+    assert.equal(emails.length, 0);
+    assert.equal(triggers.length, 1);
+    context.flushAsyncNotificationQueue({ triggerUid: triggers[0].getUniqueId(), authMode: clockAuth });
+    assert.equal(emails.length, 2);
+    for (const recipient of [owner, manager]) {
+        const mail = emails.find(message => message[0] === recipient);
+        assert.equal(mail[1], "[Plan My Day] Task Notification");
+        const body = mail[3].htmlBody;
+        assert.equal(body.includes("Alpha"), recipient === owner);
+        assert.equal(body.includes("Beta"), recipient === owner);
+        assert.equal(body.includes("Gamma"), recipient === manager);
+        assert.match(body, /\d{4}-\d{2}-27/);
+    }
+    services.reminderForAssigningZero();
+    assert.equal(triggers.length, 0);
+    assert.equal(taskRows.length, 3);
 });
 
 run("scheduled zero reminders run only on the 27th and assignment only on the 28th IST", () => {

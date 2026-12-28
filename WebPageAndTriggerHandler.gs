@@ -1559,7 +1559,7 @@ backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, 
       const statusColumn = cols.idxStatus >= 0 ? cols.idxStatus : (hasId && hasCalendar ? 6 : 5);
       for (const row of values.slice(1)) {
         if (decryptTaskField_(row[statusColumn]).toLowerCase() === "closed") continue;
-        const assignee = extractCleanEmail(row[assigneeColumn]);
+        const assignee = extractCleanEmail(decryptTaskField_(row[assigneeColumn]));
         if (targets.includes(assignee) && decryptTaskField_(row[textColumn]).toLowerCase().includes(token)) {
           openDuplicates.add(assignee);
         }

@@ -73,7 +73,7 @@ Use Asia/Kolkata for the project and timers. Install one trigger per handler. Re
 | notifyChitsEndingInTwoMonths | Day timer, daily | First day of the month |
 | estimatedChitAmount | Month timer, 25th | Runs on every invocation |
 | enforceMonthlyBillPayments | Day timer, daily | Configured day, capped at month-end |
-| reminderForAssigningZero | Month timer, 27th | Remind owners before zero assignment |
+| reminderForAssigningZero | Month timer, 27th | Queue one email per new consolidated Plan My Day task for the owner or assigned manager |
 | assignZeros | Month timer, 28th | Fill missing entries and carry balances forward |
 | prepareOwnerMonthlyReport, sendMonthlyBills, sendChitProfitMail | Separate daily timers | Last calendar day, after zero assignment and daily accrual |
 | resetSheets | Day timer, daily | December 31 only, after all monthly jobs and before midnight IST |

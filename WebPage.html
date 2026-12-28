@@ -28187,8 +28187,6 @@
           }
       }
 
-      // An embedded page can miss a focus or visibility event. Observe transitions
-      // independently of the idle timer, which is restarted on every interaction.
       let portalFocusWatch = null;
       let portalWasFocused = false;
       function checkPortalFocus() {
@@ -28206,7 +28204,6 @@
           if (document.hidden) return;
           checkInactivityElapsed();
           if (!window.isWarningPopupOpen || Date.now() >= window.inactivityWarningDeadline) return;
-          // A restored page may have lost the dialog's visible state. Keep the original deadline.
           const modal = document.getElementById("inactivity-modal");
           if (modal) modal.style.display = "flex";
       }
@@ -28218,7 +28215,6 @@
               checkCurrentLoginSession();
           }
       });
-      // Switching apps can blur a still-visible browser window without hiding the page.
       window.addEventListener("blur", () => {
           if (!IS_LOGGED_IN || document.hidden || window.isWarningPopupOpen) return;
           if (document.activeElement?.tagName === "IFRAME") return;
