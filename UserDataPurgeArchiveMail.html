@@ -1,9 +1,19 @@
+<!--
+  Purpose: HTML email template for user data purge confirmation and archived record summary notifications.
+  Created: 2025-01-01 | By: Ashok Aswanth
+  Last Modified: 2026-12-28 | By: Ashok Aswanth
+  Version: V1.0
+  Version History:
+    - V1.0 (2026-12-28, Ashok Aswanth): Mobile-responsive purge archive notification template.
+-->
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <style>
-    body { font-family: 'Segoe UI', Arial, sans-serif; font-size: 13.5px; color: #1e293b; background: #f8fafc; margin: 0; padding: 16px; }
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
+    <style>
+    body { font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif; font-size: 13.5px; color: #1e293b; background: #f8fafc; margin: 0; padding: 16px; }
     .card { max-width: 760px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 20px; }
     h2 { margin: 0 0 6px; font-size: 18px; color: #b91c1c; }
     h3 { margin: 18px 0 8px; font-size: 14.5px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
@@ -12,27 +22,27 @@
     th { background: #f1f5f9; font-weight: 700; color: #334155; }
     .meta { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; }
     .empty { color: #64748b; font-style: italic; font-size: 12.5px; }
+  @media (max-width: 640px) { body { padding: 8px; } .card { padding: 10px; } table { table-layout: fixed; } th, td { padding: 5px 3px; overflow-wrap: anywhere; } }
   </style>
 </head>
 <body>
   <div class="card">
     <h2>Deleted User Data Archive</h2>
     <div class="meta">
-      <div><strong>User:</strong> <?= archive.userName ?> (<?= archive.userEmail ?>)</div>
+      <div><strong>User:</strong> <?= archive.userName ?></div>
       <div><strong>Reason:</strong> <?= archive.reason ?></div>
-      <div><strong>Triggered By:</strong> <?= archive.actorEmail ?></div>
       <div><strong>Processed At:</strong> <?= archive.timestamp ?></div>
     </div>
 
     <h3>Finance Parties (<?= archive.parties.length ?>)</h3>
     <? if (archive.parties.length > 0) { ?>
       <table>
-        <thead><tr><th>Party ID</th><th>Sheet Name</th><th>Living Area</th><th>Contact</th><th>Email</th><th>Interest Type</th><th>Auction Chit</th><th>Status</th></tr></thead>
+        <thead><tr><th>Party ID</th><th>Sheet Name</th><th>Living Area</th><th>Contact</th><th>Interest Type</th><th>Auction Chit</th><th>Status</th></tr></thead>
         <tbody>
           <? for (var i = 0; i < archive.parties.length; i++) { var p = archive.parties[i]; ?>
             <tr>
               <td><?= p.partyId ?></td><td><?= p.sheetName ?></td><td><?= p.livingArea ?></td>
-              <td><?= p.contact ?></td><td><?= p.email ?></td><td><?= p.interestType ?></td>
+              <td><?= p.contact ?></td><td><?= p.interestType ?></td>
               <td><?= p.isAuction ?></td><td><?= p.status ?></td>
             </tr>
           <? } ?>
@@ -63,10 +73,10 @@
     <h3>Gold Transactions (<?= archive.gold.length ?>)</h3>
     <? if (archive.gold.length > 0) { ?>
       <table>
-        <thead><tr><th>Date</th><th>Type</th><th>Carat</th><th>Grams</th><th>Price</th></tr></thead>
+        <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Carat</th><th>Grams</th><th>Price</th></tr></thead>
         <tbody>
           <? for (var i = 0; i < archive.gold.length; i++) { var g = archive.gold[i]; ?>
-            <tr><td><?= g.date ?></td><td><?= g.type ?></td><td><?= g.carat ?></td><td><?= g.gram ?></td><td><?= g.price ?></td></tr>
+            <tr><td><?= g.date ?></td><td><?= g.type ?></td><td><?= g.description ?></td><td><?= g.carat ?></td><td><?= g.gram ?></td><td><?= g.price ?></td></tr>
           <? } ?>
         </tbody>
       </table>
@@ -102,5 +112,6 @@
       <p class="empty">No tasks found.</p>
     <? } ?>
   </div>
+    <p style="font-size:13px;color:#475569;text-align:center;">This mailbox is not monitored. Use Contact Us in the app for help.</p>
 </body>
 </html>

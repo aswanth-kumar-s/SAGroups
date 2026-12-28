@@ -1,3 +1,11 @@
+<!--
+  Purpose: HTML email template for chit maturity, estimated profit summary, and payout notifications.
+  Created: 2025-01-01 | By: Ashok Aswanth
+  Last Modified: 2026-12-28 | By: Ashok Aswanth
+  Version: V1.0
+  Version History:
+    - V1.0 (2026-12-28, Ashok Aswanth): Mobile-responsive HTML template with dynamic app branding & IST timings.
+-->
 <!DOCTYPE html>
 <html lang="en">
   <head>
@@ -5,12 +13,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <title>Estimated Chit Amount - <?= currMonth ?></title>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
     <style>
       body {
         margin: 0;
         padding: 0;
         background-color: #f1f5f9;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif;
         color: #1e293b;
         -webkit-font-smoothing: antialiased;
       }
@@ -38,7 +47,7 @@
         border-radius: 8px;
       }
       .email-header {
-        background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 60%, #312e81 100%);
+        background: #342447; border-bottom: 2px solid #d7bef7;
         padding: 22px 28px;
         color: #ffffff;
       }
@@ -189,7 +198,7 @@
               if(owner === "grandTotal") continue;
               const ownerData = ownersData[owner];
           ?>
-            <div style="margin-top: 24px; padding-bottom: 6px; border-bottom: 2px solid #6366f1;">
+            <div style="margin-top: 24px; padding-bottom: 6px; border-bottom: 2px solid #7953a5;">
               <h3 style="margin: 0; font-size: 15px; font-weight: 700; color: #1e1b4b; text-transform: uppercase; letter-spacing: 0.5px;">
                 <?= owner.toUpperCase() ?>
               </h3>
@@ -272,5 +281,6 @@
         </div>
       </div>
     </div>
-  </body>
+      <p style="font-size:13px;color:#475569;text-align:center;">This mailbox is not monitored. Use Contact Us in the app for help.</p>
+</body>
 </html>
