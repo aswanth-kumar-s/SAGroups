@@ -1964,6 +1964,58 @@ run("directory count, queued export, and delivery honor the requester's live acc
     assert.equal(context.getUserDirectoryReportCount("manager"), null);
 });
 
+run("new registration checks actual user count and only alerts above the limit", () => {
+    for (const over of [false, true]) {
+        const server = makeServer();
+        server.users.push(["Manager", "manager@example.test", "", "Active", "Manager"]);
+        server.config.maxSafeUsers = String(server.users.length - Number(over));
+        const otp = issueSignup(server, "test@example.test");
+        assert.match(register(server, otp), /^Success/);
+        const alerts = server.emails.filter(mail => mail[1] === "User Capacity Alert");
+        assert.equal(alerts.length, Number(over));
+        if (over) assert(alerts[0][0].includes("manager@example.test"));
+    }
+});
+
+run("maintenance save and cancellation by another manager share one Gmail thread", () => {
+    const { context } = makeServer();
+    const services = context.backendServices;
+    const key = "appScheduledMaintanenceDate";
+    const rows = [["Key", "Value", "Note"], [key, "", "keep"]];
+    const actor = "actor@example.test", manager = "manager@example.test", member = "member@example.test";
+    const payloads = [], messages = [], tasks = [];
+    context.requireAuthSession = email => ({ email, roleLower: "manager" });
+    services.getAppDetailsSheet = () => fakeSheet(rows);
+    services.getAllActiveUserEmails = () => [actor, manager, member];
+    services.enqueueAsyncAppDetailNotification = task => { if (task.type !== "appDetailChange") tasks.push(task); return true; };
+    context.Gmail = { Users: { Messages: { send: payload => {
+        payloads.push(payload);
+        messages.push({
+            getFrom: () => "app@example.test", getTo: () => actor, getSubject: () => "Scheduled Maintenance",
+            getHeader: key => ({ "Message-ID": "<maintenance@example.test>", Cc: manager, Bcc: member })[key] || "",
+            getThread: () => ({ getId: () => "maintenance-thread" })
+        });
+    } } } };
+    context.GmailApp = { search: () => [{ getMessages: () => [...messages] }] };
+    const start = Date.now() + 15 * 86400000;
+    const value = new Date(start).toISOString() + " to " + new Date(start + 3600000).toISOString();
+    const earlier = value.replace(new Date(start).toISOString(), new Date(start - 3600000).toISOString());
+    assert(context.saveAppDetail(key, earlier, actor).success);
+    assert(context.saveAppDetail(key, value, actor).success);
+    assert(context.saveAppDetail(key, value, actor).success);
+    assert.equal(tasks.length, 2);
+    services.processSingleAsyncNotificationTask(tasks.shift());
+    assert.equal(payloads.length, 0);
+    services.processSingleAsyncNotificationTask(tasks.shift());
+    assert.equal(payloads.length, 1);
+    assert(context.cancelScheduledMaintenance(manager).success);
+    assert(context.cancelScheduledMaintenance(manager).success);
+    assert.equal(tasks.length, 1);
+    services.processSingleAsyncNotificationTask(tasks.shift());
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[1].threadId, "maintenance-thread");
+});
+
 run("pricing and maintenance broadcasts deduplicate actor, manager and active members", () => {
     const { context, emails } = makeServer();
     assert(context.backendServices.sendMemberBroadcast("Scheduled Maintenance", "Update", "actor@example.test", [

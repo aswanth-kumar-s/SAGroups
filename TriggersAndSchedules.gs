@@ -408,6 +408,36 @@ backendServices.sendMemberBroadcast = function sendMemberBroadcast(subject, body
   return backendServices.sendMail(subject, to, body, null, backendServices.getNotificationManagers(to).join(","), active.join(","), null, { replyToAccount: to });
 };
 
+// Prefer the background worker. If trigger creation fails, deliver inline.
+backendServices.queueAlert = function queueAlert(task) {
+  if (!backendServices.enqueueAsyncAppDetailNotification(task)) {
+    try { backendServices.processSingleAsyncNotificationTask(task); }
+    catch (err) { console.error("Alert delivery failed: " + task.type); }
+  }
+};
+
+backendServices.onMaintenanceChange = function onMaintenanceChange(before, after, actor) {
+  const window = parseMaintenanceWindow(after || before);
+  const start = window.startDate?.getTime();
+  const end = window.endDate?.getTime();
+  if (!start || !end || end <= start) return;
+  const props = PropertiesService.getScriptProperties();
+  const prefix = "maint_alert_" + start + "_";
+  const planner = (before && props.getProperty("maintenance_scheduled_by")) || actor;
+  const revision = Utilities.getUuid();
+  props.setProperty("maintenance_notice_revision", revision);
+  if (!after) {
+    props.setProperty(prefix + "cancelled", new Date().toISOString());
+    backendServices.queueAlert({ type: "cancelMaintenance", revision, rawVal: before, actorEmail: planner });
+    return;
+  }
+  props.setProperty("maintenance_scheduled_by", planner);
+  for (const flag of ["cancelled", "finished", "scheduled", "1_week", "1_day", "in_progress"]) {
+    props.deleteProperty(prefix + flag);
+  }
+  if (end > Date.now()) backendServices.queueAlert({ type: "scheduleMaintenance", revision, start, end, actorEmail: planner });
+};
+
 backendServices.sendMaintenanceCancelledBroadcast = function sendMaintenanceCancelledBroadcast(rawVal, actorEmail) {
   if (!rawVal) return;
   const maintWindow = parseMaintenanceWindow(rawVal);
@@ -431,7 +461,7 @@ backendServices.sendMaintenanceCancelledBroadcast = function sendMaintenanceCanc
     </div>
   `;
 
-  backendServices.sendMemberBroadcast("Scheduled Maintenance", body, actorEmail, activeUserEmails);
+  return backendServices.sendMemberBroadcast("Scheduled Maintenance", body, actorEmail, activeUserEmails);
 };
 
 // ============================================================================
@@ -1101,7 +1131,7 @@ function flushAsyncNotificationQueue(event) {
       }
       const retryKey = key + "_retry";
       const attempts = Number(saved[retryKey] || 0);
-      if (failed && (jobType === "registrationWelcome" || jobType === "registrationReview" || jobType === "emailChangeRequested" || jobType === "purgeUserData" || jobType === "accountUpdated" || jobType === "pinTemporarilyBlocked" || jobType === "userDirectoryReport" || jobType === "sendMail")) {
+      if (failed && (jobType === "scheduleMaintenance" || jobType === "cancelMaintenance" || jobType === "maxSafeUsersCheck" || jobType === "registrationWelcome" || jobType === "registrationReview" || jobType === "emailChangeRequested" || jobType === "purgeUserData" || jobType === "accountUpdated" || jobType === "pinTemporarilyBlocked" || jobType === "userDirectoryReport" || jobType === "sendMail")) {
         if (attempts < 2) {
           props.setProperty(retryKey, String(attempts + 1));
           continue;
@@ -1438,6 +1468,8 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
 */
 backendServices.processSingleAsyncNotificationTask = function processSingleAsyncNotificationTask(task) {
   if (!task || typeof task !== "object") return;
+  if ((task.type === "scheduleMaintenance" || task.type === "cancelMaintenance") && task.revision &&
+      task.revision !== PropertiesService.getScriptProperties().getProperty("maintenance_notice_revision")) return true;
   if (task.type === "appDetailChange") {
     try {
       backendServices.notifyAppDetailChange(task.action, task.key, task.oldVal, task.newVal, task.actorEmail);
@@ -1446,10 +1478,12 @@ backendServices.processSingleAsyncNotificationTask = function processSingleAsync
         backendServices.notifyActiveUsersOnPricingChange(task.oldVal, task.newVal, task.actorEmail, setting);
       }
     } catch (nErr) {}
+  } else if (task.type === "maxSafeUsersCheck") {
+    return !String(backendServices.checkMaxSafeUsers()).startsWith("Error:");
+  } else if (task.type === "scheduleMaintenance") {
+    return backendServices.sendScheduledMaintenanceAlerts(null, task.actorEmail, task);
   } else if (task.type === "cancelMaintenance" && task.rawVal) {
-    try {
-      backendServices.sendMaintenanceCancelledBroadcast(task.rawVal, task.actorEmail);
-    } catch (mErr) {}
+    return backendServices.sendMaintenanceCancelledBroadcast(task.rawVal, task.actorEmail);
   } else if (task.type === "userDirectoryReport") {
     return backendServices.sendUserDirectoryReport(task);
   } else if (task.type === "pinTemporarilyBlocked") {
@@ -2939,10 +2973,10 @@ function sendScheduledMaintenanceAlerts(event) {
   if (backendServices.isClockTriggerEvent(event)) return backendServices.sendScheduledMaintenanceAlerts();
 }
 
-backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenanceAlerts(allowedEmails = null, actorEmail = "") {
-  const config = backendServices.getAppDetailsConfig();
-  const startTs = Number(config.maintStartTs) || 0;
-  const endTs = Number(config.maintEndTs) || 0;
+backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenanceAlerts(allowedEmails = null, actorEmail = "", announcement = null) {
+  const config = announcement ? null : backendServices.getAppDetailsConfig();
+  const startTs = announcement ? announcement.start : Number(config.maintStartTs) || 0;
+  const endTs = announcement ? announcement.end : Number(config.maintEndTs) || 0;
   if (!startTs || !endTs) return "No scheduled maintenance configured";
 
   const now = new Date().getTime();
@@ -2978,6 +3012,11 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
     milestoneMessage = getDynamicAppName() + " has scheduled routine system maintenance starting in one week. Live bullion price tracking will remain available during this window.";
   }
 
+  if (announcement && now < startTs) {
+    if (!milestone) milestone = "scheduled";
+    milestoneTitle = "Maintenance Scheduled";
+    milestoneMessage = "Please plan your work around the maintenance window below.";
+  }
   if (!milestone) return "No maintenance notification threshold reached";
 
   const propKey = maintKeyPrefix + milestone;
@@ -3007,7 +3046,7 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
   `;
 
   const planner = actorEmail || props.getProperty("maintenance_scheduled_by");
-  if (!backendServices.sendMemberBroadcast("Scheduled Maintenance", body, planner, activeUserEmails)) return "No eligible recipients";
+  if (!backendServices.sendMemberBroadcast("Scheduled Maintenance", body, planner, activeUserEmails)) return announcement ? false : "No eligible recipients";
   if (!allowedEmails) props.setProperty(propKey, new Date().toISOString());
   return "Sent maintenance alert for milestone: " + milestone;
 };
@@ -3228,8 +3267,10 @@ function checkMaxSafeUsersScheduled(event) {
 
 backendServices.checkMaxSafeUsers = function checkMaxSafeUsers() {
   try {
+    const settings = backendServices.getAppDetailsConfig() || {};
+    const key = Object.keys(settings).find(k => k.toLowerCase() === "maxsafeusers");
+    if (!key || !(Number(settings[key]) > 0)) return "Skipped - maxSafeUsers not configured.";
     const maxSafe = getDynamicIntConfig("maxSafeUsers");
-    if (!maxSafe || maxSafe <= 0) return "Skipped - maxSafeUsers not configured.";
     const allUsers = backendServices.getAllUsersSheetData();
     const userCount = Math.max(0, (allUsers ? allUsers.length : 0) - 1);
     if (userCount <= maxSafe) return "OK - User count within limit.";
@@ -3243,12 +3284,12 @@ backendServices.checkMaxSafeUsers = function checkMaxSafeUsers() {
         <li><strong>Max Safe Users:</strong> ${maxSafe}</li>
       </ul>
     `;
-    backendServices.sendMail("User Capacity Alert", mgrTarget, body, null, null, false, null, {
+    const delivered = backendServices.sendMail("User Capacity Alert", mgrTarget, body, null, null, false, null, {
       replyToAllManagers: true,
       managerRecipientsOnly: true,
       threadKey: "max_safe_users_alert"
     });
-    return "Alert sent.";
+    return delivered === false ? "Error: Capacity alert failed." : "Alert sent.";
   } catch (err) {
     return "Error: " + (err.message || err);
   }

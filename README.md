@@ -60,6 +60,10 @@ node regression-tests.cjs
 
 ### Apps Script clock triggers
 
+New registrations check maxSafeUsers immediately after insertion. Managers receive a capacity alert only above the limit. Reopening an account does not add a user. The daily timer also checks the count.
+
+Saving, changing or cancelling a maintenance window queues a member email immediately. The background worker skips superseded updates. Notices use the Scheduled Maintenance Gmail thread when the recipients match and Gmail threading is available. Delivery time depends on the queue. The minutes timer handles later reminders, start and completion.
+
 Use Asia/Kolkata for the project and timers. Install one trigger per handler. Replace overlapping schedules. Each daily trigger checks its own date before doing the work.
 
 | Handler | Timer | Automatic action |

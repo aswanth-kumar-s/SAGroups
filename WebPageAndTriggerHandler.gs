@@ -2978,6 +2978,9 @@ function saveNewUser(data) {
 
 
   const { status, email, name, managers, id, dob } = registration;
+  if (status !== "reopened") {
+    backendServices.completeRegistrationStep({ type: "maxSafeUsersCheck" });
+  }
   const pending = ["pending", "pending approval", "reopened"].includes(status);
   const failed = [];
   if (pending) {
@@ -12273,17 +12276,11 @@ function saveAppDetail(key, value, authToken, description) {
     const updatedRows = buildAppDetailsRowsFromValues_(vals);
 
     if (isCreate || oldVal !== cleanVal || oldDesc !== nextDesc) {
-      if (actualKeyName.toLowerCase() === "appscheduledmaintanencedate" && cleanVal) PropertiesService.getScriptProperties().setProperty("maintenance_scheduled_by", session.email);
+      if (actualKeyName.toLowerCase() === "appscheduledmaintanencedate" && oldVal !== cleanVal) {
+        backendServices.onMaintenanceChange(oldVal, cleanVal, session.email);
+      }
       if (actualKeyName.toLowerCase() === "appslist") {
         try { backendServices.syncAppCoreSheetsOnAppsListChange(oldVal, cleanVal); } catch (syncErr) {}
-      }
-      if (actualKeyName.toLowerCase() === "appscheduledmaintanencedate" && oldVal && !cleanVal) {
-        try {
-          const oldW = parseMaintenanceWindow(oldVal);
-          if (oldW && oldW.startDate) {
-            PropertiesService.getScriptProperties().setProperty("maint_alert_" + oldW.startDate.getTime() + "_cancelled", new Date().toISOString());
-          }
-        } catch (mErr) {}
       }
       backendServices.enqueueAsyncAppDetailNotification({
         type: "appDetailChange",
@@ -12337,7 +12334,11 @@ function deleteAppDetail(key, authToken) {
     }
     if (foundRow === -1) return { success: false, message: "Setting '" + cleanKey + "' was not found." };
 
+    const removed = vals[foundRow - 1][cols.valIdx];
     sheet.deleteRow(foundRow);
+    if (deletedKeyName.toLowerCase() === "appscheduledmaintanencedate" && removed) {
+      backendServices.onMaintenanceChange(backendServices.decryptValue(removed) || removed, "", session.email);
+    }
     vals.splice(foundRow - 1, 1);
     const isUrlKey = cleanKey.toLowerCase().includes("url");
     clearAppDetailsCache_(isUrlKey);
@@ -12358,28 +12359,8 @@ function deleteAppDetail(key, authToken) {
 function cancelScheduledMaintenance(authToken) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
   if (!session) return { success: false, message: "Unauthorized: Manager session required." };
-  const config = backendServices.getAppDetailsConfig();
-  const rawVal = config.appScheduledMaintanenceDate;
-
   const saveRes = saveAppDetail("appScheduledMaintanenceDate", "", authToken);
-
-  if (rawVal) {
-    try {
-      const mw = parseMaintenanceWindow(rawVal);
-      if (mw && mw.startDate) {
-        const props = PropertiesService.getScriptProperties();
-        const prefix = "maint_alert_" + mw.startDate.getTime() + "_";
-        props.setProperty(prefix + "cancelled", new Date().toISOString());
-        props.setProperty(prefix + "finished", new Date().toISOString());
-      }
-    } catch (mErr) {}
-    backendServices.enqueueAsyncAppDetailNotification({
-      type: "cancelMaintenance",
-      rawVal: rawVal,
-      actorEmail: session.email
-    });
-  }
-
+  if (!saveRes || !saveRes.success) return saveRes;
   return {
     success: true,
     message: "Scheduled maintenance cancelled successfully.",
