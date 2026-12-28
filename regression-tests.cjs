@@ -2452,6 +2452,46 @@ run("managers share unlinked non-auction schemes without sharing other teams' li
     assert.deepEqual(view("admin","admin@test.example")[1].slice(1),["D","A","B","C","S"]);
 });
 
+run("closed task cleanup deletes only expired terminal rows and leaves open, held and concurrent tasks intact", () => {
+    const {context,taskRows} = makeServer();
+    const svc = context.backendServices;
+    const owner = "owner@example.test";
+    const task = (id,status,due="2000-01-01",email=owner) =>
+        ["TSK-"+id,email,"Task "+id,"None","","Normal",status,due,"1999-12-31",owner];
+    taskRows.push(task(1,"Open"),task(2,"Closed"),task(3,"Completed"),task(4,"Hold"),
+        task(5,"Closed","2001-02-31"),task(6,"Closed","2099-01-01"),task(7,"Closed","",""),
+        task(8,"Closed","2000-01-01","other@example.test"),task(9,"Closed"),task(10,"Open"));
+    let cleared = false;
+    const calls = [];
+    svc.getTasksSheet = () => ({
+        getDataRange: () => ({getValues:()=>taskRows.slice()}),
+        clearContents: () => { cleared = true; },
+        deleteRows: (start,count) => {
+            assert.equal(context.LockService.getScriptLock().tryLock(1),false);
+            if (!calls.length) taskRows.push(task(11,"Open"));
+            calls.push([start,count]);
+            taskRows.splice(start-1,count);
+        }
+    });
+    assert.match(svc.cleanupOldClosedTasks(15,new Set([owner])),/Cleared 3/);
+    assert.equal(cleared,false);
+    assert.deepEqual(calls,[[10,1],[3,2]]);
+    assert.deepEqual(taskRows.slice(1).map(row=>row[0]),[1,4,5,6,7,8,10,11].map(i=>"TSK-"+i));
+    assert.match(svc.cleanupOldClosedTasks(15),/Cleared 1/);
+    assert.match(svc.cleanupOldClosedTasks(15),/Cleared 0/);
+    taskRows[0][6] = "Unrecognised";
+    taskRows.push(task(12,"Closed"));
+    assert.match(svc.cleanupOldClosedTasks(15),/^Error/);
+    assert.equal(taskRows[taskRows.length-1][0],"TSK-12");
+});
+
+run("failed task reads raise an error instead of returning a cacheable empty list", () => {
+    const {context} = makeServer();
+    context.requireAuthSession = () => ({email:"owner@example.test",roleLower:"user"});
+    context.backendServices.getTasksSheet = () => { throw new Error("unavailable"); };
+    assert.throws(()=>context.getTasks("owner",{refresh:true}),/Could not load Plan My Day/);
+});
+
 run("auction email uses the preceding month before the overview and subtracts interest only from payable", () => {
     const {context} = makeServer();
     const svc = context.backendServices;
@@ -2480,9 +2520,24 @@ run("auction email uses the preceding month before the overview and subtracts in
     assert.equal(march.Owner.organisers.alpha.chitsData[0].currChitAmount, 1450);
     assert.equal(march.grandTotal, 1350);
     assert.equal(templates[1].ownersData.grandTotal, 1000);
-    assert.equal(svc.estimateChitTerm(matrix, 1, 2, 50000, "").currChitAmount, 805);
-    assert.equal(svc.estimateChitTerm(matrix, 1, 2, 50000, 0).currChitAmount, 250);
-    assert.equal(svc.estimateChitTerm(matrix, 1, 1, 50000, "").currChitAmount, "");
+    const grid = svc.buildVirtualPartyGrid().grid;
+    grid[3][9] = "";
+    svc.buildVirtualPartyGrid = () => ({grid});
+    svc.estimatedChitAmount();
+    const fallback = templates[2].ownersData.Owner.organisers.alpha.chitsData[0];
+    assert.equal(fallback.lastChitAmount,"");
+    assert.equal(fallback.currChitAmount,1250);
+    assert.equal(fallback.payableAmount,1150);
+    assert.equal(svc.estimateChitTerm(matrix, 1, 2, 50000, []).currChitAmount, 805);
+    assert.equal(svc.estimateChitTerm(matrix, 1, 2, 50000, [0]).currChitAmount, 250);
+    assert.equal(svc.estimateChitTerm(matrix, 1, 1, 50000, []).currChitAmount, "");
+    assert.equal(svc.estimateChitTerm(matrix, 1, 4, 50000, [500, " ", ""]).currChitAmount,1250);
+    matrix[8][1] = "";
+    assert.equal(svc.estimateChitTerm(matrix, 1, 3, 50000, []).currChitAmount,1055);
+    matrix[7][1] = "";
+    grid[2][9] = "";
+    svc.estimatedChitAmount();
+    assert.equal(templates[3].ownersData.Owner.organisers.alpha.chitsData[0].currChitAmount,"");
 });
 
 run("collected interest adds signed receipts to chit amounts only on combined accounts", () => {

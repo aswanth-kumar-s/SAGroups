@@ -2053,7 +2053,7 @@ function invalidateSummaryCache_() {
       keys.push("ceremonialToWhom_" + userEmail);
       keys.push("ceremonyNames_" + userEmail);
       keys.push("dashboardSummary_" + userEmail);
-      keys.push("dashboardSummary_v6_" + userEmail);
+      keys.push("dashboardSummary_v7_" + userEmail);
       keys.push("interestSummary_" + userEmail);
       keys.push("currentMonthData_" + userEmail);
       keys.push("chitSummary_" + userEmail);
@@ -5491,7 +5491,7 @@ function getDashboardSummary(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({});
   const targetEmail = session.email;
-  const cacheKey = `dashboardSummary_v6_${targetEmail}`;
+  const cacheKey = `dashboardSummary_v7_${targetEmail}`;
   return getOrComputeSummary_(cacheKey, () => {
     const summary = backendServices.computeDashboardSummary(targetEmail);
     try {
@@ -5513,7 +5513,7 @@ function getDashboardSummary(authToken) {
 * Helper for independent Finance/Chits tile endpoints using cached dashboard summary.
 */
 backendServices.getDashboardFinanceChitsCached = function getDashboardFinanceChitsCached(targetEmail) {
-  const cacheKey = `dashboardSummary_v6_${targetEmail}`;
+  const cacheKey = `dashboardSummary_v7_${targetEmail}`;
   const raw = getOrComputeSummary_(cacheKey, () => backendServices.computeDashboardSummary(targetEmail));
   return typeof raw === "string" ? JSON.parse(raw) : (raw || {});
 };
@@ -5847,7 +5847,7 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
         dueColumns = new Map(dueMatrix[0].map((name, col) => [name, col]));
       }
       const col = dueColumns.get(p[1]);
-      const expectedChitAmount = col ? backendServices.estimateChitTerm(dueMatrix, col, chitTermThisMonth, chitVal, targetRowIndex > 2 ? block[targetRowIndex - 1]?.[9] : "").currChitAmount : "";
+      const expectedChitAmount = col ? backendServices.estimateChitTerm(dueMatrix, col, chitTermThisMonth, chitVal, block.slice(2, targetRowIndex).map(month => month[9])).currChitAmount : "";
       totalChitDueAmount += cleanNum(expectedChitAmount);
       chitDueSheets.push({
         sheetName: p[1],
@@ -8839,16 +8839,28 @@ function getChitTermAmount(columnName, value, authToken, nonAuctionId) {
   return backendServices.readChitTermAmount(columnName, value, nonAuctionId);
 }
 
-backendServices.estimateChitTerm = function estimateChitTerm(matrix, column, term, value, previousAmount) {
-  const previousTerm = term > 1 ? backendServices.finNumOrBlank(matrix[7 + Number(term) - 2]?.[column]) : "";
+backendServices.estimateChitTerm = function estimateChitTerm(matrix, column, term, value, history = []) {
+  const amount = v => v == null || String(v).trim() === "" || !Number.isFinite(Number(v)) ? "" : Number(v);
+  const termNumber = Number(term);
+  const previousTerm = gap => termNumber > gap ? amount(matrix[7 + termNumber - gap - 1]?.[column]) : "";
   if (matrix[3][column]) {
-    const previousMonth = backendServices.finNumOrBlank(previousAmount);
-    const lastChitAmount = previousMonth !== "" ? previousMonth : previousTerm;
-    return { lastChitAmount, currChitAmount: lastChitAmount === "" ? "" : lastChitAmount + 250 };
+    const estimate = (base, gap) => ({
+      lastChitAmount: gap === 1 ? base : "",
+      currChitAmount: Math.round((base + 250 * gap) * 100) / 100
+    });
+    for (let gap = 1; gap <= history.length; gap++) {
+      const base = amount(history[history.length - gap]);
+      if (base !== "") return estimate(base, gap);
+    }
+    for (let gap = 1; gap < termNumber && gap <= matrix.length - 7; gap++) {
+      const base = previousTerm(gap);
+      if (base !== "") return estimate(base, gap);
+    }
+    return { lastChitAmount: "", currChitAmount: "" };
   }
   const organiser = matrix[0][column].toLowerCase().split("-")[0].trim();
   const terms = JSON.parse(backendServices.readChitTermAmount(organiser, value));
-  return { lastChitAmount: previousTerm, currChitAmount: Array.isArray(terms) ? terms[term - 1] ?? "" : "" };
+  return { lastChitAmount: previousTerm(1), currChitAmount: Array.isArray(terms) ? terms[term - 1] ?? "" : "" };
 };
 
 backendServices.readChitTermAmount = function readChitTermAmount(columnName, value, nonAuctionId) {
@@ -10311,7 +10323,7 @@ function getTasks(authToken, options) {
     }
     return fullJson;
   } catch (e) {
-    return options ? JSON.stringify({ rows: [], page: 1, pageSize: 10, totalCount: 0, totalPages: 0 }) : JSON.stringify([]);
+    throw new Error("Could not load Plan My Day tasks. Please refresh and try again.");
   }
 }
 

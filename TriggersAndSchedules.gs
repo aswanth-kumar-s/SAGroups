@@ -659,49 +659,42 @@ backendServices.cleanupOldClosedTasks = function cleanupOldClosedTasks(daysOverr
     const retentionDays = (daysOverride !== null && daysOverride !== undefined && !isNaN(Number(daysOverride)) && Number(daysOverride) >= 1)
     ? Math.floor(Number(daysOverride))
     : getDynamicIntConfig("closedTasksRetentionDays");
-    const sheet = backendServices.getTasksSheet();
-    const allRows = sheet.getDataRange().getValues();
-    if (allRows.length <= 1) return "No tasks to clean up.";
-
-    const header = allRows[0];
-    const dataRows = allRows.slice(1);
-
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
-    const cutoffStr = Utilities.formatDate(cutoffDate, "Asia/Kolkata", "yyyy-MM-dd");
-
-    let clearedCount = 0;
-    const retainedRows = [];
-
-    const cols = getTaskSheetColumnIndices(header);
-    dataRows.forEach((r) => {
-      const isCol1Id = String(r[0] || "").startsWith("TSK-");
-      const isRecAtD = isCol1Id && (cols.isHeaderRecAtD || cols.idxRec === 3 || header.length >= 10);
-      const rawStatus = cols.idxStatus !== -1 ? r[cols.idxStatus] : (isCol1Id ? (isRecAtD ? (r[6] !== undefined ? r[6] : r[5]) : r[4]) : r[5]);
-      const status = decryptTaskField_(rawStatus).toLowerCase();
-      const rawDue = cols.idxDueDate !== -1 ? r[cols.idxDueDate] : (isCol1Id ? (isRecAtD ? (r[7] !== undefined ? r[7] : r[6]) : r[5]) : r[4]);
-      const dueDate = decryptTaskField_(rawDue, "yyyy-MM-dd");
-
-      const isClosed = (status === "closed" || status === "completed");
-      const isOlderThanMonth = dueDate && dueDate < cutoffStr;
-
-      const assignee = extractCleanEmail(decryptTaskField_(r[cols.idxAssignee >= 0 ? cols.idxAssignee : (isCol1Id ? 1 : 0)]));
-      if (isClosed && isOlderThanMonth && (!allowedEmails || allowedEmails.has(assignee))) {
-        clearedCount++;
-      } else {
-        retainedRows.push(r);
+    return withScriptLock(() => {
+      const sheet = backendServices.getTasksSheet(false);
+      if (!sheet) return "No tasks to clean up.";
+      const rows = sheet.getDataRange().getValues();
+      if (rows.length <= 1) return "No tasks to clean up.";
+      const cols = getTaskSheetColumnIndices(rows[0]);
+      const statusCols = cols.headers.flatMap((name, i) => /^(task\s*)?status$/.test(name) ? [i] : []);
+      if (statusCols.length !== 1 || cols.idxDueDate < 0 || cols.idxAssignee < 0) {
+        return "Error - Cannot identify task status, due date or assignee. No tasks were removed.";
       }
+      const cutoff = new Date();
+      cutoff.setDate(cutoff.getDate() - retentionDays);
+      const cutoffStr = Utilities.formatDate(cutoff, "Asia/Kolkata", "yyyy-MM-dd");
+      const eligible = row => {
+        const status = decryptTaskField_(row[statusCols[0]]).toLowerCase();
+        if (status !== "closed" && status !== "completed") return false;
+        const due = decryptTaskField_(row[cols.idxDueDate], "yyyy-MM-dd");
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || due >= cutoffStr) return false;
+        const parsed = new Date(due);
+        if (isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== due) return false;
+        return !allowedEmails || allowedEmails.has(extractCleanEmail(decryptTaskField_(row[cols.idxAssignee])));
+      };
+      let clearedCount = 0;
+      try {
+        for (let i = rows.length - 1; i >= 1;) {
+          if (!eligible(rows[i])) { i--; continue; }
+          const end = i;
+          do { i--; } while (i >= 1 && eligible(rows[i]));
+          sheet.deleteRows(i + 2, end - i);
+          clearedCount += end - i;
+        }
+      } finally {
+        if (clearedCount) invalidateSummaryCache_();
+      }
+      return "Success - Cleared " + clearedCount + " closed tasks older than " + retentionDays + " days.";
     });
-
-    if (clearedCount > 0) {
-      sheet.clearContents();
-      sheet.getRange(1, 1, 1, header.length).setValues([header]);
-      if (retainedRows.length > 0) {
-        sheet.getRange(2, 1, retainedRows.length, header.length).setValues(retainedRows);
-      }
-    }
-
-    return "Success - Cleared " + clearedCount + " closed tasks older than " + retentionDays + " days.";
   } catch (e) {
     return "Error - Failed to clean up tasks: " + (e.message || e);
   }
@@ -858,7 +851,7 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     const rowIndex = grid.findIndex((r, i) => i >= 2 && i < 14 && String(r[0] || "").trim().toLowerCase() === currentMonthLower);
     if (rowIndex < 0) return;
     const row = grid[rowIndex];
-    chitSheetData.set(sheetName, { row, previousAmount: rowIndex > 2 ? grid[rowIndex - 1]?.[9] : "" });
+    chitSheetData.set(sheetName, { row, history: grid.slice(2, rowIndex).map(month => month[9]) });
 
     const ownerName = resolveOwnerNameFromEmail(p[2]);
     if (!ownerName) return;
@@ -916,7 +909,7 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     const currChitRow = sheet.row;
 
     const chitTerm = currChitRow[7];
-    const { lastChitAmount, currChitAmount } = backendServices.estimateChitTerm(data, col, chitTerm, currChitRow[8], sheet.previousAmount);
+    const { lastChitAmount, currChitAmount } = backendServices.estimateChitTerm(data, col, chitTerm, currChitRow[8], sheet.history);
 
     const ownChitInterest = Number(currChitRow[4]) || 0;
     let interestParts = ownChitInterest > 0 ? [{ sheetName: fullOrganiser, amount: ownChitInterest }] : [];
