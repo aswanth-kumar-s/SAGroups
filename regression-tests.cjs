@@ -346,6 +346,8 @@ run("browser RPC surface excludes storage helpers and retired admin utilities", 
 
 run("registration stores lowercase addresses, sends the welcome, and creates a System approval task", () => {
     const server = makeServer();
+    server.properties.set("PIN_PEPPER","dummy");
+    server.properties.set("PIN_KEY_CHECK",server.context.computeSha256Hex("dummy"));
     const otp = issueSignup(server, " TEST@EXAMPLE.TEST ");
     assert.match(register(server, otp, { termsAccepted: false }), /accept/);
     assert.match(register(server, otp, { referralEmail: "malformed" }), /referral/);
@@ -356,6 +358,7 @@ run("registration stores lowercase addresses, sends the welcome, and creates a S
     }), /^Success/);
     assert.equal(server.users[1][1], "test@example.test");
     assert.equal(server.users[1][3], "Pending");
+    assert.match(server.users[1][6], /^PIN2\$/);
     assert.equal(server.users[1][4], "User");
     assert.equal(server.users[1][9], "manager@example.test");
     assert.equal(server.taskRows.length, 2);
@@ -375,7 +378,7 @@ run("registration stores lowercase addresses, sends the welcome, and creates a S
     assert(review[3].htmlBody.includes("Due date:"));
     assert.equal(review[3].replyTo, "manager@example.test");
     assert.equal(review[3].cc, undefined);
-    assert.equal(server.properties.size, 0);
+    assert.deepEqual([...server.properties.keys()].sort(), ["PIN_KEY_CHECK","PIN_PEPPER"]);
 });
 
 run("signup OTP cannot reset a PIN, expires, and cannot be reused", () => {
@@ -404,6 +407,8 @@ run("non-active accounts cannot sign in or request a PIN reset code", () => {
 run("a valid PIN reset is blocked after deactivation and confirmation uses the reset subject", () => {
     const server = makeServer();
     server.users.push(["Test User", "test@example.test", "", " Active ", "User", "uuid", "1234"]);
+    server.properties.set("PIN_PEPPER","dummy");
+    server.properties.set("PIN_KEY_CHECK",server.context.computeSha256Hex("dummy"));
     assert.match(server.context.handleForgotPIN(" TEST@EXAMPLE.TEST "), /^Success/);
     const sent = server.emails[0];
     assert.equal(sent[1], "PIN Reset");
@@ -417,7 +422,7 @@ run("a valid PIN reset is blocked after deactivation and confirmation uses the r
     assert.equal(server.users[1][6], "1234");
     server.users[1][3] = "Active";
     assert.match(server.context.saveUserDetails(change), /^Success/);
-    assert.notEqual(server.users[1][6], "1234");
+    assert.match(server.users[1][6], /^PIN2\$/);
     server.context.flushAsyncNotificationQueue({ triggerUid: server.triggers[0].getUniqueId(), authMode: clockAuth });
     assert.deepEqual(server.emails.map(email => email[1]), ["PIN Reset", "PIN Reset"]);
 });
@@ -454,7 +459,12 @@ run("an administrative PIN reset clears the active user's PIN date and uses the 
     server.users.push(["Test User", "test@example.test", "", "Active", "User", "uuid", "1234", "2026-11-01", "", "actor@example.test"]);
     server.users.push(["Other User", "other@example.test", "", "Active", "User", "", "", "", "", "other-manager@example.test"]);
     assert.equal(server.context.adminSendResetPasswordEmail("other@example.test", { sessionToken: "admin" }).success, false);
+    server.properties.set("PIN_PEPPER","dummy");
+    server.properties.set("PIN_KEY_CHECK",server.context.computeSha256Hex("dummy"));
+    const existing = server.context.backendServices.newPinHash("4829","uuid");
+    server.users[1][6] = existing;
     const result = server.context.adminSendResetPasswordEmail("test@example.test", { sessionToken: "admin" });
+    assert.equal(server.users[1][6],existing);
     assert.equal(result.success, true);
     assert.equal(server.users[1][7], "");
     server.context.flushAsyncNotificationQueue({ triggerUid: server.triggers[0].getUniqueId(), authMode: clockAuth });
@@ -1626,7 +1636,7 @@ run("PIN migration previews, blocks unsafe rows, protects history and survives r
     const original = JSON.stringify(users);
     assert.equal(c.previewPinMigration_().current, 1);
     assert.equal(JSON.stringify(users), original);
-    assert(!properties.has("PIN_PEPPER_V2"));
+    assert(!properties.has("PIN_PEPPER"));
     users[1][14] = "invalid";
     assert.throws(() => c.applyPinMigration_(), /Review/);
     users[1][14] = JSON.stringify([hash("7392")]);
@@ -1635,6 +1645,14 @@ run("PIN migration previews, blocks unsafe rows, protects history and survives r
     delete users[1].formula;
     assert.equal(c.applyPinMigration_().history, 1);
     const protectedPin = users[1][6];
+    for (const name of ["PIN_PEPPER","PIN_KEY_CHECK"]) {
+        properties.set(name + "_V2",properties.get(name));
+        properties.delete(name);
+    }
+    assert.equal(b.newPinHash("4829","salt"), protectedPin);
+    assert.equal(c.applyPinMigration_().current, 0);
+    assert(!properties.has("PIN_PEPPER_V2") && !properties.has("PIN_KEY_CHECK_V2"));
+    assert.equal(b.newPinHash("4829","salt"), protectedPin);
     assert.match(protectedPin, /^PIN2\$[0-9a-f]{64}$/);
     assert(!users[1][14].includes(hash("7392")));
     assert.equal(c.applyPinMigration_().current, 0);
@@ -1654,7 +1672,7 @@ run("PIN migration previews, blocks unsafe rows, protects history and survives r
     assert.match(change("6174"), /^Success/);
     assert.equal(JSON.parse(users[1][14])[0], protectedPin);
     assert.equal(users[1][6], b.newPinHash("6174","salt"));
-    properties.delete("PIN_PEPPER_V2");
+    properties.delete("PIN_PEPPER");
     assert.throws(() => c.applyPinMigration_(), /key unavailable/);
     assert(!c.loginUser("owner@example.test","6174").success);
 });

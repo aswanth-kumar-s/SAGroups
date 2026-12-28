@@ -53,13 +53,22 @@ function migratePinRecords_(apply) {
     if (report.reviewRows.length || (!key && report.protectedCells)) {
       throw new Error("Review flagged rows or restore the original PIN key before applying. No records changed.");
     }
-    if (!key) {
-      const props = PropertiesService.getScriptProperties();
-      const secret = Utilities.getUuid() + Utilities.getUuid();
-      props.setProperty("PIN_PEPPER_V2", secret);
-      props.setProperty("PIN_KEY_CHECK_V2", computeSha256Hex(secret));
-      key = backendServices.pinKey(true);
+    const props = PropertiesService.getScriptProperties();
+    const secret = key || Utilities.getUuid() + Utilities.getUuid();
+    const check = computeSha256Hex(secret);
+    const oldKey = props.getProperty("PIN_PEPPER_V2");
+    const oldCheck = props.getProperty("PIN_KEY_CHECK_V2");
+    if ((oldKey && oldKey !== secret) || (oldCheck && oldCheck !== check)) {
+      throw new Error("Conflicting PIN settings. Review backups before continuing.");
     }
+    if (!props.getProperty("PIN_PEPPER")) props.setProperty("PIN_PEPPER", secret);
+    if (!props.getProperty("PIN_KEY_CHECK")) props.setProperty("PIN_KEY_CHECK", check);
+    if (props.getProperty("PIN_PEPPER") !== secret || props.getProperty("PIN_KEY_CHECK") !== check) {
+      throw new Error("Could not verify PIN settings.");
+    }
+    key = backendServices.pinKey(true);
+    if (oldKey) props.deleteProperty("PIN_PEPPER_V2");
+    if (oldCheck) props.deleteProperty("PIN_KEY_CHECK_V2");
     const writes = plan.map(({i, col, values}) => {
       const hashes = values.map(h => backendServices.protectPinDigest(h, key));
       const value = col === cols.pinCol ? hashes[0] : backendServices.encryptValue(JSON.stringify(hashes));

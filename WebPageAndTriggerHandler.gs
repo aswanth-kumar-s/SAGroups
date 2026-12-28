@@ -3092,8 +3092,17 @@ backendServices.sendRegistrationWelcome = function sendRegistrationWelcome(statu
 */
 backendServices.pinKey = function(required) {
   const props = PropertiesService.getScriptProperties();
-  const key = props.getProperty("PIN_PEPPER_V2");
-  const check = props.getProperty("PIN_KEY_CHECK_V2");
+  let key = props.getProperty("PIN_PEPPER");
+  let check = props.getProperty("PIN_KEY_CHECK");
+  if (!key || !check) {
+    const previousKey = props.getProperty("PIN_PEPPER_V2");
+    const previousCheck = props.getProperty("PIN_KEY_CHECK_V2");
+    if ((key && previousKey && key !== previousKey) || (check && previousCheck && check !== previousCheck)) {
+      throw new Error("Conflicting PIN settings. Verify the original backup.");
+    }
+    key = key || previousKey;
+    check = check || previousCheck;
+  }
   if (!key && !check && !required) return "";
   if (!key || !check || computeSha256Hex(key) !== check) throw new Error("PIN key unavailable. Restore the original Script Properties.");
   return key;
