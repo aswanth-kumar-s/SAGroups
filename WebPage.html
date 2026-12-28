@@ -28207,6 +28207,12 @@
               checkCurrentLoginSession();
           }
       });
+      // Switching apps can blur a still-visible browser window without hiding the page.
+      window.addEventListener("blur", () => {
+          if (!IS_LOGGED_IN || document.hidden || window.isWarningPopupOpen) return;
+          if (document.activeElement?.tagName === "IFRAME") return;
+          warnWhenPortalIsHidden();
+      });
       window.addEventListener("pagehide", warnWhenPortalIsHidden);
       window.addEventListener("pageshow", restorePortalWarning);
       window.addEventListener("focus", restorePortalWarning);

@@ -488,7 +488,7 @@ function runBrowserFixture(name, html) {
     return JSON.parse(output[1].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"));
 }
 
-function buildFullPageFixture(prefilled) {
+function buildFullPageFixture(prefilled, sessionTest = "") {
     const bulletinWeekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
     const marketKey = "liveGolld&SilverMarketHours";
     const closedSchedule = { weekly_schedule: Object.fromEntries(
@@ -566,7 +566,7 @@ function buildFullPageFixture(prefilled) {
                         success?.({ success: true, appDetails });
                     }
                     else if (method === "getUserDirectoryReportCount") success?.({ count: 5, teamOnly: true });
-                    else if (method === "isCurrentLoginSession") success?.(false);
+                    else if (method === "isCurrentLoginSession") success?.(${Boolean(sessionTest)});
                     else failure?.(new Error("Unexpected RPC on startup: " + String(method)));
                 });
             } });
@@ -1247,12 +1247,73 @@ function buildFullPageFixture(prefilled) {
     return frontend.replace("<head>", "<head>" + captureStartup)
         .replace('<div id="server-app-config" style="display:none;" aria-hidden="true">{}</div>', (markup) =>
             prefilled ? markup.replace("{}", JSON.stringify(config)) : markup)
-        .replace("</body>", checkStartup + "</body>");
+        .replace("</body>", (sessionTest || checkStartup) + "</body>");
+}
+
+function buildSessionFixture() {
+    const exercise = `<script>
+      document.addEventListener("DOMContentLoaded", () => setTimeout(() => {
+        const results = [];
+        const report = document.createElement("pre");
+        report.id = "results";
+        try {
+          window.dispatchEvent(new Event("blur"));
+          results.push(["signed-out blur stays quiet", !window.isWarningPopupOpen]);
+          AUTH_SESSION_TOKEN = "test-session";
+          IS_LOGGED_IN = true;
+          document.body.classList.remove("auth-mode");
+          resetInactivityTimer();
+          const modal = document.getElementById("inactivity-modal");
+          const button = document.getElementById("btn-continue-session");
+          const visible = () => window.isWarningPopupOpen && modal.getClientRects().length > 0 &&
+            button.getBoundingClientRect().width > 0 && getComputedStyle(modal).visibility === "visible";
+          function visibility(hidden) {
+            Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+            document.dispatchEvent(new Event("visibilitychange"));
+          }
+          for (let i = 1; i <= 3; i++) {
+            visibility(true);
+            const deadline = window.inactivityWarningDeadline;
+            visibility(false);
+            results.push(["full page switch " + i, Boolean(visible() && deadline > Date.now() && deadline === window.inactivityWarningDeadline)]);
+            button.click();
+            results.push(["Continue " + i, !window.isWarningPopupOpen && modal.getClientRects().length === 0]);
+          }
+          button.dispatchEvent(new Event("blur", { bubbles: false }));
+          results.push(["control blur stays quiet", !window.isWarningPopupOpen]);
+          for (let i = 1; i <= 3; i++) {
+            window.dispatchEvent(new Event("blur"));
+            const deadline = window.inactivityWarningDeadline;
+            window.dispatchEvent(new Event("focus"));
+            results.push(["focus-only return " + i, Boolean(visible() && deadline > Date.now())]);
+            button.click();
+          }
+          window.dispatchEvent(new Event("blur"));
+          const timer = window.inactivityCountdownInterval;
+          const deadline = window.inactivityWarningDeadline;
+          visibility(true);
+          visibility(false);
+          window.dispatchEvent(new Event("focus"));
+          results.push(["combined events keep one countdown", Boolean(visible() && deadline === window.inactivityWarningDeadline && timer === window.inactivityCountdownInterval)]);
+          button.click();
+          window.dispatchEvent(new Event("focus"));
+          results.push(["focus after Continue stays quiet", !window.isWarningPopupOpen]);
+          window.dispatchEvent(new Event("blur"));
+          window.inactivityWarningDeadline = Date.now() - 1;
+          window.dispatchEvent(new Event("focus"));
+          results.push(["expired countdown still signs out", !IS_LOGGED_IN && !getAuthToken() && !visible()]);
+        } catch (err) { results.push([String(err.stack), false]); }
+        report.textContent = JSON.stringify(results);
+        document.body.appendChild(report);
+      }, 150));
+    </script>`;
+    return buildFullPageFixture(true, exercise);
 }
 
 try {
-    const results = ["component", "cold", "prefilled"].flatMap(name =>
+    const results = process.argv.includes("--session-only") ? [] : ["component", "cold", "prefilled"].flatMap(name =>
         runBrowserFixture(name, name === "component" ? fixture : buildFullPageFixture(name === "prefilled")));
+    results.push(...runBrowserFixture("session", buildSessionFixture()));
     for (const [name, passed] of results) console.log((passed ? "PASS " : "FAIL ") + name);
     assert(results.every(([, passed]) => passed), "One or more browser scenarios failed.");
 } finally {
