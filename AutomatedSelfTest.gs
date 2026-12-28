@@ -582,6 +582,27 @@ function runQaSuite5_TriggersAndYearEndReset() {
       ctx.assertTrue(true, "Scheduled checks completed cleanly");
     });
 
+    ctx.recordTest("Assign zeros carries January balance to February without replacing manual balances", function () {
+      const read = backendServices.readDecryptedFinTab;
+      const write = backendServices.writeFinTabRows;
+      const parties = ["auto", "manual"].map(id => [id, "QA " + id, "qa.member@example.com", "", "", "", "", "TRUE", 12, 0, "", "Active", "", "", ""]);
+      let ledger = [];
+      parties.forEach(([id]) => {
+        ledger.push([id, "2026", "January", "", 1000, 2, "", 40, "FALSE", "", "", "", "", ""]);
+        ledger.push([id, "2026", "February", "", 1000, 2, "", 123, id === "manual" ? "TRUE" : "FALSE", "", "", "", "", ""]);
+      });
+      try {
+        backendServices.readDecryptedFinTab = tab => ({ rows: tab === FIN_TABS.PARTIES ? parties : tab === FIN_TABS.LEDGER ? ledger : [] });
+        backendServices.writeFinTabRows = (tab, rows) => { ledger = rows; };
+        backendServices.assignZeros(null, new Date(2026, 0, 28));
+        ctx.assertTrue(ledger[0][9] === "0" && ledger[0][13] === 60, "January closing balance includes interest");
+        ctx.assertTrue(ledger[1][7] === 60 && ledger[3][7] === 123, "Carry automatic balances only");
+      } finally {
+        backendServices.readDecryptedFinTab = read;
+        backendServices.writeFinTabRows = write;
+      }
+    });
+
     ctx.recordTest("Login milestones & MaxSafeUsers checks return valid output", function () {
       const res = ctx.parseObj(checkLoginMilestones(usrToken));
       ctx.assertTrue(res && Array.isArray(res.milestones), "Expected milestones array");

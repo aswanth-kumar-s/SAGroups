@@ -408,6 +408,36 @@ backendServices.sendMemberBroadcast = function sendMemberBroadcast(subject, body
   return backendServices.sendMail(subject, to, body, null, backendServices.getNotificationManagers(to).join(","), active.join(","), null, { replyToAccount: to });
 };
 
+// Prefer the background worker. If trigger creation fails, deliver inline.
+backendServices.queueAlert = function queueAlert(task) {
+  if (!backendServices.enqueueAsyncAppDetailNotification(task)) {
+    try { backendServices.processSingleAsyncNotificationTask(task); }
+    catch (err) { console.error("Alert delivery failed: " + task.type); }
+  }
+};
+
+backendServices.onMaintenanceChange = function onMaintenanceChange(before, after, actor) {
+  const window = parseMaintenanceWindow(after || before);
+  const start = window.startDate?.getTime();
+  const end = window.endDate?.getTime();
+  if (!start || !end || end <= start) return;
+  const props = PropertiesService.getScriptProperties();
+  const prefix = "maint_alert_" + start + "_";
+  const planner = (before && props.getProperty("maintenance_scheduled_by")) || actor;
+  const revision = Utilities.getUuid();
+  props.setProperty("maintenance_notice_revision", revision);
+  if (!after) {
+    props.setProperty(prefix + "cancelled", new Date().toISOString());
+    backendServices.queueAlert({ type: "cancelMaintenance", revision, rawVal: before, actorEmail: planner });
+    return;
+  }
+  props.setProperty("maintenance_scheduled_by", planner);
+  for (const flag of ["cancelled", "finished", "scheduled", "1_week", "1_day", "in_progress"]) {
+    props.deleteProperty(prefix + flag);
+  }
+  if (end > Date.now()) backendServices.queueAlert({ type: "scheduleMaintenance", revision, start, end, actorEmail: planner });
+};
+
 backendServices.sendMaintenanceCancelledBroadcast = function sendMaintenanceCancelledBroadcast(rawVal, actorEmail) {
   if (!rawVal) return;
   const maintWindow = parseMaintenanceWindow(rawVal);
@@ -431,7 +461,7 @@ backendServices.sendMaintenanceCancelledBroadcast = function sendMaintenanceCanc
     </div>
   `;
 
-  backendServices.sendMemberBroadcast("Scheduled Maintenance", body, actorEmail, activeUserEmails);
+  return backendServices.sendMemberBroadcast("Scheduled Maintenance", body, actorEmail, activeUserEmails);
 };
 
 // ============================================================================
@@ -440,10 +470,10 @@ backendServices.sendMaintenanceCancelledBroadcast = function sendMaintenanceCanc
 * Fills unassigned monthly balance cells with zeros across active sheets.
 */
 function assignZeros(event) {
-  if (backendServices.isClockTriggerEvent(event)) return backendServices.assignZeros();
+  if (backendServices.isClockTriggerEvent(event) && Number(formatDateIST(new Date(), "d")) === 28) return backendServices.assignZeros();
 }
 
-backendServices.assignZeros = function assignZeros(allowedEmails = null) {
+backendServices.assignZeros = function assignZeros(allowedEmails = null, runDate = date) {
   const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
   const activePartiesMap = new Map();
   partiesRows
@@ -457,16 +487,24 @@ backendServices.assignZeros = function assignZeros(allowedEmails = null) {
     });
   const nonAucRows = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION).rows;
 
-  const currMonthName = monthNames[date.getMonth()].toLowerCase();
+  const month = runDate.getMonth();
+  const year = String(runDate.getFullYear());
+  const monthIndex = new Map(monthNames.map((name, i) => [name.toLowerCase(), i]));
   const ledgerRows = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows.map((r) => r.slice());
-  let changed = false;
+  const byParty = new Map();
+  const changedParties = new Set();
   ledgerRows.forEach((r) => {
     const pid = String(r[0] || "");
     const party = activePartiesMap.get(pid);
-    if (!party || String(r[2] || "").toLowerCase() !== currMonthName) return;
+    if (!party || String(r[1]).trim() !== year) return;
+    const index = monthIndex.get(String(r[2]).trim().toLowerCase());
+    if (index === undefined) return;
+    if (!byParty.has(pid)) byParty.set(pid, []);
+    byParty.get(pid)[index] = r;
+    if (index !== month) return;
     if (r[9] === "" || r[9] === null || r[9] === undefined) {
       r[9] = "0";
-      changed = true;
+      changedParties.add(pid);
     }
     if (String(party[7] || "").toUpperCase() === "FALSE" && (r[12] === "" || r[12] === null || r[12] === undefined)) {
       const termNum = Number(r[10]);
@@ -495,13 +533,27 @@ backendServices.assignZeros = function assignZeros(allowedEmails = null) {
           const amt = naRow[nc.termOffset + (termNum - 1)];
           if (amt !== "" && amt !== undefined && amt !== null) {
             r[12] = Number(amt);
-            changed = true;
+            changedParties.add(pid);
           }
         }
       }
     }
   });
-  if (changed) backendServices.writeFinTabRows(FIN_TABS.LEDGER, ledgerRows);
+  // Calculate on copies so unrelated months and manual overrides stay untouched.
+  // resetSheets handles the December-to-January carry across workbook years.
+  if (month < 11) {
+    for (const pid of changedParties) {
+      const months = byParty.get(pid);
+      const working = monthNames.map((_, i) => months[i] ? months[i].slice() : []);
+      const result = backendServices.recalcPartyLedger(activePartiesMap.get(pid), working);
+      months[month][13] = result.rows[month][13];
+      const next = months[month + 1];
+      if (next && result.prevBalIsFormula[month + 1]) {
+        next[7] = result.rows[month + 1][7];
+      }
+    }
+  }
+  if (changedParties.size) backendServices.writeFinTabRows(FIN_TABS.LEDGER, ledgerRows);
   else invalidateSummaryCache_();
 };
 
@@ -738,7 +790,12 @@ function enforceMonthlyBillPayments(event) {
 
 backendServices.enforceMonthlyBillPayments = function enforceMonthlyBillPayments(bypassDateCheck = false, allowedEmails = null) {
   const today = new Date();
-  if (!bypassDateCheck && Number(formatDateIST(today, "d")) !== getDynamicIntConfig("billingEnforcementDay")) return "Skipped - Today is outside the configured billing enforcement day.";
+  if (!bypassDateCheck) {
+    const day = Number(formatDateIST(today, "d"));
+    const configured = Number(getDynamicIntConfig("billingEnforcementDay"));
+    const shortMonth = configured > day && configured <= 31 && backendServices.isLastDayOfMonth(today);
+    if (day !== configured && !shortMonth) return "Skipped - Today is outside the configured billing enforcement day.";
+  }
   return withScriptLock(() => {
     const sheet = backendServices.getUsersSheet();
     const rows = backendServices.decryptUsersMatrix(sheet.getDataRange().getValues());
@@ -1096,7 +1153,7 @@ function flushAsyncNotificationQueue(event) {
       }
       const retryKey = key + "_retry";
       const attempts = Number(saved[retryKey] || 0);
-      if (failed && (jobType === "registrationWelcome" || jobType === "registrationReview" || jobType === "emailChangeRequested" || jobType === "purgeUserData" || jobType === "accountUpdated" || jobType === "pinTemporarilyBlocked" || jobType === "userDirectoryReport" || jobType === "sendMail")) {
+      if (failed && (jobType === "scheduleMaintenance" || jobType === "cancelMaintenance" || jobType === "maxSafeUsersCheck" || jobType === "registrationWelcome" || jobType === "registrationReview" || jobType === "emailChangeRequested" || jobType === "purgeUserData" || jobType === "accountUpdated" || jobType === "pinTemporarilyBlocked" || jobType === "userDirectoryReport" || jobType === "sendMail")) {
         if (attempts < 2) {
           props.setProperty(retryKey, String(attempts + 1));
           continue;
@@ -1433,6 +1490,8 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
 */
 backendServices.processSingleAsyncNotificationTask = function processSingleAsyncNotificationTask(task) {
   if (!task || typeof task !== "object") return;
+  if ((task.type === "scheduleMaintenance" || task.type === "cancelMaintenance") && task.revision &&
+      task.revision !== PropertiesService.getScriptProperties().getProperty("maintenance_notice_revision")) return true;
   if (task.type === "appDetailChange") {
     try {
       backendServices.notifyAppDetailChange(task.action, task.key, task.oldVal, task.newVal, task.actorEmail);
@@ -1441,10 +1500,12 @@ backendServices.processSingleAsyncNotificationTask = function processSingleAsync
         backendServices.notifyActiveUsersOnPricingChange(task.oldVal, task.newVal, task.actorEmail, setting);
       }
     } catch (nErr) {}
+  } else if (task.type === "maxSafeUsersCheck") {
+    return !String(backendServices.checkMaxSafeUsers()).startsWith("Error:");
+  } else if (task.type === "scheduleMaintenance") {
+    return backendServices.sendScheduledMaintenanceAlerts(null, task.actorEmail, task);
   } else if (task.type === "cancelMaintenance" && task.rawVal) {
-    try {
-      backendServices.sendMaintenanceCancelledBroadcast(task.rawVal, task.actorEmail);
-    } catch (mErr) {}
+    return backendServices.sendMaintenanceCancelledBroadcast(task.rawVal, task.actorEmail);
   } else if (task.type === "userDirectoryReport") {
     return backendServices.sendUserDirectoryReport(task);
   } else if (task.type === "pinTemporarilyBlocked") {
@@ -1462,8 +1523,6 @@ backendServices.processSingleAsyncNotificationTask = function processSingleAsync
     return backendServices.processAccountUpdateNotice(task);
   } else if (task.type === "birthdayCheck") {
     backendServices.triggerBirthdayWishIfDobIsToday(task.dob, task.email);
-  } else if (task.type === "maxSafeUsersCheck") {
-    backendServices.checkMaxSafeUsers();
   } else if (task.type === "publicContact") {
     backendServices.processPublicContact(task);
   } else if (task.type === "financeInterestApprovalTask") {
@@ -1597,7 +1656,10 @@ backendServices.refreshChitOverview = function refreshChitOverview(allowedEmails
 * Checks for missing zero entries at month-end and creates reminder tasks.
 */
 function reminderForAssigningZero(event) {
-  if (backendServices.isClockTriggerEvent(event)) return backendServices.reminderForAssigningZero();
+  if (!backendServices.isClockTriggerEvent(event)) return;
+  if (Number(formatDateIST(new Date(), "d")) === 27) {
+    return backendServices.reminderForAssigningZero();
+  }
 }
 
 backendServices.reminderForAssigningZero = function reminderForAssigningZero(allowedEmails = null) {
@@ -1669,12 +1731,7 @@ backendServices.reminderForAssigningZero = function reminderForAssigningZero(all
   const allUsers = allUsersFull.slice(1);
   const managerEmails = backendServices.getAllActiveManagerEmails();
 
-  const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-  const dueDateStr = Utilities.formatDate(
-  new Date(date.getFullYear(), date.getMonth(), lastDay),
-  "Asia/Kolkata",
-  "yyyy-MM-dd"
-  );
+  const dueDateStr = formatDateIST(date, "yyyy-MM") + "-27";
   const nowStr = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss");
 
   const tasksSheet = backendServices.getTasksSheet();
@@ -1796,8 +1853,8 @@ function resetSheets(event) {
   if (backendServices.isClockTriggerEvent(event)) return backendServices.resetSheets();
 }
 
-backendServices.resetSheets = function resetSheets() {
-  if (date.getMonth() !== 11) return;
+backendServices.resetSheets = function resetSheets(date = new Date()) {
+  if (formatDateIST(date, "yyyy-MM-dd").slice(5) !== "12-31") return;
 
   const originalSpreadsheet = backendServices.getSpreadsheet();
   const origName = String(originalSpreadsheet.getName() || "").trim();
@@ -2899,7 +2956,7 @@ backendServices.createMissingMobileTaskAsync = function createMissingMobileTaskA
 */
 function sendMonthlyBills(event) {
   if (!backendServices.isClockTriggerEvent(event)) return;
-  return backendServices.isLastDayOfMonth(new Date()) ? backendServices.sendMonthlyBills() : backendServices.accrueDailyBills();
+  if (backendServices.isLastDayOfMonth(new Date())) return backendServices.sendMonthlyBills();
 }
 
 backendServices.sendMonthlyBills = function sendMonthlyBills(bypassDateCheck = false, allowedEmails = null) {
@@ -2938,10 +2995,10 @@ function sendScheduledMaintenanceAlerts(event) {
   if (backendServices.isClockTriggerEvent(event)) return backendServices.sendScheduledMaintenanceAlerts();
 }
 
-backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenanceAlerts(allowedEmails = null, actorEmail = "") {
-  const config = backendServices.getAppDetailsConfig();
-  const startTs = Number(config.maintStartTs) || 0;
-  const endTs = Number(config.maintEndTs) || 0;
+backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenanceAlerts(allowedEmails = null, actorEmail = "", announcement = null) {
+  const config = announcement ? null : backendServices.getAppDetailsConfig();
+  const startTs = announcement ? announcement.start : Number(config.maintStartTs) || 0;
+  const endTs = announcement ? announcement.end : Number(config.maintEndTs) || 0;
   if (!startTs || !endTs) return "No scheduled maintenance configured";
 
   const now = new Date().getTime();
@@ -2977,6 +3034,11 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
     milestoneMessage = getDynamicAppName() + " has scheduled routine system maintenance starting in one week. Live bullion price tracking will remain available during this window.";
   }
 
+  if (announcement && now < startTs) {
+    if (!milestone) milestone = "scheduled";
+    milestoneTitle = "Maintenance Scheduled";
+    milestoneMessage = "Please plan your work around the maintenance window below.";
+  }
   if (!milestone) return "No maintenance notification threshold reached";
 
   const propKey = maintKeyPrefix + milestone;
@@ -3006,7 +3068,7 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
   `;
 
   const planner = actorEmail || props.getProperty("maintenance_scheduled_by");
-  if (!backendServices.sendMemberBroadcast("Scheduled Maintenance", body, planner, activeUserEmails)) return "No eligible recipients";
+  if (!backendServices.sendMemberBroadcast("Scheduled Maintenance", body, planner, activeUserEmails)) return announcement ? false : "No eligible recipients";
   if (!allowedEmails) props.setProperty(propKey, new Date().toISOString());
   return "Sent maintenance alert for milestone: " + milestone;
 };
@@ -3216,28 +3278,21 @@ function acknowledgeLoginMilestone(authToken, scope, category, milestoneAmount) 
   return true;
 }
 
-backendServices.enqueueMaxSafeUsersCheckIfConfigured = function enqueueMaxSafeUsersCheckIfConfigured() {
-  try {
-    const maxSafe = getDynamicIntConfig("maxSafeUsers");
-    if (maxSafe > 0) {
-      backendServices.enqueueAsyncAppDetailNotification({ type: "maxSafeUsersCheck" });
-    }
-  } catch (e) {}
-};
-
 /**
 * Checks whether total user count exceeds maxSafeUsers in App Details and notifies all active managers on a shared thread.
 */
 function checkMaxSafeUsersScheduled(event) {
-  if (!event || backendServices.isClockTriggerEvent(event)) {
+  if (backendServices.isClockTriggerEvent(event)) {
     return backendServices.checkMaxSafeUsers();
   }
 }
 
 backendServices.checkMaxSafeUsers = function checkMaxSafeUsers() {
   try {
+    const settings = backendServices.getAppDetailsConfig() || {};
+    const key = Object.keys(settings).find(k => k.toLowerCase() === "maxsafeusers");
+    if (!key || !(Number(settings[key]) > 0)) return "Skipped - maxSafeUsers not configured.";
     const maxSafe = getDynamicIntConfig("maxSafeUsers");
-    if (!maxSafe || maxSafe <= 0) return "Skipped - maxSafeUsers not configured.";
     const allUsers = backendServices.getAllUsersSheetData();
     const userCount = Math.max(0, (allUsers ? allUsers.length : 0) - 1);
     if (userCount <= maxSafe) return "OK - User count within limit.";
@@ -3251,12 +3306,12 @@ backendServices.checkMaxSafeUsers = function checkMaxSafeUsers() {
         <li><strong>Max Safe Users:</strong> ${maxSafe}</li>
       </ul>
     `;
-    backendServices.sendMail("User Capacity Alert", mgrTarget, body, null, null, false, null, {
+    const delivered = backendServices.sendMail("User Capacity Alert", mgrTarget, body, null, null, false, null, {
       replyToAllManagers: true,
       managerRecipientsOnly: true,
       threadKey: "max_safe_users_alert"
     });
-    return "Alert sent.";
+    return delivered === false ? "Error: Capacity alert failed." : "Alert sent.";
   } catch (err) {
     return "Error: " + (err.message || err);
   }

@@ -50,6 +50,7 @@ const authInputs = `
     let testToken = "", testPickerOpens = 0, testBackgroundLogouts = 0;
     const getAuthToken = () => testToken;
     const checkInactivityElapsed = () => {};
+    const checkCurrentLoginSession = () => {};
     const getSessionWarningSeconds = () => 60;
     const centerPinToggles = () => {};
     const resetInactivityTimer = () => {};
@@ -70,8 +71,28 @@ const authInputs = `
         testToken = "signed-in";
         Object.defineProperty(document, "hidden", { configurable: true, value: true });
         document.dispatchEvent(new Event("visibilitychange"));
+        const signedOutSafe = !window.isWarningPopupOpen;
+        const authMode = document.body.classList.contains("auth-mode");
+        document.body.classList.remove("auth-mode");
+        IS_LOGGED_IN = true;
+        const modal = document.getElementById("inactivity-modal");
+        let passed = signedOutSafe;
+        for (let i = 0; i < 3; i++) {
+            Object.defineProperty(document, "hidden", { configurable: true, value: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+            const deadline = window.inactivityWarningDeadline;
+            modal.style.display = "none";
+            Object.defineProperty(document, "hidden", { configurable: true, value: false });
+            document.dispatchEvent(new Event("visibilitychange"));
+            passed = passed && window.isWarningPopupOpen && modal.style.display === "flex"
+                && deadline > Date.now() && deadline === window.inactivityWarningDeadline;
+            continueUserSession();
+            passed = passed && !window.isWarningPopupOpen && modal.style.display === "none";
+        }
+        IS_LOGGED_IN = false;
+        document.body.classList.toggle("auth-mode", authMode);
         delete document.hidden;
-        return Boolean(!window.isWarningPopupOpen && testToken === "signed-in" && testBackgroundLogouts === 0);
+        return Boolean(passed && testToken === "signed-in" && testBackgroundLogouts === 0);
     };
     const APP_CLIENT_CACHE = { get: () => null };
     renderEmbeddedAuth("Login");
@@ -337,7 +358,7 @@ const runCases = `
                     return true;
                 });
                 check(theme + " date labels leave the field unfocused and only direct activation opens the picker", () => view.testPickerGesture());
-                check(theme + " switching tabs or hiding portal does not auto-logout active session", () => view.testBackgroundLogout());
+                check(theme + " repeated tab switches restore the warning until Continue", () => view.testBackgroundLogout());
                 if (theme === "dark") check("dark forms, tables, sections and loading layers use black", () => {
                     const surfaces = [".auth-card", "th", "td", "#logged-user-identifier",
                         "#test-date", "#test-time", "#test-number", "#test-notes", "#test-select", "#test-managers",

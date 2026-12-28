@@ -57,3 +57,27 @@ node regression-tests.cjs
 ### Apps Script Automated QA Self-Tests
 - **From the Web App:** Log in as a Manager, open **Manager Portal → Triggers**, and click **Run Automated QA Self-Tests**.
 - **From the Apps Script Editor:** Run `runAllAutomatedSelfTests()` or any individual `runQaSuite1_*`–`runQaSuite7_*` function.
+
+### Apps Script clock triggers
+
+New registrations queue a maxSafeUsers check after insertion. The worker counts users when it runs. If scheduling fails, the registration handler runs the check directly. Managers receive a capacity alert only above the limit. Reopening an account does not add a user. The daily timer also checks the count.
+
+Saving, changing or cancelling a maintenance window queues a member email immediately. The background worker skips superseded updates. Notices use the Scheduled Maintenance Gmail thread when the recipients match and Gmail threading is available. Delivery time depends on the queue. The minutes timer handles later reminders, start and completion.
+
+Use Asia/Kolkata for the project and timers. Install one trigger per handler. Replace overlapping schedules. Each daily trigger checks its own date before doing the work.
+
+| Handler | Timer | Automatic action |
+| --- | --- | --- |
+| sendScheduledMaintenanceAlerts | Minutes timer, every 15 or 30 minutes | Checks upcoming, active and completed maintenance |
+| checkMaxSafeUsersScheduled | Day timer, daily | Alerts managers above maxSafeUsers |
+| notifyChitsEndingInTwoMonths | Day timer, daily | First day of the month |
+| estimatedChitAmount | Month timer, 25th | Runs on every invocation |
+| enforceMonthlyBillPayments | Day timer, daily | Configured day, capped at month-end |
+| reminderForAssigningZero | Month timer, 27th | Remind owners before zero assignment |
+| assignZeros | Month timer, 28th | Fill missing entries and carry balances forward |
+| prepareOwnerMonthlyReport, sendMonthlyBills, sendChitProfitMail | Separate daily timers | Last calendar day, after zero assignment and daily accrual |
+| resetSheets | Day timer, daily | December 31 only, after all monthly jobs and before midnight IST |
+
+For January through November, assignZeros recalculates changed parties and saves the closing balance as the next existing month's opening balance when automatic carry-forward applies. Manual balances are preserved. On December 28 it fills missing entries only. On December 31 resetSheets carries December's balance into January.
+
+Allow separate time windows for dependent jobs. The Manager Portal can run either alert check on demand. Annual reset is scheduled only.

@@ -541,7 +541,8 @@ run("registration still completes when invalidation replaces the execution cache
     server.context.invalidateSummaryCache_ = () => vm.runInContext("executionCache = {};", server.context);
     assert.match(register(server, otp), /^Success/);
     const pending = [...server.properties.keys()].filter(key => /^async_job_\d+_[0-9a-f-]+$/i.test(key));
-    assert.equal(pending.length, 1);
+    assert.equal(pending.length, 2);
+    assert.equal(pending.filter(key => server.properties.get(key + "_0").includes("maxSafeUsersCheck")).length, 1);
     assert.equal(server.taskRows.length, 2);
     assert.equal(server.emails.length, 2);
     assert.equal(server.triggers.length, 1);
@@ -1964,6 +1965,61 @@ run("directory count, queued export, and delivery honor the requester's live acc
     assert.equal(context.getUserDirectoryReportCount("manager"), null);
 });
 
+run("new registration queues the user count check and only alerts above the limit", () => {
+    for (const over of [false, true]) {
+        const server = makeServer();
+        server.users.push(["Manager", "manager@example.test", "", "Active", "Manager"]);
+        server.config.maxSafeUsers = String(server.users.length - Number(over));
+        const otp = issueSignup(server, "test@example.test");
+        assert.match(register(server, otp), /^Success/);
+        assert(!server.emails.some(mail => mail[1] === "User Capacity Alert"));
+        assert([...server.properties.values()].some(value => String(value).includes("maxSafeUsersCheck")));
+        server.context.flushAsyncNotificationQueue({ triggerUid: server.triggers[0].getUniqueId(), authMode: clockAuth });
+        const alerts = server.emails.filter(mail => mail[1] === "User Capacity Alert");
+        assert.equal(alerts.length, Number(over));
+        if (over) assert(alerts[0][0].includes("manager@example.test"));
+    }
+});
+
+run("maintenance save and cancellation by another manager share one Gmail thread", () => {
+    const { context } = makeServer();
+    const services = context.backendServices;
+    const key = "appScheduledMaintanenceDate";
+    const rows = [["Key", "Value", "Note"], [key, "", "keep"]];
+    const actor = "actor@example.test", manager = "manager@example.test", member = "member@example.test";
+    const payloads = [], messages = [], tasks = [];
+    context.requireAuthSession = email => ({ email, roleLower: "manager" });
+    services.getAppDetailsSheet = () => fakeSheet(rows);
+    services.getAllActiveUserEmails = () => [actor, manager, member];
+    services.enqueueAsyncAppDetailNotification = task => { if (task.type !== "appDetailChange") tasks.push(task); return true; };
+    context.Gmail = { Users: { Messages: { send: payload => {
+        payloads.push(payload);
+        messages.push({
+            getFrom: () => "app@example.test", getTo: () => actor, getSubject: () => "Scheduled Maintenance",
+            getHeader: key => ({ "Message-ID": "<maintenance@example.test>", Cc: manager, Bcc: member })[key] || "",
+            getThread: () => ({ getId: () => "maintenance-thread" })
+        });
+    } } } };
+    context.GmailApp = { search: () => [{ getMessages: () => [...messages] }] };
+    const start = Date.now() + 15 * 86400000;
+    const value = new Date(start).toISOString() + " to " + new Date(start + 3600000).toISOString();
+    const earlier = value.replace(new Date(start).toISOString(), new Date(start - 3600000).toISOString());
+    assert(context.saveAppDetail(key, earlier, actor).success);
+    assert(context.saveAppDetail(key, value, actor).success);
+    assert(context.saveAppDetail(key, value, actor).success);
+    assert.equal(tasks.length, 2);
+    services.processSingleAsyncNotificationTask(tasks.shift());
+    assert.equal(payloads.length, 0);
+    services.processSingleAsyncNotificationTask(tasks.shift());
+    assert.equal(payloads.length, 1);
+    assert(context.cancelScheduledMaintenance(manager).success);
+    assert(context.cancelScheduledMaintenance(manager).success);
+    assert.equal(tasks.length, 1);
+    services.processSingleAsyncNotificationTask(tasks.shift());
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[1].threadId, "maintenance-thread");
+});
+
 run("pricing and maintenance broadcasts deduplicate actor, manager and active members", () => {
     const { context, emails } = makeServer();
     assert(context.backendServices.sendMemberBroadcast("Scheduled Maintenance", "Update", "actor@example.test", [
@@ -2281,6 +2337,53 @@ run("full-lifecycle end-to-end: signup, OTP, login, forgot PIN, finance, gold, e
     assert.equal(context.isCurrentLoginSession(mgrToken), true);
 });
 
+run("scheduled zero reminders run only on the 27th and assignment only on the 28th IST", () => {
+    const { context } = makeServer();
+    const services = context.backendServices;
+    const calls = [];
+    services.isClockTriggerEvent = event => event === "clock";
+    services.reminderForAssigningZero = () => calls.push("reminder");
+    services.assignZeros = () => calls.push("assignment");
+    for (let day = 1; day <= 31; day++) {
+        context.Utilities.formatDate = (_, zone, pattern) => {
+            assert.equal(zone, "Asia/Kolkata");
+            assert.equal(pattern, "d");
+            return String(day);
+        };
+        calls.length = 0;
+        for (const event of [undefined, "clock"]) {
+            context.reminderForAssigningZero(event);
+            context.assignZeros(event);
+        }
+        assert.deepEqual(calls, day === 27 ? ["reminder"] : day === 28 ? ["assignment"] : []);
+    }
+});
+
+run("assignZeros persists only affected balances, respects manual overrides and leaves rollover to resetSheets", () => {
+    const { context } = makeServer();
+    const services = context.backendServices;
+    const names = vm.runInContext("monthNames", context);
+    const parties = ["auto", "manual", "closed", "other", "paid"].map(id =>
+        [id, id + " party", id === "other" ? "other@example.test" : "owner@example.test", "", "", "", "", "TRUE", 12, 0, "", id === "closed" ? "Closed" : "Active", "", "", ""]);
+    for (let i = 0; i < 12; i++) {
+        const current = id => [id, "2026", names[i], "", 1000, 2, "", 45, "TRUE", id === "paid" ? 10 : "", "", "", 5, ""];
+        const next = id => [id, i === 11 ? "2027" : "2026", names[(i+1)%12], "", 1000, 2, "", 777, id === "manual" ? "TRUE" : "FALSE", "", "", "", "", ""];
+        const original = parties.flatMap(([id]) => [next(id), current(id)]);
+        original.push(current("auto").map((v, j) => j === 1 ? "2025" : v));
+        let ledger = original, writes = 0;
+        services.readDecryptedFinTab = tab => ({ rows: tab === "Parties" ? parties : tab === "MonthlyLedger" ? ledger : [] });
+        services.writeFinTabRows = (tab, rows) => { assert.equal(tab, "MonthlyLedger"); ledger = rows; writes++; };
+        const expected = original.map(r => r.slice());
+        expected[1][9] = expected[3][9] = "0";
+        if (i < 11) expected[0][7] = expected[1][13] = expected[3][13] = 60;
+        for (let repeat = 0; repeat < 2; repeat++) {
+            services.assignZeros(new Set(["owner@example.test"]), new Date(2026, i, 28));
+            assert.deepEqual(ledger, expected, names[i]);
+        }
+        assert.equal(writes, 1);
+    }
+});
+
 run("resetSheets dummy-workbook test: skips closed parties, rolls over chit terms, and sends yearly report", () => {
     const { context, users, emails } = makeServer();
     const services = context.backendServices;
@@ -2302,12 +2405,17 @@ run("resetSheets dummy-workbook test: skips closed parties, rolls over chit term
     services.getSpreadsheet = () => ({ getName: () => "Finance 2026", getId: () => "wb-2026" });
     context.DriveApp = { getFileById: () => ({ makeCopy: () => ({ getId: () => "wb-bak" }), setName: () => {} }) };
     context.SpreadsheetApp = { openById: () => ({ getUrl: () => "https://docs.google.com/spreadsheets/d/wb-bak" }) };
-    context.date = new Date(2026, 11, 28);
-    services.resetSheets();
+    for (const day of ["2026-01-01", "2026-11-30", "2026-12-01", "2026-12-30"]) {
+        services.resetSheets(new Date(day + "T12:00:00Z"));
+        assert.equal(emails.length, 0);
+        assert.deepEqual(written, {});
+    }
+    services.resetSheets(new Date("2026-12-31T12:00:00Z"));
     assert(emails.some(e => e[1] === "Yearly Finance Report" && e[3].htmlBody.includes("Open Chit - 1") && !e[3].htmlBody.includes("Closed Chit - 1")));
     const openNextRows = (written.MonthlyLedger || []).filter(r => r[0] === "P1");
     assert.equal(openNextRows.length, 12);
     assert.equal(openNextRows[0][10], 1);
+    assert.equal(openNextRows[0][7], 200, "January inherits the calculated December balance");
 });
 
 run("reactivated empty-PIN message and orphaned Non-Auction cleanup on sheet deletion", () => {
