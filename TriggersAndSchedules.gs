@@ -473,7 +473,7 @@ function assignZeros(event) {
   if (backendServices.isClockTriggerEvent(event) && Number(formatDateIST(new Date(), "d")) === 28) return backendServices.assignZeros();
 }
 
-backendServices.assignZeros = function assignZeros(allowedEmails = null) {
+backendServices.assignZeros = function assignZeros(allowedEmails = null, runDate = date) {
   const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
   const activePartiesMap = new Map();
   partiesRows
@@ -487,16 +487,24 @@ backendServices.assignZeros = function assignZeros(allowedEmails = null) {
     });
   const nonAucRows = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION).rows;
 
-  const currMonthName = monthNames[date.getMonth()].toLowerCase();
+  const month = runDate.getMonth();
+  const year = String(runDate.getFullYear());
+  const monthIndex = new Map(monthNames.map((name, i) => [name.toLowerCase(), i]));
   const ledgerRows = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows.map((r) => r.slice());
-  let changed = false;
+  const byParty = new Map();
+  const changedParties = new Set();
   ledgerRows.forEach((r) => {
     const pid = String(r[0] || "");
     const party = activePartiesMap.get(pid);
-    if (!party || String(r[2] || "").toLowerCase() !== currMonthName) return;
+    if (!party || String(r[1]).trim() !== year) return;
+    const index = monthIndex.get(String(r[2]).trim().toLowerCase());
+    if (index === undefined) return;
+    if (!byParty.has(pid)) byParty.set(pid, []);
+    byParty.get(pid)[index] = r;
+    if (index !== month) return;
     if (r[9] === "" || r[9] === null || r[9] === undefined) {
       r[9] = "0";
-      changed = true;
+      changedParties.add(pid);
     }
     if (String(party[7] || "").toUpperCase() === "FALSE" && (r[12] === "" || r[12] === null || r[12] === undefined)) {
       const termNum = Number(r[10]);
@@ -525,13 +533,27 @@ backendServices.assignZeros = function assignZeros(allowedEmails = null) {
           const amt = naRow[nc.termOffset + (termNum - 1)];
           if (amt !== "" && amt !== undefined && amt !== null) {
             r[12] = Number(amt);
-            changed = true;
+            changedParties.add(pid);
           }
         }
       }
     }
   });
-  if (changed) backendServices.writeFinTabRows(FIN_TABS.LEDGER, ledgerRows);
+  // Calculate on copies so unrelated months and manual overrides stay untouched.
+  // resetSheets handles the December-to-January carry across workbook years.
+  if (month < 11) {
+    for (const pid of changedParties) {
+      const months = byParty.get(pid);
+      const working = monthNames.map((_, i) => months[i] ? months[i].slice() : []);
+      const result = backendServices.recalcPartyLedger(activePartiesMap.get(pid), working);
+      months[month][13] = result.rows[month][13];
+      const next = months[month + 1];
+      if (next && result.prevBalIsFormula[month + 1]) {
+        next[7] = result.rows[month + 1][7];
+      }
+    }
+  }
+  if (changedParties.size) backendServices.writeFinTabRows(FIN_TABS.LEDGER, ledgerRows);
   else invalidateSummaryCache_();
 };
 

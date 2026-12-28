@@ -74,8 +74,10 @@ Use Asia/Kolkata for the project and timers. Install one trigger per handler. Re
 | estimatedChitAmount | Month timer, 25th | Runs on every invocation |
 | enforceMonthlyBillPayments | Day timer, daily | Configured day, capped at month-end |
 | reminderForAssigningZero | Month timer, 27th | Remind owners before zero assignment |
-| assignZeros | Month timer, 28th | Fill missing entries with zero |
+| assignZeros | Month timer, 28th | Fill missing entries and carry balances forward |
 | prepareOwnerMonthlyReport, sendMonthlyBills, sendChitProfitMail | Separate daily timers | Last calendar day, after zero assignment and daily accrual |
 | resetSheets | Day timer, daily | December 31 only, after all monthly jobs and before midnight IST |
+
+For January through November, assignZeros recalculates changed parties and saves the closing balance as the next existing month's opening balance when automatic carry-forward applies. Manual balances are preserved. On December 28 it fills missing entries only. On December 31 resetSheets carries December's balance into January.
 
 Allow separate time windows for dependent jobs. The Manager Portal can run either alert check on demand. Annual reset is scheduled only.

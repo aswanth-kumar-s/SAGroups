@@ -2359,6 +2359,31 @@ run("scheduled zero reminders run only on the 27th and assignment only on the 28
     }
 });
 
+run("assignZeros persists only affected balances, respects manual overrides and leaves rollover to resetSheets", () => {
+    const { context } = makeServer();
+    const services = context.backendServices;
+    const names = vm.runInContext("monthNames", context);
+    const parties = ["auto", "manual", "closed", "other", "paid"].map(id =>
+        [id, id + " party", id === "other" ? "other@example.test" : "owner@example.test", "", "", "", "", "TRUE", 12, 0, "", id === "closed" ? "Closed" : "Active", "", "", ""]);
+    for (let i = 0; i < 12; i++) {
+        const current = id => [id, "2026", names[i], "", 1000, 2, "", 45, "TRUE", id === "paid" ? 10 : "", "", "", 5, ""];
+        const next = id => [id, i === 11 ? "2027" : "2026", names[(i+1)%12], "", 1000, 2, "", 777, id === "manual" ? "TRUE" : "FALSE", "", "", "", "", ""];
+        const original = parties.flatMap(([id]) => [next(id), current(id)]);
+        original.push(current("auto").map((v, j) => j === 1 ? "2025" : v));
+        let ledger = original, writes = 0;
+        services.readDecryptedFinTab = tab => ({ rows: tab === "Parties" ? parties : tab === "MonthlyLedger" ? ledger : [] });
+        services.writeFinTabRows = (tab, rows) => { assert.equal(tab, "MonthlyLedger"); ledger = rows; writes++; };
+        const expected = original.map(r => r.slice());
+        expected[1][9] = expected[3][9] = "0";
+        if (i < 11) expected[0][7] = expected[1][13] = expected[3][13] = 60;
+        for (let repeat = 0; repeat < 2; repeat++) {
+            services.assignZeros(new Set(["owner@example.test"]), new Date(2026, i, 28));
+            assert.deepEqual(ledger, expected, names[i]);
+        }
+        assert.equal(writes, 1);
+    }
+});
+
 run("resetSheets dummy-workbook test: skips closed parties, rolls over chit terms, and sends yearly report", () => {
     const { context, users, emails } = makeServer();
     const services = context.backendServices;
@@ -2390,6 +2415,7 @@ run("resetSheets dummy-workbook test: skips closed parties, rolls over chit term
     const openNextRows = (written.MonthlyLedger || []).filter(r => r[0] === "P1");
     assert.equal(openNextRows.length, 12);
     assert.equal(openNextRows[0][10], 1);
+    assert.equal(openNextRows[0][7], 200, "January inherits the calculated December balance");
 });
 
 run("reactivated empty-PIN message and orphaned Non-Auction cleanup on sheet deletion", () => {
