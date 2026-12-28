@@ -2422,6 +2422,72 @@ run("27th reminder queues one email per new consolidated task and skips encrypte
     assert.equal(taskRows.length, 3);
 });
 
+run("legacy metadata repair restores I17-I19 and J1 and merges standalone non-auction columns once", () => {
+    const {context,properties} = makeServer();
+    new vm.Script(read("archive/FinanceMetadataRepair.gs")).runInContext(context);
+    const svc = context.backendServices;
+    const hdr = vm.runInContext("FIN_HEADERS",context);
+    const legacy = Array.from({length:19}, () => Array(11).fill(""));
+    legacy[1][0] = "Month";
+    legacy[0][9] = "Yearly";
+    legacy[16][8] = 0.05;
+    legacy[17][8] = "9876543210";
+    legacy[18][8] = "Party@example.test";
+    legacy[16][9] = 20;
+    legacy[17][9] = "1111111111";
+    legacy[18][9] = "wrong@example.test";
+    const overview = [
+        ["Organiser", "Alpha", "Alpha"],
+        ["Chit Value", 10000, 20000],
+        ["Commission Percentage", 5, "7%"],
+        ["Contact Number", "9876543210", "9876543211"],
+        ["Email", "party@example.test", "unlinked@example.test"],
+        ["Term 1", 400, 800], ["Term 2", 500, 900]
+    ];
+    const tabs = {
+        Parties: [
+            ["a","Alpha - 1","owner@example.test","","bad","invalid","unknown","FALSE",20,"bad","","Active","","","na1"],
+            ["b","Beta","owner@example.test","","9999999999","keep@example.test","Monthly","TRUE",20,0,"","Closed","","",""]
+        ],
+        NonAuctionChits: [["na1","Alpha",10000,333,""]],
+        MonthlyLedger: [["a","2026","January","","","","","","","",1,10000]]
+    };
+    const sheets = {"Alpha - 1":legacy, Beta:legacy, "Omit Non-Auction Chit Overview":overview};
+    const source = Object.entries(sheets).map(([name,rows]) => ({
+        ...fakeSheet(rows), getName:()=>name, getRange(){return this.getDataRange();}, getDataRange:()=>({
+            getValues:()=>rows, getDisplayValues:()=>rows.map((r,i)=>r.map((v,j)=>i===16 && j===8 ? "5%" : String(v)))
+        })
+    }));
+    const writes = [];
+    context.Logger = {log(){}};
+    svc.getSpreadsheet = () => ({getSheets:()=>source, getSheetByName:name=>tabs[name] || source.find(sh=>sh.getName()===name)});
+    svc.readDecryptedFinTab = name => ({headers:hdr[name],rows:tabs[name]});
+    svc.writeFinTabRows = (name,rows) => { writes.push(name); tabs[name]=rows; };
+    svc.getAllUserNameEmailPairs = () => [];
+    properties.set("nonauc_chit_meta", JSON.stringify({na1:{email:"saved@example.test",contactNumber:"bad"}}));
+    const preview = context.previewFinanceMetadataRepair_();
+    assert.equal(preview.nonAuctionAdded,1);
+    assert.equal(writes.length,0);
+    assert.equal(svc.getNonAuctionMetaMap().na1.contactNumber,"bad");
+    assert.equal(tabs.Parties[0][6],"unknown");
+    context.applyFinanceMetadataRepair_();
+    assert.deepEqual(tabs.Parties[0].slice(4,10),["9876543210","party@example.test","Yearly","FALSE",20,5]);
+    assert.deepEqual(tabs.Parties[1].slice(4,10),["9999999999","keep@example.test","Monthly","TRUE",20,0]);
+    assert.equal(tabs.Parties[1][11],"Closed");
+    assert.deepEqual(tabs.NonAuctionChits[0],["na1","Alpha",10000,333,500]);
+    assert.equal(svc.getNonAuctionMetaMap().na1.email,"saved@example.test");
+    assert.equal(svc.getNonAuctionMetaMap().na1.contactNumber,"9876543210");
+    const matrix = svc.buildNonAuctionMatrix();
+    assert.equal(matrix[3][2],7);
+    assert.equal(matrix[5][2],"9876543211");
+    assert.equal(matrix[6][2],"unlinked@example.test");
+    assert.equal(matrix[7][2],"");
+    assert.equal(matrix[8][2],800);
+    const again = context.applyFinanceMetadataRepair_();
+    assert.equal(again.nonAuctionAdded + again.partiesChanged + again.metadataChanged + again.nonAuctionRowsChanged,0);
+    assert.deepEqual(writes,["NonAuctionChits","Parties"]);
+});
+
 run("auction email uses the preceding month before the overview and subtracts interest only from payable", () => {
     const {context} = makeServer();
     const svc = context.backendServices;

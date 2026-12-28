@@ -7067,12 +7067,12 @@ backendServices.buildNonAuctionMatrix = function buildNonAuctionMatrix() {
       return true;
     });
     const nonAucParty = nonAucParties[0];
-    const piiParty = nonAucParty || matchingParties[0];
 
     const pc = nonAucParty ? backendServices.partyCols(nonAucParty) : { totalChitTerms: -1, commissionPct: 8 };
     const storedMeta = naId && nonAucMetaMap[naId] ? nonAucMetaMap[naId] : null;
-    const commPct = nonAucParty
-      ? (backendServices.finNumOrBlank(nonAucParty[pc.commissionPct]) || 0)
+    const piiParty = nonAucParty || (!storedMeta && sameOrgColCount === 1 ? matchingParties[0] : null);
+    const commPct = nonAucParty && backendServices.finNumOrBlank(nonAucParty[pc.commissionPct]) !== ""
+      ? Number(nonAucParty[pc.commissionPct])
       : (storedMeta && storedMeta.commissionPercentage !== undefined && storedMeta.commissionPercentage !== "" ? Number(storedMeta.commissionPercentage) || 0 : 0);
     const idParts = naId ? naId.split("_") : [];
     const idTerms = idParts.length >= 4 ? (Number(idParts[idParts.length - 3]) || 0) : 0;
