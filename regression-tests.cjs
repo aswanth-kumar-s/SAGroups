@@ -2373,6 +2373,27 @@ run("27th reminder queues one email per new consolidated task and skips encrypte
     assert.equal(taskRows.length, 3);
 });
 
+run("collected interest adds signed receipts to chit amounts only on combined accounts", () => {
+    const {context} = makeServer();
+    const services = context.backendServices;
+    const email = "owner@example.test";
+    context.canCallerAccessRecord = () => true;
+    services.isPrivilegedUserRole = () => true;
+    services.getAllUserNameEmailPairs = () => [["Owner", email]];
+    services.getGoldSheet = () => null;
+    const cases = [[300, 1000], [-300, 1000], [0, 1000], [300, 0], [300, 1000, 0]];
+    services.readDecryptedFinTab = () => ({rows: cases.map((_,i) => [String(i), "Party " + i, email])});
+    services.buildVirtualPartyGrid = party => {
+        const [received, chit, principal = 10000] = cases[Number(party[0])];
+        const row = ["", "2026-01-01", principal, 2, 200, 0, received, chit ? 1 : "", chit ? 50000 : "", chit, 0];
+        return {grid: [["Owner", email], [], ...Array(12).fill(row)]};
+    };
+    const summary = JSON.parse(services.computeDashboardSummary(email));
+    assert.deepEqual(summary.interestCollectedSheets.map(item => item.interestAmount), [1300, 700, 1000, 300]);
+    assert.equal(summary.totalInterestCollected, 3300);
+    assert.equal(summary.byOwner.Owner.interestCollected, 3300);
+});
+
 run("scheduled zero reminders run only on the 27th and assignment only on the 28th IST", () => {
     const { context } = makeServer();
     const services = context.backendServices;

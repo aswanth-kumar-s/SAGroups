@@ -2404,6 +2404,12 @@
         background-color: var(--sticky-header-bg) !important;
       }
 
+      :root[data-theme] body :is(#chits-summary-matrix-table, #non-auction-overview-table) tr > :is(th, td):first-child {
+        text-align: center !important;
+        vertical-align: middle !important;
+        padding-inline: 12px !important;
+      }
+
       #chits-summary-matrix-table th:not(:first-child),
       #chits-summary-matrix-table td:not(:first-child),
       #non-auction-overview-table th:not(:first-child),
@@ -26885,7 +26891,7 @@
                   const chitDueAmt = cleanNum(r[9]);
                   const hasChitInRow = cleanNum(r[7]) > 0 || chitValAmt > 0 || chitDueAmt > 0;
                   const amt = hasChitInRow
-                      ? (chitDueAmt - Math.abs(rawAmt))
+                      ? (rawAmt + chitDueAmt)
                       : (item.interestAmount != null && item.interestAmount !== "" ? cleanNum(item.interestAmount) : rawAmt);
                   const expAmt = cleanNum(r[4] || item.actualInterestAmount || item.actualinterestamount);
                   grandTotalInterest += amt;
@@ -26947,7 +26953,7 @@
                       const currBalAmt = cleanNum(r[10] || item.balance);
                       const hasChitInRow = cleanNum(r[7]) > 0 || chitValAmt > 0 || chitDueAmt > 0;
                       const displayIntAmt = hasChitInRow
-                          ? (chitDueAmt - Math.abs(rawIntAmt))
+                          ? (rawIntAmt + chitDueAmt)
                           : (item.interestAmount != null && item.interestAmount !== "" ? cleanNum(item.interestAmount) : rawIntAmt);
                       ownerPrincipalTotal += princAmt;
                       ownerInterestTotal += displayIntAmt;
