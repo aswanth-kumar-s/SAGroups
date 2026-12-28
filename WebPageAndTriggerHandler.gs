@@ -2053,7 +2053,7 @@ function invalidateSummaryCache_() {
       keys.push("ceremonialToWhom_" + userEmail);
       keys.push("ceremonyNames_" + userEmail);
       keys.push("dashboardSummary_" + userEmail);
-      keys.push("dashboardSummary_v5_" + userEmail);
+      keys.push("dashboardSummary_v6_" + userEmail);
       keys.push("interestSummary_" + userEmail);
       keys.push("currentMonthData_" + userEmail);
       keys.push("chitSummary_" + userEmail);
@@ -5491,7 +5491,7 @@ function getDashboardSummary(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({});
   const targetEmail = session.email;
-  const cacheKey = `dashboardSummary_v5_${targetEmail}`;
+  const cacheKey = `dashboardSummary_v6_${targetEmail}`;
   return getOrComputeSummary_(cacheKey, () => {
     const summary = backendServices.computeDashboardSummary(targetEmail);
     try {
@@ -5513,7 +5513,7 @@ function getDashboardSummary(authToken) {
 * Helper for independent Finance/Chits tile endpoints using cached dashboard summary.
 */
 backendServices.getDashboardFinanceChitsCached = function getDashboardFinanceChitsCached(targetEmail) {
-  const cacheKey = `dashboardSummary_v5_${targetEmail}`;
+  const cacheKey = `dashboardSummary_v6_${targetEmail}`;
   const raw = getOrComputeSummary_(cacheKey, () => backendServices.computeDashboardSummary(targetEmail));
   return typeof raw === "string" ? JSON.parse(raw) : (raw || {});
 };
@@ -5847,7 +5847,7 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
         dueColumns = new Map(dueMatrix[0].map((name, col) => [name, col]));
       }
       const col = dueColumns.get(p[1]);
-      const expectedChitAmount = col ? backendServices.estimateChitTerm(dueMatrix, col, chitTermThisMonth, chitVal).currChitAmount : "";
+      const expectedChitAmount = col ? backendServices.estimateChitTerm(dueMatrix, col, chitTermThisMonth, chitVal, targetRowIndex > 2 ? block[targetRowIndex - 1]?.[9] : "").currChitAmount : "";
       totalChitDueAmount += cleanNum(expectedChitAmount);
       chitDueSheets.push({
         sheetName: p[1],
@@ -6888,8 +6888,8 @@ backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
       const t = Number(lr[10]) || 0;
       const cv = Number(lr[11]) || 0;
       if (cv > 0) synthChitVal = cv;
-      if (t >= 1 && t <= 120 && lr[7] !== "" && lr[7] !== null && lr[7] !== undefined && !isNaN(Number(lr[7]))) {
-        synthRow[3 + (t - 1)] = Math.abs(Number(lr[7]));
+      if (t >= 1 && t <= 120 && backendServices.finNumOrBlank(lr[12]) !== "") {
+        synthRow[3 + (t - 1)] = Number(lr[12]);
       }
     });
     if (!synthChitVal && !hasLedgerChit) return;
@@ -8845,14 +8845,16 @@ function getChitTermAmount(columnName, value, authToken, nonAuctionId) {
   return backendServices.readChitTermAmount(columnName, value, nonAuctionId);
 }
 
-backendServices.estimateChitTerm = function estimateChitTerm(matrix, column, term, value) {
-  const lastChitAmount = term > 1 ? Number(matrix[7 + term - 2]?.[column]) || 0 : "";
+backendServices.estimateChitTerm = function estimateChitTerm(matrix, column, term, value, previousAmount) {
+  const previousTerm = term > 1 ? backendServices.finNumOrBlank(matrix[7 + Number(term) - 2]?.[column]) : "";
   if (matrix[3][column]) {
-    return { lastChitAmount, currChitAmount: lastChitAmount ? lastChitAmount + 250 : "" };
+    const previousMonth = backendServices.finNumOrBlank(previousAmount);
+    const lastChitAmount = previousMonth !== "" ? previousMonth : previousTerm;
+    return { lastChitAmount, currChitAmount: lastChitAmount === "" ? "" : lastChitAmount + 250 };
   }
   const organiser = matrix[0][column].toLowerCase().split("-")[0].trim();
   const terms = JSON.parse(backendServices.readChitTermAmount(organiser, value));
-  return { lastChitAmount, currChitAmount: Array.isArray(terms) ? terms[term - 1] ?? "" : "" };
+  return { lastChitAmount: previousTerm, currChitAmount: Array.isArray(terms) ? terms[term - 1] ?? "" : "" };
 };
 
 backendServices.readChitTermAmount = function readChitTermAmount(columnName, value, nonAuctionId) {

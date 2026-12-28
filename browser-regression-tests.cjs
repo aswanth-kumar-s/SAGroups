@@ -1320,6 +1320,12 @@ function buildSessionFixture() {
           window.nonAuctionRawData = rows;
           showNonAuctionChitOverview(null, true);
           results.push(["Non-Auction Chit Overview first column centered", centered("non-auction-overview-table")]);
+          const fieldGroup = document.querySelector('label[for="interest-type"]').parentElement.cloneNode(true);
+          document.querySelector("#modal .modal-body").appendChild(fieldGroup);
+          const label = fieldGroup.querySelector("label"), control = fieldGroup.querySelector("select");
+          const spacing = control.offsetTop - label.offsetTop - label.offsetHeight;
+          results.push(["Interest Type label spacing", spacing >= 8]);
+          fieldGroup.remove();
           results.push(["Plus Jakarta Sans is the primary body font", getComputedStyle(document.body).fontFamily.split(",")[0].includes("Plus Jakarta Sans")]);
           const modalBody = document.querySelector("#modal .modal-body");
           for (const kind of ["OPEN", "OVERDUE"]) {
@@ -1334,7 +1340,7 @@ function buildSessionFixture() {
           results.push(["expected due total, count and paid total", document.querySelector("#card-chit-due")?.textContent.includes("999.00 (8)") && document.querySelector("#card-chit-paid")?.textContent.includes("1,234")]);
           LAST_DASHBOARD_DATA = {chitDueSheets:[{owner:"Owner",sheetName:"Due",chitTerm:1,chitValue:50000,expectedChitAmount:999}],chitPaidSheets:[{owner:"Owner",sheetName:"Paid",amount:1234}]};
           showChitDueModal();
-          results.push(["due detail shows expected amount", modalBody.textContent.includes("Expected Chit Amount") && modalBody.textContent.includes("999.00") && !modalBody.textContent.includes("50,000")]);
+          results.push(["due detail shows expected amount", modalBody.textContent.includes("Grand Total (Expected Chit Amount)") && modalBody.querySelector("th:last-child").textContent === "Expected Chit Amount" && modalBody.textContent.includes("999.00") && !modalBody.textContent.includes("50,000")]);
           showChitDueModal(true);
           results.push(["paid detail includes amount", modalBody.textContent.includes("1,234")]);
           LAST_DASHBOARD_DATA = { interestCollectedSheets: [300, -300, 0].map((amount, i) => ({
