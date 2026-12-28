@@ -8020,9 +8020,6 @@
         #navbar-brand-title, #navbar-brand-title .app-name-display {
           font-size: clamp(17px, 2.2vw, 20px) !important;
         }
-        :root[data-theme] body .dashboard-card:has(#card-chit-paid) .card-icon-wrap {
-          box-shadow: 0 0 14px 2px var(--card-accent-glow) !important;
-        }
         :root[data-theme="dark"] body .dashboard-card::before { opacity: .5; }
         :root[data-theme="dark"] body .dashboard-card .card-icon-wrap {
           background: color-mix(in srgb, var(--card-accent-glow) 72%, transparent);
@@ -16932,7 +16929,7 @@
                   <div class="dashboard-grid">
                       ${makeCard('card-active-chits', 'Active Chits', 'all_inclusive', '#8b5cf6', 'rgba(139, 92, 246, 0.22)', true, 'showActiveChitsSummaryModal()')}
                       ${makeCard('card-chit-due', 'Chit Due', 'payments', '#ec4899', 'rgba(236, 72, 153, 0.22)', true, 'showChitDueModal()')}
-                      ${makeCard('card-chit-paid', "This Month's Chit Amount Paid", 'paid', '#65a30d', 'rgba(132, 204, 22, 0.31)', true, 'showChitDueModal(true)')}
+                      ${makeCard('card-chit-paid', "This Month's Chit Amount Paid", 'paid', '#65a30d', 'rgba(132, 204, 22, 0.22)', true, 'showChitDueModal(true)')}
                       ${makeCard('card-chits-ending', 'Chits Ending Sooner', 'event_available', '#d97706', 'rgba(217, 119, 6, 0.22)', true, 'showChitsEndingThisYearModal()')}
                       ${makeActionCard('Chits Summary', 'assessment', '#0d9488', 'rgba(13, 148, 136, 0.24)', 'showChitsSummaryModal()')}
                       ${makeActionCard('Non-Auction Chits', 'account_balance_wallet', '#c026d3', 'rgba(192, 38, 211, 0.22)', 'showNonAuctionChitOverview()')}
