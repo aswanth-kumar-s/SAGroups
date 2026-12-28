@@ -11617,7 +11617,7 @@
           APP_CLIENT_CACHE.removeByPrefix("sheetDetails_");
           APP_CLIENT_CACHE.removeByPrefix("dashboardSummary");
           APP_CLIENT_CACHE.removeByPrefix("homeTile_");
-          ["currentMonthData", "chitSummary", "nonAuctionSummary_v3", "allActiveChitsDetails"].forEach((k) => APP_CLIENT_CACHE.remove(k));
+          ["currentMonthData", "chitSummary", "nonAuctionSummary_v4", "allActiveChitsDetails"].forEach((k) => APP_CLIENT_CACHE.remove(k));
           LAST_DASHBOARD_DATA = null;
           window.nonAuctionRawData = null;
           window.rawChitSummaryData = null;
@@ -11778,7 +11778,7 @@
                       const parsed = typeof res === "string" ? JSON.parse(res) : res;
                       if (Array.isArray(parsed)) {
                           window.nonAuctionRawData = parsed;
-                          APP_CLIENT_CACHE.set("nonAuctionSummary_v3", parsed);
+                          APP_CLIENT_CACHE.set("nonAuctionSummary_v4", parsed);
                       }
                   } catch (e) {}
               }).getSheetData("Omit Non-Auction Chit Overview", token);
@@ -19913,7 +19913,7 @@
                       document.body.classList.remove("loading");
                       showToast(res);
                       if (String(res || "").toLowerCase().includes("success")) {
-                          APP_CLIENT_CACHE.delete("nonAuctionSummary_v3");
+                          APP_CLIENT_CACHE.delete("nonAuctionSummary_v4");
                           window.nonAuctionRawData = null;
                           refreshRelatedFinanceClientCaches({ nonAuction: true, chit: true, activeChits: true });
                           showNonAuctionChitOverview();
@@ -20129,7 +20129,7 @@
                       else cellSpan.textContent = newValToStore ? newValToStore.toLocaleString('en-IN', { style: 'currency', currency: 'INR' }) + ' ' : "-";
                   }
 
-                  APP_CLIENT_CACHE.delete("nonAuctionSummary_v3");
+                  APP_CLIENT_CACHE.delete("nonAuctionSummary_v4");
                   window.nonAuctionRawData = null;
                   refreshRelatedFinanceClientCaches({ nonAuction: true, chit: true, activeChits: true });
                   showNonAuctionChitOverview();
@@ -20635,7 +20635,7 @@
               modalBody.innerHTML = html;
           };
 
-          const cachedNonAucRaw = APP_CLIENT_CACHE.get("nonAuctionSummary_v3");
+          const cachedNonAucRaw = APP_CLIENT_CACHE.get("nonAuctionSummary_v4");
           const cachedNonAuc = (Array.isArray(cachedNonAucRaw) && cachedNonAucRaw.length >= 31) ? cachedNonAucRaw : null;
           if (useCached && window.nonAuctionRawData && window.nonAuctionRawData.length >= 31) {
               renderData(window.nonAuctionRawData);
@@ -20655,7 +20655,7 @@
           google.script.run.withSuccessHandler((data) => {
               let parsed;
               try { parsed = JSON.parse(data); } catch (e) { if (!cachedNonAuc) { showToast("Error loading non-auction chits"); modalBody.innerHTML = "<div style='text-align:center; padding: 24px; color: var(--danger-text); --component-font-size:13px;'>Failed to load data.</div>"; } return; }
-              APP_CLIENT_CACHE.set("nonAuctionSummary_v3", parsed);
+              APP_CLIENT_CACHE.set("nonAuctionSummary_v4", parsed);
               if (modalToken !== window.activeModalToken) return;
               const nextJson = JSON.stringify(parsed);
               if (lastRenderedNonAucJson && nextJson === lastRenderedNonAucJson) return;
@@ -23623,7 +23623,7 @@
                       sel.onchange = () => { clearFieldError(sel); renderTerms(sel.value); };
                   }
               };
-              const cachedNa = window.nonAuctionRawData || APP_CLIENT_CACHE.get("nonAuctionSummary_v3");
+              const cachedNa = window.nonAuctionRawData || APP_CLIENT_CACHE.get("nonAuctionSummary_v4");
               if (Array.isArray(cachedNa) && cachedNa.length > 0) {
                   buildFromRaw(cachedNa);
               } else {
@@ -23633,7 +23633,7 @@
                       try { parsed = typeof res === "string" ? JSON.parse(res) : res; } catch (e) {}
                       if (Array.isArray(parsed)) {
                           window.nonAuctionRawData = parsed;
-                          APP_CLIENT_CACHE.set("nonAuctionSummary_v3", parsed);
+                          APP_CLIENT_CACHE.set("nonAuctionSummary_v4", parsed);
                       }
                       buildFromRaw(parsed);
                   }).getSheetData("Omit Non-Auction Chit Overview", getAuthToken());

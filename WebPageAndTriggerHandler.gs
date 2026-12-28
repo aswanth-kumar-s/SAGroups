@@ -6979,10 +6979,11 @@ backendServices.saveNonAuctionMetaEntry = function saveNonAuctionMetaEntry(naId,
   } catch (e) {}
 };
 
-backendServices.buildNonAuctionMatrix = function buildNonAuctionMatrix() {
+backendServices.buildNonAuctionMatrix = function buildNonAuctionMatrix(viewer = null) {
   const nonAucMetaMap = backendServices.getNonAuctionMetaMap();
   const nonAucTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
-  const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
+  const allParties = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows;
+  const partiesRows = allParties.filter(p => !backendServices.isClosedFinanceParty(p));
   const ledgerRows = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows;
   const activeCols = nonAucTab.rows.filter((r) => {
     const nc = backendServices.nonAucCols(r, nonAucTab.headers);
@@ -7052,25 +7053,29 @@ backendServices.buildNonAuctionMatrix = function buildNonAuctionMatrix() {
       const cnc = backendServices.nonAucCols(c, nonAucTab.headers);
       return backendServices.normalizeOrganiserName(c[cnc.organiser]) === targetOrg;
     }).length;
-    const matchingParties = partiesRows.filter((p) => backendServices.normalizeOrganiserName(p[1]) === targetOrg);
-    const nonAucParties = matchingParties.filter((p) => {
-      if (String(p[7] || "").toUpperCase() !== "FALSE") return false;
-      const pid = String(p[0] || "");
-      if (!partyHasChitLedger.has(pid)) return false;
+    const linked = allParties.filter(p => {
       const ppc = backendServices.partyCols(p);
       const pNaId = ppc.nonAuctionId >= 0 ? String(p[ppc.nonAuctionId] || "").trim() : "";
       if (naId && pNaId) return pNaId === naId;
+      if (String(p[7] || "").toUpperCase() !== "FALSE" || backendServices.normalizeOrganiserName(p[1]) !== targetOrg) return false;
+      const pid = String(p[0] || "");
       if (sameOrgColCount > 1 && val > 0) {
         const pVal = partyChitValueMap.get(pid);
         return pVal === undefined || Number(pVal) === Number(val);
       }
       return true;
     });
+    const scoped = viewer && viewer.roleLower !== "admin";
+    const activeLinks = linked.filter(p => !backendServices.isClosedFinanceParty(p) &&
+      (!scoped || canCallerAccessRecord(p[2], viewer.email)));
+    const shared = !linked.length && viewer?.roleLower === "manager";
+    if (scoped && !shared && !activeLinks.length) return;
+    const nonAucParties = activeLinks.filter(p => partyHasChitLedger.has(String(p[0] || "")));
     const nonAucParty = nonAucParties[0];
 
     const pc = nonAucParty ? backendServices.partyCols(nonAucParty) : { totalChitTerms: -1, commissionPct: 8 };
     const storedMeta = naId && nonAucMetaMap[naId] ? nonAucMetaMap[naId] : null;
-    const piiParty = nonAucParty || (!storedMeta && sameOrgColCount === 1 ? matchingParties[0] : null);
+    const piiParty = nonAucParty || activeLinks[0];
     const commPct = nonAucParty && backendServices.finNumOrBlank(nonAucParty[pc.commissionPct]) !== ""
       ? Number(nonAucParty[pc.commissionPct])
       : (storedMeta && storedMeta.commissionPercentage !== undefined && storedMeta.commissionPercentage !== "" ? Number(storedMeta.commissionPercentage) || 0 : 0);
@@ -7554,20 +7559,9 @@ function getSheetData(sheetName, authToken, refresh = false) {
   }
 
   if (lower.includes("auction")) {
-    return getOrComputeSummary_("auction_v3_" + lower + "_" + targetEmail, () => {
+    return getOrComputeSummary_("auction_v4_" + session.roleLower + "_" + lower + "_" + targetEmail, () => {
       if (lower.includes("non-auction")) {
-        const naMatrix = backendServices.buildNonAuctionMatrix();
-        if (isAdmin || !targetEmail || !naMatrix || naMatrix.length === 0) {
-          return JSON.stringify(naMatrix);
-        }
-        const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
-        const keepCols = [0];
-        for (let col = 1; col < naMatrix[0].length; col++) {
-          const targetOrg = backendServices.normalizeOrganiserName(naMatrix[0][col]);
-          const hasAccess = partiesRows.some((p) => backendServices.normalizeOrganiserName(p[1]) === targetOrg && String(p[7] || "").toUpperCase() === "FALSE" && canCallerAccessRecord(p[2], targetEmail));
-          if (hasAccess) keepCols.push(col);
-        }
-        return JSON.stringify(naMatrix.map((row) => keepCols.map((c) => row[c])));
+        return JSON.stringify(backendServices.buildNonAuctionMatrix(session));
       }
       const { nameToEmailMap } = !isAdmin ? buildUserMaps() : { nameToEmailMap: {} };
       const data = backendServices.buildChitOverviewMatrix().values;
