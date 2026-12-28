@@ -1,12 +1,31 @@
+/**
+ * SA Groups — Core Backend & Web App RPC Handler
+ * Purpose: Authentication, encrypted Google Sheets persistence, Finance/Chit/Non-Auction
+ *          ledger engine, Gold, Events, Plan My Day tasks, User lifecycle, and Security guards.
+ * Created: 2025-01-01 | By: Ashok Aswanth
+ * Last Modified: 2026-12-28 | By: Ashok Aswanth
+ * Version: V1.0
+ * Version History:
+ *   - V1.0 (2026-12-28, Ashok Aswanth): Production-ready release with Manager Portal isolation,
+ *     Non-Auction validation, App Details Delete/Validation, Finance propagation, and security hardening.
+ */
 // ============================================================================
 // SECTION 0: GLOBAL CONFIGURATION & CONSTANTS
 // ============================================================================
 
-let _cache = {};
+// Object methods are internal to Apps Script. Top-level functions are browser or trigger entry points.
+const backendServices = {};
+let executionCache = {};
+let scriptLockHeld = false;
+let notificationWorkerRunning = false;
+let manualTriggerAudience = null;
 
 const SESSION_TTL_SECONDS = 21600;
+const USER_LIFECYCLE_SUBJECT = "User Account Update";
+const PIN_RESET_SUBJECT = "PIN Reset";
+const PLAN_MY_DAY_TASK_SUBJECT = "[Plan My Day] Task Notification";
 
-const SYSTEM_SHEET_NAMES = ["users", "app details", "gold", "event", "transactions", "tasks", "forgot password history", "feedback"];
+const SYSTEM_SHEET_NAMES = ["users", "app details", "gold", "event", "transactions", "tasks", "otp history", "forgot password history", "feedback"];
 
 // --- 1.1 CORE INFRASTRUCTURE, SECURITY, CRYPTO, CACHE & SESSION AUTH ---
 
@@ -17,16 +36,22 @@ const SYSTEM_SHEET_NAMES = ["users", "app details", "gold", "event", "transactio
 /**
 * Returns or initializes the per-deployment HMAC secret stored in ScriptProperties.
 */
-function getHmacSecret() {
-  if (_cache.hmacSecret) return _cache.hmacSecret;
+backendServices.getHmacSecret = function getHmacSecret() {
+  if (executionCache.hmacSecret) return executionCache.hmacSecret;
   const props = PropertiesService.getScriptProperties();
-  let secret = props.getProperty("APP_HMAC_SECRET_V1");
-  if (!secret) {
-    secret = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "");
-    props.setProperty("APP_HMAC_SECRET_V1", secret);
-  }
-  return (_cache.hmacSecret = secret);
-}
+  const key = "APP_HMAC_SECRET_V2";
+  const existing = props.getProperty(key);
+  if (existing) return (executionCache.hmacSecret = existing);
+
+  return withScriptLock(() => {
+    let secret = props.getProperty(key);
+    if (!secret) {
+      secret = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "");
+      props.setProperty(key, secret);
+    }
+    return (executionCache.hmacSecret = secret);
+  });
+};
 
 /**
 * Computes lowercase hexadecimal SHA-256 digest for the given input string.
@@ -110,21 +135,24 @@ function sanitizeSheetInput(val) {
 * Executes a callback under a short-lived script lock to prevent concurrent sheet corruption.
 */
 function withScriptLock(fn) {
+  if (scriptLockHeld) return fn();
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(15000)) {
+  if (!lock.tryLock(1200)) {
     throw new Error("System is busy processing another request. Please try again.");
   }
   try {
+    scriptLockHeld = true;
     return fn();
   } finally {
-    try { lock.releaseLock(); } catch (e) {}
+    scriptLockHeld = false;
+    lock.releaseLock();
   }
 }
 
 /**
 * Enforces sliding-window rate limits in ScriptCache and returns whether request is allowed.
 */
-function checkRateLimit(bucket, key, maxAttempts, windowSeconds) {
+function checkRateLimit_(bucket, key, maxAttempts, windowSeconds) {
   const cleanKey = "rl_" + bucket + "_" + computeSha256Hex(String(key || "").toLowerCase().trim()).slice(0, 32);
   try {
     const cache = CacheService.getScriptCache();
@@ -141,7 +169,7 @@ function checkRateLimit(bucket, key, maxAttempts, windowSeconds) {
 /**
 * Clears a rate-limit counter upon successful authentication or verification.
 */
-function clearRateLimit(bucket, key) {
+function clearRateLimit_(bucket, key) {
   try {
     const cleanKey = "rl_" + bucket + "_" + computeSha256Hex(String(key || "").toLowerCase().trim()).slice(0, 32);
     CacheService.getScriptCache().remove(cleanKey);
@@ -149,9 +177,9 @@ function clearRateLimit(bucket, key) {
 }
 
 /**
-* Issues an HMAC-signed session token and registers it in ScriptCache.
+* Issues a signed session token and replaces the account's previous session.
 */
-function createAuthSession(email, role, name) {
+backendServices.createAuthSession = function createAuthSession(email, role, name) {
   const cleanEmail = extractCleanEmail(email);
   const now = Date.now();
   const jti = Utilities.getUuid().replace(/-/g, "");
@@ -164,24 +192,23 @@ function createAuthSession(email, role, name) {
     jti: jti,
   };
   const payloadB64 = Utilities.base64EncodeWebSafe(JSON.stringify(payload));
-  const sig = computeHmacSha256Hex(payloadB64, getHmacSecret());
-  try {
-    CacheService.getScriptCache().put("sess_" + jti, cleanEmail, SESSION_TTL_SECONDS);
-  } catch (e) {}
+  const sig = computeHmacSha256Hex(payloadB64, backendServices.getHmacSecret());
+  const sessionKey = "active_session_" + computeSha256Hex(cleanEmail);
+  withScriptLock(() => PropertiesService.getScriptProperties().setProperty(sessionKey, jti));
   return payloadB64 + "." + sig;
-}
+};
 
 /**
-* Verifies an HMAC-signed session token against revocation state and live Users directory.
+ * Reads a valid signed token and checks that it is the account's current session.
 */
-function verifyAuthSession(token) {
+backendServices.getCurrentSessionIdentity = function getCurrentSessionIdentity(token) {
   if (!token || typeof token !== "string") return null;
   const parts = token.trim().split(".");
   if (parts.length !== 2) return null;
   const [payloadB64, sig] = parts;
   if (!payloadB64 || !sig) return null;
 
-  const expectedSig = computeHmacSha256Hex(payloadB64, getHmacSecret());
+  const expectedSig = computeHmacSha256Hex(payloadB64, backendServices.getHmacSecret());
   if (!constantTimeEquals(sig, expectedSig)) return null;
 
   let payload;
@@ -194,20 +221,28 @@ function verifyAuthSession(token) {
   if (!payload || !payload.e || !payload.jti || !payload.exp || Date.now() > Number(payload.exp)) {
     return null;
   }
-  try {
-    const cache = CacheService.getScriptCache();
-    if (cache.get("revoked_" + payload.jti)) return null;
-  } catch (e) {}
-
   const cleanEmail = extractCleanEmail(payload.e);
   if (!cleanEmail) return null;
+  const emailKey = computeSha256Hex(cleanEmail);
+  const props = PropertiesService.getScriptProperties();
+  const sessionKey = "active_session_" + emailKey;
+  if (props.getProperty(sessionKey) !== payload.jti) return null;
+  const movedAt = Number(props.getProperty("email_moved_" + emailKey)) || 0;
+  if (movedAt && Number(payload.iat || 0) <= movedAt) return null;
+  return { email: cleanEmail, jti: payload.jti, sessionKey };
+};
 
-  const allUsersFull = getAllUsersSheetData();
+backendServices.verifyAuthSession = function verifyAuthSession(token) {
+  const identity = backendServices.getCurrentSessionIdentity(token);
+  if (!identity) return null;
+  const cleanEmail = identity.email;
+  const allUsersFull = backendServices.getAllUsersSheetData();
   if (!allUsersFull || allUsersFull.length <= 1) return null;
   const cols = getUsersColumnIndices(allUsersFull[0] || []);
   const allUsers = allUsersFull.slice(1);
   const userRow = allUsers.find(
-  (r) => extractCleanEmail(r[cols.emailCol]) === cleanEmail && String(r[cols.statusCol] || "").trim().toLowerCase() === "active"
+  (r) => extractCleanEmail(r[cols.emailCol]) === cleanEmail && !r[cols.sharedInternalEmailCol] &&
+    (backendServices.isActiveAccount(r[cols.statusCol]) || backendServices.isPendingModuleApproval(r[cols.statusCol]))
   );
   if (!userRow) return null;
 
@@ -217,9 +252,9 @@ function verifyAuthSession(token) {
     role: liveRole,
     roleLower: liveRole.toLowerCase(),
     name: String(userRow[cols.nameCol] || "").trim(),
-    jti: payload.jti,
+    jti: identity.jti,
   };
-}
+};
 
 /**
 * Extracts and validates a session from token string or payload object and checks role requirements.
@@ -231,7 +266,7 @@ function requireAuthSession(tokenOrObj, options = {}) {
   } else if (tokenOrObj && typeof tokenOrObj === "object") {
     token = tokenOrObj.sessionToken || tokenOrObj.authToken || "";
   }
-  const session = verifyAuthSession(token);
+  const session = backendServices.verifyAuthSession(token);
   if (!session) return null;
   if (options.requireAdmin && session.roleLower !== "admin") return null;
   if (options.requirePrivileged && session.roleLower !== "admin" && session.roleLower !== "manager") return null;
@@ -239,42 +274,38 @@ function requireAuthSession(tokenOrObj, options = {}) {
 }
 
 /**
-* Revokes an active session token in ScriptCache and clears UserProperties session state.
+* Revokes the current session while preserving a replacement issued by a concurrent login.
 */
-function revokeAuthSession(token) {
-  try {
-    if (token && typeof token === "string" && token.includes(".")) {
-      const payloadB64 = token.trim().split(".")[0];
-      const payload = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(payloadB64)).getDataAsString());
-      if (payload && payload.jti) {
-        const cache = CacheService.getScriptCache();
-        cache.put("revoked_" + payload.jti, "1", SESSION_TTL_SECONDS);
-        cache.remove("sess_" + payload.jti);
-      }
-    }
-  } catch (e) {}
-  try {
+backendServices.revokeAuthSession = function revokeAuthSession(token) {
+  const identity = backendServices.getCurrentSessionIdentity(token);
+  if (!identity) return;
+  withScriptLock(() => {
+    const props = PropertiesService.getScriptProperties();
+    if (props.getProperty(identity.sessionKey) !== identity.jti) return;
+    props.deleteProperty(identity.sessionKey);
     const userProps = PropertiesService.getUserProperties();
-    userProps.deleteProperty("activeUserEmail");
-    userProps.deleteProperty("userRole");
-    userProps.deleteProperty("userRoleIsUser");
-  } catch (e) {}
-}
+    if (extractCleanEmail(userProps.getProperty("activeUserEmail")) === identity.email) {
+      userProps.deleteProperty("activeUserEmail");
+      userProps.deleteProperty("userRole");
+      userProps.deleteProperty("userRoleIsUser");
+    }
+  });
+};
 
 /**
 * Creates a short-lived HMAC-signed action token for email approvals or closed account reopens.
 */
-function signActionToken(purpose, subject, ttlSeconds = 3600) {
+backendServices.signActionToken = function signActionToken(purpose, subject, ttlSeconds = 3600) {
   const exp = Date.now() + ttlSeconds * 1000;
   const cleanSubj = String(subject || "").trim().toLowerCase();
-  const sig = computeHmacSha256Hex(`${purpose}|${cleanSubj}|${exp}`, getHmacSecret());
+  const sig = computeHmacSha256Hex(`${purpose}|${cleanSubj}|${exp}`, backendServices.getHmacSecret());
   return `${exp}.${sig}`;
-}
+};
 
 /**
 * Validates a short-lived HMAC-signed action token against purpose, subject, and expiration.
 */
-function verifyActionToken(purpose, subject, tokenStr) {
+backendServices.verifyActionToken = function verifyActionToken(purpose, subject, tokenStr) {
   if (!tokenStr || typeof tokenStr !== "string") return false;
   const parts = tokenStr.trim().split(".");
   if (parts.length !== 2) return false;
@@ -282,9 +313,9 @@ function verifyActionToken(purpose, subject, tokenStr) {
   const sig = parts[1];
   if (!exp || Date.now() > exp || !sig) return false;
   const cleanSubj = String(subject || "").trim().toLowerCase();
-  const expectedSig = computeHmacSha256Hex(`${purpose}|${cleanSubj}|${exp}`, getHmacSecret());
+  const expectedSig = computeHmacSha256Hex(`${purpose}|${cleanSubj}|${exp}`, backendServices.getHmacSecret());
   return constantTimeEquals(sig, expectedSig);
-}
+};
 
 /**
 * Normalizes boolean/Yes/No sheet flag strings.
@@ -298,8 +329,11 @@ function isTruthyUserFlag(val) {
 /**
 * Parses comma/semicolon-separated manager emails from the Users Managers column.
 */
-function parseUserManagers_(rawVal) {
+backendServices.parseUserManagers = function parseUserManagers(rawVal) {
   if (!rawVal) return [];
+  if (typeof rawVal === "string" && rawVal.trim().startsWith("[")) {
+    try { rawVal = JSON.parse(rawVal); } catch (err) {}
+  }
   const tokens = Array.isArray(rawVal) ? rawVal : String(rawVal).split(/[;,|\n]+/);
   const seen = new Set();
   const out = [];
@@ -312,71 +346,71 @@ function parseUserManagers_(rawVal) {
     }
   });
   return out;
-}
+};
 
 /**
 * Returns the active Manager emails assigned to a user.
 */
-function getUserManagers(emailOrName) {
+backendServices.getUserManagers = function getUserManagers(emailOrName) {
   if (!emailOrName) return [];
   try {
-    const found = findUserRowByIdentifier(emailOrName);
+    const found = backendServices.findUserRowByIdentifier(emailOrName);
     if (!found || !found.row) return [];
     const mCol = found.cols.managersCol !== undefined ? found.cols.managersCol : found.cols.managerViewCol;
-    const assigned = parseUserManagers_(found.row[mCol]);
+    const assigned = backendServices.parseUserManagers(found.row[mCol]);
     if (assigned.length === 0) return [];
-    const activeMgrSet = new Set(getAllActiveManagerEmails_());
+    const activeMgrSet = new Set(backendServices.getAllActiveManagerEmails());
     return assigned.filter((em) => activeMgrSet.has(em));
   } catch (e) {
     return [];
   }
-}
+};
 
 /**
 * Returns a Set of lowercase emails belonging to the given manager's team (including the manager itself).
 */
-function getManagerTeamEmailsSet_(managerEmail) {
+backendServices.getManagerTeamEmailsSet = function getManagerTeamEmailsSet(managerEmail) {
   const cleanMgr = (extractCleanEmail(managerEmail) || String(managerEmail || "")).trim().toLowerCase();
   if (!cleanMgr) return new Set();
-  const allUsers = getAllUsersSheetData();
+  const allUsers = backendServices.getAllUsersSheetData();
   if (!allUsers || allUsers.length <= 1) return new Set([cleanMgr]);
   const cols = getUsersColumnIndices(allUsers[0] || []);
   const mCol = cols.managersCol !== undefined ? cols.managersCol : cols.managerViewCol;
   const members = allUsers.slice(1)
-    .filter((r) => parseUserManagers_(r[mCol]).includes(cleanMgr))
+    .filter((r) => backendServices.parseUserManagers(r[mCol]).includes(cleanMgr))
     .map((r) => (extractCleanEmail(r[cols.emailCol]) || String(r[cols.emailCol] || "")).trim().toLowerCase())
     .filter(Boolean);
   return new Set([cleanMgr, ...members]);
-}
+};
 
 /**
 * Removes an inactivated or demoted manager's email from all other users' Managers lists.
 */
-function removeManagerFromAllUsers_(managerEmail) {
+backendServices.removeManagerFromAllUsers = function removeManagerFromAllUsers(managerEmail) {
   const cleanMgr = (extractCleanEmail(managerEmail) || String(managerEmail || "")).trim().toLowerCase();
   if (!cleanMgr) return;
   try {
-    const usersSheet = getUsersSheet();
-    const allUsers = decryptUsersMatrix(usersSheet.getDataRange().getValues());
+    const usersSheet = backendServices.getUsersSheet();
+    const allUsers = backendServices.decryptUsersMatrix(usersSheet.getDataRange().getValues());
     if (!allUsers || allUsers.length <= 1) return;
     const cols = getUsersColumnIndices(allUsers[0] || []);
     const mCol = cols.managersCol !== undefined ? cols.managersCol : cols.managerViewCol;
     let changed = false;
     for (let i = 1; i < allUsers.length; i++) {
-      const existing = parseUserManagers_(allUsers[i][mCol]);
+      const existing = backendServices.parseUserManagers(allUsers[i][mCol]);
       if (existing.includes(cleanMgr)) {
         const filtered = existing.filter((em) => em !== cleanMgr);
         const val = filtered.join(", ");
-        usersSheet.getRange(i + 1, mCol + 1).setValue(val ? encryptValue(val) : "");
+        usersSheet.getRange(i + 1, mCol + 1).setValue(val ? backendServices.encryptValue(val) : "");
         changed = true;
       }
     }
     if (changed) {
-      _cache.allUsersSheetData = null;
-      invalidateSummaryCache();
+      executionCache.allUsersSheetData = null;
+      invalidateSummaryCache_();
     }
   } catch (e) {}
-}
+};
 
 /**
 * Detects XSS, script tags, formula injection, and prototype/SQL probes in user-supplied input.
@@ -442,15 +476,15 @@ function reportRuntimeError(source, errorMsg, actorEmail, requestDetails) {
   const cleanActor = String(actorEmail || "Unknown").trim();
   const cleanReq = String(requestDetails || cleanSource).trim();
   try {
-    const rl = checkRateLimit("runtime_err", cleanSource + "|" + cleanErr.slice(0, 60), 3, 300);
+    const rl = checkRateLimit_("runtime_err", cleanSource + "|" + cleanErr.slice(0, 60), 3, 300);
     if (!rl.allowed) return;
-    const mgrs = getAllActiveManagerEmails_();
+    const mgrs = backendServices.getAllActiveManagerEmails();
     if (mgrs.length === 0) return;
     const mgrTarget = mgrs.join(",");
     const appTitle = getDynamicAppTitle();
     const ts = Utilities.formatDate(new Date(), "Asia/Kolkata", "dd MMM yyyy, hh:mm:ss a");
     const body = `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 20px;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 20px;">
         <h3 style="margin-top: 0; color: #dc2626;">Runtime Error Alert - ${escapeHtml(appTitle)}</h3>
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 14px 0;">
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: 700; width: 32%;">Time</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(ts)}</td></tr>
@@ -460,7 +494,7 @@ function reportRuntimeError(source, errorMsg, actorEmail, requestDetails) {
         </table>
       </div>
     `;
-    sendMail("System Error Alert", mgrTarget, body, null, null, false, mgrTarget, { noManagerCc: true });
+    backendServices.sendMail("System Error Alert", mgrTarget, body, null, null, false, mgrTarget, null);
   } catch (mailErr) {}
 }
 
@@ -468,9 +502,9 @@ function reportRuntimeError(source, errorMsg, actorEmail, requestDetails) {
 * Client-callable endpoint to log and email runtime/load errors to the group.
 */
 function logAndNotifyClientError(source, errorMsg, requestDetails, authToken) {
-  const session = authToken ? verifyAuthSession(authToken) : null;
+  const session = authToken ? backendServices.verifyAuthSession(authToken) : null;
   const actor = session ? session.email : "Unauthenticated / Client";
-  const rl = checkRateLimit("client_err", actor, 10, 300);
+  const rl = checkRateLimit_("client_err", actor, 10, 300);
   if (!rl.allowed) return false;
   const safeSource = String(source || "").slice(0, 120);
   const safeMsg = String(errorMsg || "").slice(0, 1000);
@@ -485,7 +519,7 @@ function logAndNotifyClientError(source, errorMsg, requestDetails, authToken) {
 function checkAndBlockMaliciousInput(payload, source, actorEmail) {
   const hit = findSuspiciousField(payload, source || "payload");
   if (!hit) return false;
-  triggerEmergencyMaintenanceLock(`Malicious input detected in ${hit.field}`, actorEmail || "Unknown", source, hit.value);
+  backendServices.triggerEmergencyMaintenanceLock(`Malicious input detected in ${hit.field}`, actorEmail || "Unknown", source, hit.value);
   return true;
 }
 
@@ -495,13 +529,13 @@ function checkAndBlockMaliciousInput(payload, source, actorEmail) {
 function canManagerViewUserData(ownerEmailOrName, managerEmail) {
   if (!ownerEmailOrName) return false;
   const cleanMgr = extractCleanEmail(managerEmail) || String(managerEmail || "").trim().toLowerCase();
-  const role = getUserRole(cleanMgr);
+  const role = backendServices.getUserRole(cleanMgr);
   if (role === "admin") return true;
   if (role !== "manager") return false;
   try {
     const ownerClean = extractCleanEmail(ownerEmailOrName) || String(ownerEmailOrName).trim().toLowerCase();
     if (ownerClean && cleanMgr && ownerClean === cleanMgr) return true;
-    const mgrs = getUserManagers(ownerEmailOrName);
+    const mgrs = backendServices.getUserManagers(ownerEmailOrName);
     return mgrs.includes(cleanMgr);
   } catch (e) {
     return false;
@@ -514,15 +548,15 @@ function canManagerViewUserData(ownerEmailOrName, managerEmail) {
 function canCallerAccessRecord(ownerEmailOrName, callerEmail) {
   const cleanCaller = callerEmail && String(callerEmail).includes("@")
   ? extractCleanEmail(callerEmail)
-  : getActiveOrLoggedInEmail(callerEmail);
+  : backendServices.getActiveOrLoggedInEmail(callerEmail);
   if (!cleanCaller) return false;
-  const role = getUserRole(cleanCaller);
+  const role = backendServices.getUserRole(cleanCaller);
   if (role === "admin") return true;
   const cleanTarget = extractCleanEmail(ownerEmailOrName) || String(ownerEmailOrName).trim().toLowerCase();
   const cleanName = String(ownerEmailOrName).split("(")[0].trim().toLowerCase();
-  const callerName = getUserNameByEmail(cleanCaller).split("(")[0].trim().toLowerCase();
+  const callerName = backendServices.getUserNameByEmail(cleanCaller).split("(")[0].trim().toLowerCase();
   const isSelf = (cleanTarget && cleanTarget === cleanCaller) ||
-  (cleanName && callerName && (cleanName === callerName || callerName.startsWith(cleanName + " ") || cleanName.startsWith(callerName + " ")));
+  (!cleanTarget.includes("@") && cleanName && callerName && cleanName === callerName);
   if (isSelf) return true;
   if (role === "manager") {
     return canManagerViewUserData(ownerEmailOrName, cleanCaller);
@@ -599,7 +633,8 @@ function openWorkbookByNames(candidateNames, requiredSheetName, requirePopulated
         const wb = SpreadsheetApp.open(file);
         if (!wb) continue;
         if (!reqList.length) return wb;
-        const matchedSheet = findSheetByNames(wb, reqList);
+        const matchedSheet = reqList === APP_DETAILS_SHEET_CANDIDATES
+          ? backendServices.findAppDetailsSheet(wb) : findSheetByNames(wb, reqList);
         if (matchedSheet) {
           if (!requirePopulated || matchedSheet.getLastRow() > 1) return wb;
           if (!firstSheetOnly) firstSheetOnly = wb;
@@ -650,9 +685,20 @@ const APP_DETAILS_SHEET_CANDIDATES = [
   "App Config",
   "App Settings",
   "Application Details",
+  "App Configuration",
+  "AppConfiguration",
+  "Application Configuration",
   "Config",
   "Settings"
 ];
+
+backendServices.findAppDetailsSheet = function findAppDetailsSheet(workbook) {
+  const first = findSheetByNames(workbook, APP_DETAILS_SHEET_CANDIDATES);
+  if (!first || first.getLastRow() > 1 || !workbook.getSheets) return first;
+  const aliases = new Set(APP_DETAILS_SHEET_CANDIDATES.map(name => name.toLowerCase()));
+  return workbook.getSheets().find(sheet =>
+    aliases.has(sheet.getName().trim().toLowerCase()) && sheet.getLastRow() > 1) || first;
+};
 
 /**
 * Searches accessible Google Drive spreadsheets for a populated App Details sheet when exact names/URLs miss.
@@ -669,7 +715,7 @@ function discoverPopulatedAppDetailsWorkbookInDrive() {
       checked++;
       try {
         const wb = SpreadsheetApp.open(file);
-        const sheet = findSheetByNames(wb, APP_DETAILS_SHEET_CANDIDATES);
+        const sheet = backendServices.findAppDetailsSheet(wb);
         if (sheet) {
           if (sheet.getLastRow() > 1) {
             try {
@@ -690,14 +736,14 @@ function discoverPopulatedAppDetailsWorkbookInDrive() {
 /**
 * Returns the workbook containing the populated App Details configuration sheet (Users workbook prioritized).
 */
-function getAppDetailsWorkbook() {
-  if (_cache.appDetailsWorkbook) return _cache.appDetailsWorkbook;
+backendServices.getAppDetailsWorkbook = function getAppDetailsWorkbook() {
+  if (executionCache.appDetailsWorkbook) return executionCache.appDetailsWorkbook;
   let emptyFallbackWb = null;
   try {
-    const uWb = _cache.usersWorkbook || (_cache.usersSheet && _cache.usersSheet.getParent ? _cache.usersSheet.getParent() : null);
+    const uWb = executionCache.usersWorkbook || (executionCache.usersSheet && executionCache.usersSheet.getParent ? executionCache.usersSheet.getParent() : null);
     if (uWb) {
-      const uAd = findSheetByNames(uWb, APP_DETAILS_SHEET_CANDIDATES);
-      if (uAd && uAd.getLastRow() > 1) return (_cache.appDetailsWorkbook = uWb);
+      const uAd = backendServices.findAppDetailsSheet(uWb);
+      if (uAd && uAd.getLastRow() > 1) return (executionCache.appDetailsWorkbook = uWb);
       if (uAd && !emptyFallbackWb) emptyFallbackWb = uWb;
     }
   } catch (uErr) {}
@@ -712,8 +758,8 @@ function getAppDetailsWorkbook() {
       if (!u || !String(u).trim()) continue;
       try {
         const wb = SpreadsheetApp.openByUrl(String(u).trim());
-        const ad = findSheetByNames(wb, APP_DETAILS_SHEET_CANDIDATES);
-        if (ad && ad.getLastRow() > 1) return (_cache.appDetailsWorkbook = wb);
+        const ad = backendServices.findAppDetailsSheet(wb);
+        if (ad && ad.getLastRow() > 1) return (executionCache.appDetailsWorkbook = wb);
         if (ad && !emptyFallbackWb) emptyFallbackWb = wb;
       } catch (eFast) {}
     }
@@ -721,9 +767,9 @@ function getAppDetailsWorkbook() {
   try {
     const active = SpreadsheetApp.getActiveSpreadsheet();
     if (active) {
-      const ad = findSheetByNames(active, APP_DETAILS_SHEET_CANDIDATES);
+      const ad = backendServices.findAppDetailsSheet(active);
       if (ad) {
-        if (ad.getLastRow() > 1) return (_cache.appDetailsWorkbook = active);
+        if (ad.getLastRow() > 1) return (executionCache.appDetailsWorkbook = active);
         emptyFallbackWb = active;
       }
     }
@@ -742,9 +788,9 @@ function getAppDetailsWorkbook() {
       if (!u || !String(u).trim()) continue;
       try {
         const wb = SpreadsheetApp.openByUrl(String(u).trim());
-        const ad = findSheetByNames(wb, APP_DETAILS_SHEET_CANDIDATES);
+        const ad = backendServices.findAppDetailsSheet(wb);
         if (ad) {
-          if (ad.getLastRow() > 1) return (_cache.appDetailsWorkbook = wb);
+          if (ad.getLastRow() > 1) return (executionCache.appDetailsWorkbook = wb);
           if (!emptyFallbackWb) emptyFallbackWb = wb;
         }
       } catch (eU) {}
@@ -768,33 +814,33 @@ function getAppDetailsWorkbook() {
     return wb;
   };
   const populated = openWorkbookByNames(baseCandidates, APP_DETAILS_SHEET_CANDIDATES, true);
-  if (populated) return (_cache.appDetailsWorkbook = saveAppDetailsUrl(populated));
+  if (populated) return (executionCache.appDetailsWorkbook = saveAppDetailsUrl(populated));
 
   const discovered = discoverPopulatedAppDetailsWorkbookInDrive();
   if (discovered) {
-    const dAd = findSheetByNames(discovered, APP_DETAILS_SHEET_CANDIDATES);
-    if (dAd && dAd.getLastRow() > 1) return (_cache.appDetailsWorkbook = saveAppDetailsUrl(discovered));
+    const dAd = backendServices.findAppDetailsSheet(discovered);
+    if (dAd && dAd.getLastRow() > 1) return (executionCache.appDetailsWorkbook = saveAppDetailsUrl(discovered));
     if (!emptyFallbackWb) emptyFallbackWb = discovered;
   }
 
   const byName = openWorkbookByNames(baseCandidates, APP_DETAILS_SHEET_CANDIDATES, false);
-  if (byName) return (_cache.appDetailsWorkbook = saveAppDetailsUrl(byName));
-  if (emptyFallbackWb) return (_cache.appDetailsWorkbook = saveAppDetailsUrl(emptyFallbackWb));
-  return (_cache.appDetailsWorkbook = getBaseAppDataWorkbook());
-}
+  if (byName) return (executionCache.appDetailsWorkbook = saveAppDetailsUrl(byName));
+  if (emptyFallbackWb) return (executionCache.appDetailsWorkbook = saveAppDetailsUrl(emptyFallbackWb));
+  return (executionCache.appDetailsWorkbook = backendServices.getBaseAppDataWorkbook());
+};
 
 /**
 * Returns the base application spreadsheet containing Users and App Details.
 */
-function getBaseAppDataWorkbook() {
-  if (_cache.baseAppDataWorkbook) return _cache.baseAppDataWorkbook;
+backendServices.getBaseAppDataWorkbook = function getBaseAppDataWorkbook() {
+  if (executionCache.baseAppDataWorkbook) return executionCache.baseAppDataWorkbook;
   try {
     const active = SpreadsheetApp.getActiveSpreadsheet();
     if (active) {
-      const ad = findSheetByNames(active, APP_DETAILS_SHEET_CANDIDATES);
+      const ad = backendServices.findAppDetailsSheet(active);
       const us = findSheetByNames(active, USERS_SHEET_CANDIDATES);
       if ((ad && ad.getLastRow() > 1) || (us && us.getLastRow() > 1)) {
-        return (_cache.baseAppDataWorkbook = active);
+        return (executionCache.baseAppDataWorkbook = active);
       }
     }
   } catch (e) {}
@@ -807,7 +853,7 @@ function getBaseAppDataWorkbook() {
     props.getProperty("APP_DATA_SPREADSHEET_URL") ||
     props.getProperty("USERS_SPREADSHEET_URL");
     if (propUrl && String(propUrl).trim()) {
-      return (_cache.baseAppDataWorkbook = SpreadsheetApp.openByUrl(String(propUrl).trim()));
+      return (executionCache.baseAppDataWorkbook = SpreadsheetApp.openByUrl(String(propUrl).trim()));
     }
   } catch (e2) {}
   const saveBaseWbUrl = (wb) => {
@@ -818,29 +864,29 @@ function getBaseAppDataWorkbook() {
   };
   const baseCandidates = ["FTH - Users", "FM - Users", "FTH - App Data", "App Data", "FTH - Finance", "FM - Finance"];
   const populatedAppDetails = openWorkbookByNames(baseCandidates, APP_DETAILS_SHEET_CANDIDATES, true);
-  if (populatedAppDetails) return (_cache.baseAppDataWorkbook = saveBaseWbUrl(populatedAppDetails));
+  if (populatedAppDetails) return (executionCache.baseAppDataWorkbook = saveBaseWbUrl(populatedAppDetails));
   const byAppDetails = openWorkbookByNames(baseCandidates, APP_DETAILS_SHEET_CANDIDATES, false);
-  if (byAppDetails) return (_cache.baseAppDataWorkbook = saveBaseWbUrl(byAppDetails));
+  if (byAppDetails) return (executionCache.baseAppDataWorkbook = saveBaseWbUrl(byAppDetails));
   const byUsers = openWorkbookByNames(["FTH - Users", "FM - Users", "FTH - App Data", "Users"], USERS_SHEET_CANDIDATES, true);
-  if (byUsers) return (_cache.baseAppDataWorkbook = saveBaseWbUrl(byUsers));
+  if (byUsers) return (executionCache.baseAppDataWorkbook = saveBaseWbUrl(byUsers));
   try {
     const active = SpreadsheetApp.getActiveSpreadsheet();
-    if (active) return (_cache.baseAppDataWorkbook = active);
+    if (active) return (executionCache.baseAppDataWorkbook = active);
   } catch (e3) {}
   throw new Error("Unable to access base application spreadsheet. Bind script or set BASE_APP_DATA_SPREADSHEET_URL in Script Properties.");
-}
+};
 
 /**
 * Returns or creates the App Details configuration sheet from the populated App Details workbook.
 */
-function getAppDetailsSheet() {
-  if (_cache.appDetailsSheet) return _cache.appDetailsSheet;
-  const wb = getAppDetailsWorkbook();
-  let sheet = findSheetByNames(wb, APP_DETAILS_SHEET_CANDIDATES);
+backendServices.getAppDetailsSheet = function getAppDetailsSheet() {
+  if (executionCache.appDetailsSheet) return executionCache.appDetailsSheet;
+  const wb = backendServices.getAppDetailsWorkbook();
+  let sheet = backendServices.findAppDetailsSheet(wb);
   if (!sheet && wb) {
     sheet = wb.insertSheet("App Details");
-    sheet.getRange(1, 1, 1, 2).setValues([["Key", "Value"]]);
-    sheet.getRange(1, 1, 1, 2).setFontWeight("bold").setBackground("#f1f5f9");
+    sheet.getRange(1, 1, 1, 3).setValues([["Key", "Description", "Value"]]);
+    sheet.getRange(1, 1, 1, 3).setFontWeight("bold").setBackground("#f1f5f9");
   }
   if (wb) {
     try {
@@ -850,45 +896,45 @@ function getAppDetailsSheet() {
       }
     } catch (pErr) {}
   }
-  _cache.appDetailsSheet = sheet;
+  executionCache.appDetailsSheet = sheet;
   return sheet;
-}
+};
 
 /**
 * Returns the primary finance workbook spreadsheet with cached Drive lookup fallback.
 */
-function getSpreadsheet() {
-  if (_cache.spreadsheet) return _cache.spreadsheet;
+backendServices.getSpreadsheet = function getSpreadsheet() {
+  if (executionCache.spreadsheet) return executionCache.spreadsheet;
   try {
     const active = SpreadsheetApp.getActiveSpreadsheet();
-    if (active) return (_cache.spreadsheet = active);
+    if (active) return (executionCache.spreadsheet = active);
   } catch (e) {}
   const byName = openWorkbookViaCacheOrDrive("wb_url_finance", ["FTH - Finance", "FM - Finance"], null);
-  if (byName) return (_cache.spreadsheet = byName);
+  if (byName) return (executionCache.spreadsheet = byName);
   return (
-  _cache.spreadsheet ||
-  (_cache.spreadsheet = SpreadsheetApp.getActiveSpreadsheet())
+  executionCache.spreadsheet ||
+  (executionCache.spreadsheet = SpreadsheetApp.getActiveSpreadsheet())
   );
-}
+};
 
 /**
 * Executes invalidateFinCache_.
 */
-function invalidateFinCache_() {
-  _cache.finTabs = {};
-  _cache.workbook = null;
-  invalidateSummaryCache();
-}
+backendServices.invalidateFinCache = function invalidateFinCache() {
+  executionCache.finTabs = {};
+  executionCache.workbook = null;
+  invalidateSummaryCache_();
+};
 
 /**
 * Returns the workbook hosting Users and operational data sheets.
 */
-function getUsersWorkbook() {
-  if (_cache.usersWorkbook) return _cache.usersWorkbook;
+backendServices.getUsersWorkbook = function getUsersWorkbook() {
+  if (executionCache.usersWorkbook) return executionCache.usersWorkbook;
   let emptyFallbackWb = null;
   const urlCandidates = [];
   try {
-    const cfg = _cache.appDetailsConfig || getCachedAppDetailsConfigOnly();
+    const cfg = executionCache.appDetailsConfig || backendServices.getCachedAppDetailsConfigOnly();
     if (cfg) {
       [cfg.appDataAndOtherContributionsSpreadsheetUrl, cfg.appDataSpreadsheetUrl].forEach((u) => {
         if (u && String(u).trim() && urlCandidates.indexOf(String(u).trim()) === -1) urlCandidates.push(String(u).trim());
@@ -908,7 +954,7 @@ function getUsersWorkbook() {
       const wb = SpreadsheetApp.openByUrl(urlCandidates[i]);
       const sheet = findSheetByNames(wb, USERS_SHEET_CANDIDATES);
       if (sheet) {
-        if (sheet.getLastRow() > 1) return (_cache.usersWorkbook = wb);
+        if (sheet.getLastRow() > 1) return (executionCache.usersWorkbook = wb);
         if (!emptyFallbackWb) emptyFallbackWb = wb;
       }
     } catch (eUrl) {}
@@ -918,7 +964,7 @@ function getUsersWorkbook() {
     const active = SpreadsheetApp.getActiveSpreadsheet();
     const activeUsers = findSheetByNames(active, USERS_SHEET_CANDIDATES);
     if (activeUsers) {
-      if (activeUsers.getLastRow() > 1) return (_cache.usersWorkbook = active);
+      if (activeUsers.getLastRow() > 1) return (executionCache.usersWorkbook = active);
       if (!emptyFallbackWb) emptyFallbackWb = active;
     }
   } catch (eAct) {}
@@ -935,32 +981,32 @@ function getUsersWorkbook() {
     "FM - Finance",
   ];
   const driveUsersWb = openWorkbookByNames(nameCandidates, USERS_SHEET_CANDIDATES, true);
-  if (driveUsersWb) return (_cache.usersWorkbook = driveUsersWb);
+  if (driveUsersWb) return (executionCache.usersWorkbook = driveUsersWb);
 
   try {
     const cachedUrl = PropertiesService.getScriptProperties().getProperty("AUTO_DISCOVERED_USERS_SPREADSHEET_URL");
     if (cachedUrl && String(cachedUrl).trim()) {
       const cachedWb = SpreadsheetApp.openByUrl(String(cachedUrl).trim());
       const cachedSheet = findSheetByNames(cachedWb, USERS_SHEET_CANDIDATES);
-      if (cachedSheet && cachedSheet.getLastRow() > 1) return (_cache.usersWorkbook = cachedWb);
+      if (cachedSheet && cachedSheet.getLastRow() > 1) return (executionCache.usersWorkbook = cachedWb);
     }
   } catch (eCached) {}
 
   const discoveredWb = discoverPopulatedUsersWorkbookInDrive();
   if (discoveredWb) {
     const dSheet = findSheetByNames(discoveredWb, USERS_SHEET_CANDIDATES);
-    if (dSheet && dSheet.getLastRow() > 1) return (_cache.usersWorkbook = discoveredWb);
+    if (dSheet && dSheet.getLastRow() > 1) return (executionCache.usersWorkbook = discoveredWb);
     if (!emptyFallbackWb) emptyFallbackWb = discoveredWb;
   }
 
   try {
-    const baseWb = getBaseAppDataWorkbook();
-    if (baseWb && findSheetByNames(baseWb, USERS_SHEET_CANDIDATES)) return (_cache.usersWorkbook = baseWb);
+    const baseWb = backendServices.getBaseAppDataWorkbook();
+    if (baseWb && findSheetByNames(baseWb, USERS_SHEET_CANDIDATES)) return (executionCache.usersWorkbook = baseWb);
   } catch (eBase) {}
 
-  if (emptyFallbackWb) return (_cache.usersWorkbook = emptyFallbackWb);
-  return (_cache.usersWorkbook = getBaseAppDataWorkbook());
-}
+  if (emptyFallbackWb) return (executionCache.usersWorkbook = emptyFallbackWb);
+  return (executionCache.usersWorkbook = backendServices.getBaseAppDataWorkbook());
+};
 
 /**
 * Extracts a lowercase email address from raw or encrypted strings or 'Name (email)' format.
@@ -969,9 +1015,10 @@ function extractCleanEmail(str) {
   if (!str) return "";
   let rawStr = String(str).trim();
   if (rawStr.startsWith("ENC_") && typeof decryptValue === "function") {
-    rawStr = String(decryptValue(rawStr) || rawStr).trim();
+    rawStr = String(backendServices.decryptValue(rawStr) || rawStr).trim();
   }
   const s = rawStr.toLowerCase();
+  if (backendServices.isValidMailbox(s)) return s;
   const parenMatch = s.match(/\(([^)]+@[^)]+)\)/);
   if (parenMatch) return parenMatch[1].trim().toLowerCase();
   const directMatch = s.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
@@ -1006,6 +1053,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="color-scheme" content="light dark">
   <meta name="supported-color-schemes" content="light dark">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
   <title>${titleText}</title>
   <style>
     :root {
@@ -1013,34 +1061,38 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
       supported-color-schemes: light dark;
     }
     @media (prefers-color-scheme: dark) {
+      body, .email-outer-wrap { background-color: #000 !important; }
+      .email-main-card, .email-footer { background-color: #17141b !important; border-color: #39343e !important; }
+      .email-body-cell { color: #f0f1f3 !important; }
       .email-title { color: #ffffff !important; }
-      .email-subtitle { color: #93c5fd !important; }
+      .email-subtitle { color: #ffffff !important; }
       .email-footer-note { color: #cbd5e1 !important; }
     }
+    .email-body-cell { overflow-wrap: anywhere; }
     .email-body-cell th, .email-body-cell td { text-align: left !important; }
     @media only screen and (max-width: 640px) {
-      .email-outer-wrap { padding: 8px 4px !important; }
+      .email-outer-wrap { padding: 0 !important; }
       .email-card-cell { padding: 14px 12px !important; }
       .email-body-cell { padding: 14px 12px !important; font-size: 13px !important; }
-      .email-body-cell table { width: 100% !important; max-width: 100% !important; font-size: 11px !important; }
-      .email-body-cell th, .email-body-cell td { padding: 6px 4px !important; word-break: break-word !important; }
+      .email-body-cell table { width: 100% !important; min-width: 0 !important; max-width: 100% !important; font-size: 12px !important; }
+      .email-body-cell th, .email-body-cell td { padding: 6px 4px !important; white-space: normal !important; overflow-wrap: anywhere; word-break: break-word !important; }
     }
   </style>
 </head>
-<body style="margin:0; padding:0; background-color:#f1f5f9; font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-font-smoothing:antialiased; color:#1e293b;">
-  <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-outer-wrap" style="background-color:#f1f5f9; padding:24px 8px;">
+<body style="margin:0; padding:0; background-color:#f1f5f9; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; -webkit-font-smoothing:antialiased; color:#1e293b;">
+  <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-outer-wrap" style="background-color:#f1f5f9; padding:0;">
     <tr>
       <td align="center">
         <!-- Main Card Container -->
-        <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="max-width:600px; width:100%; background-color:#ffffff; border-radius:12px; overflow:visible; border:1px solid #e2e8f0; box-shadow:0 4px 6px -1px rgba(0,0,0,0.06);">
+        <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-main-card" style="max-width:100%; width:100%; background-color:#ffffff; border-radius:0; overflow:visible; border:1px solid #e2e8f0; box-shadow:0 4px 6px -1px rgba(0,0,0,0.06);">
           <!-- Header -->
           <tr>
-            <td class="email-card-cell" style="background:#7c3aed; background:linear-gradient(135deg, #4c1d95 0%, #6d28d9 50%, #7c3aed 100%); padding:22px 28px; text-align:left; border-bottom: 2px solid #6366f1;">
+            <td class="email-card-cell" style="background:#342447; padding:22px 28px; text-align:left; border-bottom: 2px solid #d7bef7;">
               <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
                 <tr>
                   <td>
                     <div class="email-title" style="color:#ffffff !important; font-size:18px; font-weight:700; letter-spacing:-0.02em;">${getDynamicAppName()}</div>
-                    <div class="email-subtitle" style="color:#c7d2fe !important; font-size:12.5px; font-weight:600; margin-top:3px;">${getDynamicAppVersion()} &bull; Automated Operations &amp; Finance System</div>
+                    <div class="email-subtitle" style="color:#ffffff !important; font-size:12.5px; font-weight:600; margin-top:3px;">${getDynamicAppVersion()} &bull; Automated Operations &amp; Finance System</div>
                   </td>
                 </tr>
               </table>
@@ -1061,6 +1113,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
                 <tr>
                   <td style="font-size:11.5px; color:#475569; line-height:1.5;">
                     <strong style="color:#1e293b;">Security Notice:</strong> This is an automated communication. Never share your security PIN, OTP, or account credentials with anyone.
+                    <!--APP_MAIL_SECURITY_DETAILS-->
                   </td>
                 </tr>
               </table>
@@ -1069,7 +1122,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
 
           <!-- Footer -->
           <tr>
-            <td style="background-color:#f8fafc; padding:18px 28px; border-top:1px solid #e2e8f0; text-align:center;">
+            <td class="email-footer" style="background-color:#f8fafc; padding:18px 28px; border-top:1px solid #e2e8f0; text-align:center;">
               <p class="email-footer-note" style="margin:0 0 4px; font-size:11.5px; color:#475569 !important; font-weight:600;">
                 Generated on ${dateStr}
               </p>
@@ -1089,9 +1142,9 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
 /**
 * Returns all active Manager emails from the Users sheet.
 */
-function getAllActiveManagerEmails_() {
+backendServices.getAllActiveManagerEmails = function getAllActiveManagerEmails() {
   try {
-    const allUsers = getAllUsersSheetData();
+    const allUsers = backendServices.getAllUsersSheetData();
     if (!allUsers || allUsers.length <= 1) return [];
     const cols = getUsersColumnIndices(allUsers[0] || []);
     return [...new Set(
@@ -1103,412 +1156,321 @@ function getAllActiveManagerEmails_() {
   } catch (e) {
     return [];
   }
-}
+};
 
 /**
-* Routes email recipients using Manager-based rules (no group email):
-* - Active user: To = user, CC = user's managers, Reply-To = user's managers (fallback all managers)
-* - Inactive user: To = user's managers (fallback all managers), CC = none, Reply-To = managers
+* Resolves the intended audience before the sender delivers private copies.
 */
-function resolveGroupConsentForMail(emailAddress, ccEmail, bccEmail, replyToEmail, mailMeta, subjectStr) {
-  const allMgrs = getAllActiveManagerEmails_();
-  const subj = String(subjectStr || "").trim().toLowerCase();
-  const isTaskMail = /\btask\b|\bplan my day\b|\[tsk-/i.test(subj) && !subj.includes("birthday");
-  const isCeremonyMail = /\bceremon|\bevent\b/i.test(subj);
+backendServices.resolveMailRecipients = function resolveMailRecipients(emailAddress, ccEmail, bccEmail, mailMeta) {
+  if (mailMeta?.directRecipient) return { to: backendServices.mailboxes(emailAddress), cc: [], bcc: [] };
+  if (mailMeta?.explicitRecipients) return { to: backendServices.mailboxes(emailAddress), cc: backendServices.mailboxes(ccEmail), bcc: backendServices.mailboxes(bccEmail) };
 
-  const expandList = (listStr, forToField) => {
-    if (!listStr) return { emails: [], userManagers: [] };
-    const out = [];
-    const seen = new Set();
-    const collectedMgrs = [];
-    const mgrSeen = new Set();
-
-    String(listStr)
-      .split(",")
-      .map((s) => s.trim())
-      .forEach((s) => {
-        if (!s) return;
-        const clean = extractCleanEmail(s) || s.toLowerCase();
-        const found = findUserRowByIdentifier(clean);
-        if (!found || !found.row) {
-          if (!seen.has(clean)) { seen.add(clean); out.push(s); }
-          return;
-        }
-        const st = String(found.row[found.cols.statusCol] || "").trim().toLowerCase();
-        const mgrs = getUserManagers(clean);
-        mgrs.forEach((m) => { if (m && !mgrSeen.has(m)) { mgrSeen.add(m); collectedMgrs.push(m); } });
-
-        if (st === "active" || (mailMeta && mailMeta.allowInactiveRecipient === true)) {
-          if (!seen.has(clean)) { seen.add(clean); out.push(clean); }
-        } else if (forToField) {
-          const fallbackMgrs = mgrs.length > 0 ? mgrs : allMgrs;
-          fallbackMgrs.forEach((m) => {
-            if (m && !seen.has(m)) { seen.add(m); out.push(m); }
-          });
-        }
-      });
-
-    return { emails: out, userManagers: collectedMgrs };
+  const isDeliverable = mailbox => {
+    const user = backendServices.findUserRowByIdentifier(mailbox);
+    return user ? backendServices.isActiveAccount(user.row[user.cols.statusCol]) : !mailMeta?.requireActiveRecipients;
   };
-
-  const toRes = expandList(emailAddress, true);
-  const ccRes = expandList(ccEmail, false);
-  const bccRes = expandList(bccEmail, false);
-
-  let finalToList = toRes.emails.slice();
-  let finalCcList = ccRes.emails.slice();
-  const finalBccList = bccRes.emails.slice();
-
-  if (isTaskMail) {
-    const cleanReply = replyToEmail ? String(replyToEmail).trim() : (finalCcList[0] || finalToList[0] || "");
-    return {
-      suppressGroup: true,
-      to: finalToList.join(","),
-      cc: finalCcList.join(","),
-      bcc: "",
-      replyTo: cleanReply,
-      cleanGroup: ""
-    };
-  }
-
-  if (isCeremonyMail) {
-    const cleanReply = replyToEmail ? String(replyToEmail).trim() : (finalToList[0] || "");
-    return {
-      suppressGroup: true,
-      to: finalToList.join(","),
-      cc: "",
-      bcc: "",
-      replyTo: cleanReply,
-      cleanGroup: ""
-    };
-  }
-
-  const isAuthOnly = subj.includes("otp") || subj.includes("verification") || subj.includes("reset pin") || subj.includes("reset password") || subj.includes("forgot") || subj.includes("set pin");
-  if (!isAuthOnly && !(mailMeta && mailMeta.noManagerCc)) {
-    const toSet = new Set(finalToList.map((e) => extractCleanEmail(e) || e.toLowerCase()));
-    const ccSet = new Set(finalCcList.map((e) => extractCleanEmail(e) || e.toLowerCase()));
-    toRes.userManagers.forEach((m) => {
-      if (m && !toSet.has(m) && !ccSet.has(m)) {
-        ccSet.add(m);
-        finalCcList.push(m);
-      }
-    });
-  }
-
-  if (finalToList.length === 0 && finalCcList.length === 0 && finalBccList.length === 0 && allMgrs.length > 0) {
-    finalToList = allMgrs.slice();
-  }
-
-  const mgrReplyList = toRes.userManagers.length > 0 ? toRes.userManagers : allMgrs;
-  let cleanReply = replyToEmail ? String(replyToEmail).trim() : "";
-  if (!cleanReply) {
-    cleanReply = isAuthOnly ? (finalToList[0] || "") : (mgrReplyList.join(",") || finalToList[0] || "");
-  }
-
-  const toSetFinal = new Set(finalToList.map((e) => extractCleanEmail(e) || e.toLowerCase()));
-  finalCcList = finalCcList.filter((e) => !toSetFinal.has(extractCleanEmail(e) || e.toLowerCase()));
-  const ccSetFinal = new Set(finalCcList.map((e) => extractCleanEmail(e) || e.toLowerCase()));
-  const cleanBccList = finalBccList.filter((e) => {
-    const em = extractCleanEmail(e) || e.toLowerCase();
-    return !toSetFinal.has(em) && !ccSetFinal.has(em);
+  const to = backendServices.mailboxes(emailAddress).flatMap(mailbox => {
+    if (isDeliverable(mailbox)) return [mailbox];
+    return mailMeta?.routeInactiveToManagers ? backendServices.getUserManagers(mailbox) : [];
   });
+  return { to: [...new Set(to)], cc: backendServices.mailboxes(ccEmail).filter(isDeliverable), bcc: backendServices.mailboxes(bccEmail).filter(isDeliverable) };
+};
 
-  return {
-    suppressGroup: true,
-    to: finalToList.join(","),
-    cc: finalCcList.join(","),
-    bcc: cleanBccList.join(","),
-    replyTo: cleanReply,
-    cleanGroup: ""
-  };
-}
+backendServices.getNotificationManagers = function getNotificationManagers(email) {
+  const assigned = backendServices.getUserManagers(email);
+  return assigned.length ? assigned : backendServices.getAllActiveManagerEmails();
+};
+
+backendServices.portalMailButton = function portalMailButton(url, label) {
+  return '<p align="center" style="text-align:center;margin:16px 0;"><a style="display:inline-block;padding:8px 14px;border-radius:6px;background:#7953a5;color:#fff;text-decoration:none;font-weight:600;" href="' + escapeHtml(url) + '">' + escapeHtml(label) + '</a></p>';
+};
+
+backendServices.resolveManagerReplyTo = function resolveManagerReplyTo(emailAddress, to, mailMeta) {
+  const activeManagers = backendServices.mailboxes(backendServices.getAllActiveManagerEmails().join(","));
+  if (mailMeta?.replyToAllManagers || !activeManagers.length) return activeManagers;
+  const previousManagers = backendServices.mailboxes(mailMeta?.replyToManagers).filter(manager => activeManagers.includes(manager));
+  const owner = mailMeta?.replyToAccount || mailMeta?.consentTargetEmail;
+  const addressedManagers = to.filter(recipient => activeManagers.includes(recipient));
+  if (!owner && !previousManagers.length && addressedManagers.length === to.length) return addressedManagers;
+  const owners = backendServices.mailboxes(owner || emailAddress);
+  const assigned = [...new Set([...owners.flatMap(account => backendServices.getUserManagers(account)), ...previousManagers])]
+    .filter(manager => activeManagers.includes(manager));
+  return assigned.length ? assigned : (addressedManagers.length === to.length ? addressedManagers : activeManagers);
+};
 
 /**
 * Resolves a clean, professional sender display name from the email subject.
 */
 function getEmailSenderDisplayName(subject) {
   const s = String(subject || "").trim().toLowerCase();
-  if (s.includes("maintenance") || s.includes("app configuration") || s.includes("pricing")) return "System Administration";
-  if (s.includes("otp") || s.includes("verification") || s.includes("password") || s.includes("pin") || s.includes("security") || s.includes("runtime error")) return "Account Security";
-  if (s.includes("birthday")) return "Celebrations";
-  if (s.includes("account") || s.includes("welcome") || s.includes("reopen")) return "Account Services";
-  if (s.includes("gold") || s.includes("silver") || s.includes("gmp") || s.includes("ipo")) return "Market Updates";
-  if (s.includes("feedback") || s.includes("contact us")) return "Support";
-  if (/\btask\b|\bplan my day\b|\bceremon|\bevent\b|\[tsk-/i.test(s)) return "Plan My Day";
-  return "Finance";
+  if (/maintenance|app configuration|pricing|user directory|system error|data archive/.test(s)) return "Portal Manager";
+  if (/\b(?:otp|verification|password|pin|security)\b|runtime error/.test(s)) return "Security Manager";
+  if (s.includes("birthday")) return "Relations Manager";
+  if (/account|welcome|reopen|user email/.test(s)) return "Account Manager";
+  if (/\b(?:gold|silver)\b/.test(s)) return "Bullion Manager";
+  if (/\b(?:gmp|ipo|market)\b/.test(s)) return "Market Manager";
+  if (/feedback|contact us/.test(s)) return "Support Manager";
+  if (/\btasks?\b|\bplan my day\b|\[tsk-/.test(s)) return "Task Manager";
+  if (/\bceremon|\bevents?\b/.test(s)) return "Event Manager";
+  if (/\b(?:finance|chits?|interest|bill|billing|payment|ledger|loan)\b/.test(s)) return "Finance Manager";
+  return "Portal Manager";
 }
 
 /**
 * Dispatches HTML formatted emails with context-aware sender display names.
 */
-function sendMail(
-subject,
-emailAddress,
-body,
-attachment = null,
-ccEmail = null,
-bccEmail = null,
-replyToParam = null,
-mailMeta = null,
-) {
+backendServices.getDisposableEmailDomainsSet = function getDisposableEmailDomainsSet() {
+  const domains = new Set();
   try {
-    const consentCheck = resolveGroupConsentForMail(emailAddress, ccEmail, (bccEmail === false ? "" : bccEmail), replyToParam, mailMeta, subject);
-    const cleanSubj = String(subject || "").trim();
-    const cleanTo = consentCheck.to;
-    ccEmail = consentCheck.cc || null;
-    bccEmail = consentCheck.bcc || null;
-    if (!cleanTo && !ccEmail && (!bccEmail || bccEmail === false)) return false;
-    const cleanSubjLower = cleanSubj.toLowerCase();
-    const isThreadable = Boolean(cleanSubj);
-
-    if (isThreadable) {
-      try {
-        let threads = null;
-        let threadMatchKey = cleanSubjLower;
-        const firstTo = cleanTo ? String(cleanTo).split(",")[0].trim() : "";
-        const firstCc = ccEmail ? String(ccEmail).split(",")[0].trim() : "";
-        const recipientFilter = firstTo ? (" to:" + firstTo) : (firstCc ? (" cc:" + firstCc) : "");
-        if (cleanSubjLower.includes("plan my day briefing")) {
-          threadMatchKey = "plan my day briefing";
-          threads = GmailApp.search(`subject:"Daily Plan My Day Briefing"${recipientFilter}`, 0, 5);
-        } else if (cleanSubjLower.includes("scheduled maintenance")) {
-          threadMatchKey = "scheduled maintenance";
-          threads = GmailApp.search('subject:"Scheduled Maintenance"' + recipientFilter, 0, 5);
-          if (!threads || threads.length === 0) {
-            threads = GmailApp.search('subject:"Scheduled Maintenance"', 0, 5);
-          }
-        } else if (cleanSubjLower.includes("app configuration")) {
-          threadMatchKey = "app configuration";
-          threads = GmailApp.search('subject:"App Configuration Updates"' + recipientFilter, 0, 5);
-        } else if (cleanSubjLower.includes("security alert")) {
-          threadMatchKey = "security alert";
-          threads = GmailApp.search(`subject:"SECURITY ALERT"${recipientFilter}`, 0, 5);
-        } else if (cleanSubjLower.includes("happy birthday")) {
-          threadMatchKey = "happy birthday";
-          threads = GmailApp.search('subject:"Happy Birthday"' + recipientFilter, 0, 5);
-        } else if (cleanSubj.match(/\[(TSK-[0-9]+)\]/i)) {
-          const tId = cleanSubj.match(/\[(TSK-[0-9]+)\]/i)[1];
-          threadMatchKey = tId.toLowerCase();
-          threads = GmailApp.search(`subject:"${tId}"${recipientFilter}`, 0, 5);
-        } else {
-          const safeSubjQuery = cleanSubj.replace(/"/g, "");
-          threads = GmailApp.search(`subject:"${safeSubjQuery}"${recipientFilter}`, 0, 5);
-        }
-        if (threads && threads.length > 0) {
-          let matchedThread = threads.find((t) => {
-            const firstSubj = String((t.getMessages()[0] && t.getMessages()[0].getSubject()) || "").toLowerCase();
-            return firstSubj.includes(threadMatchKey);
-          });
-
-          if (matchedThread) {
-            const msgs = matchedThread.getMessages();
-            if (msgs && msgs.length > 0) {
-              replyMail(msgs, cleanTo, body, attachment, ccEmail, mailMeta, bccEmail, replyToParam);
-              return true;
-            }
-          }
-        }
-      } catch (threadErr) {
+    const cfg = typeof backendServices.getAppDetailsConfig === "function" ? backendServices.getAppDetailsConfig() : null;
+    const raw = cfg ? getAppConfigValue(cfg, ["disposableEmailDomains"]) : "";
+    if (!raw) return domains;
+    let items = [];
+    if (Array.isArray(raw)) {
+      items = raw;
+    } else {
+      const str = String(raw).trim();
+      if (str.startsWith("[")) {
+        try {
+          const parsed = JSON.parse(str);
+          if (Array.isArray(parsed)) items = parsed;
+        } catch (e) {}
+      }
+      if (!items.length) {
+        items = str.split(/[\s,;]+/);
       }
     }
+    items.forEach((d) => {
+      const clean = String(d || "").trim().toLowerCase().replace(/^@+/, "");
+      if (clean) domains.add(clean);
+    });
+  } catch (e) {}
+  return domains;
+};
 
-    const htmlContent = wrapModernEmailTemplate(subject, body);
+backendServices.isDisposableEmailDomain = function isDisposableEmailDomain(email) {
+  const clean = String(email || "").trim().toLowerCase();
+  const atIdx = clean.lastIndexOf("@");
+  if (atIdx < 0) return false;
+  const domain = clean.slice(atIdx + 1);
+  if (!domain) return false;
+  return backendServices.getDisposableEmailDomainsSet().has(domain);
+};
 
-    const cleanSubjectLower = cleanSubj.toLowerCase();
-    const isNonTaskSystemDomain =
-    cleanSubjectLower.includes("maintenance") ||
-    cleanSubjectLower.includes("app configuration") ||
-    cleanSubjectLower.includes("security") ||
-    cleanSubjectLower.includes("otp") ||
-    cleanSubjectLower.includes("verification") ||
-    cleanSubjectLower.includes("password") ||
-    cleanSubjectLower.includes("pin") ||
-    cleanSubjectLower.includes("gold") ||
-    cleanSubjectLower.includes("silver") ||
-    cleanSubjectLower.includes("gmp") ||
-    cleanSubjectLower.includes("ipo") ||
-    cleanSubjectLower.includes("birthday") ||
-    cleanSubjectLower.includes("feedback") ||
-    cleanSubjectLower.includes("contact us");
-    const isTaskOrCeremony =
-    !isNonTaskSystemDomain &&
-    (/\btask\b|\bplan my day\b|\bceremon|\bevent\b|\[tsk-/i.test(cleanSubjectLower));
-
-    const isSensitiveOrUserSpecific =
-    cleanSubjectLower.includes("otp") ||
-    cleanSubjectLower.includes("verification") ||
-    cleanSubjectLower.includes("password") ||
-    cleanSubjectLower.includes("pin") ||
-    cleanSubjectLower.includes("security") ||
-    cleanSubjectLower.includes("account") ||
-    cleanSubjectLower.includes("welcome") ||
-    cleanSubjectLower.includes("user created") ||
-    cleanSubjectLower.includes("awaiting access") ||
-    cleanSubjectLower.includes("approval") ||
-    cleanSubjectLower.includes("reopen") ||
-    cleanSubjectLower.includes("feedback") ||
-    bccEmail === false ||
-    bccEmail === "";
-
-    const toStr = cleanTo.toLowerCase();
-    const ccStr = String(ccEmail || "").toLowerCase();
-    let finalBcc = (bccEmail && bccEmail !== false) ? String(bccEmail).trim() : "";
-
-    let replyToEmail = consentCheck.replyTo || (replyToParam && String(replyToParam).trim()) || cleanTo || (ccEmail ? String(ccEmail).split(",")[0].trim() : "");
-
-    const isTaskRelated = isTaskOrCeremony || cleanSubjectLower.includes("task") || cleanSubjectLower.includes("plan my day");
-    const senderDisplayName = getEmailSenderDisplayName(cleanSubj);
-
-    const mailOptions = {
-      name: senderDisplayName,
-      htmlBody: htmlContent,
-    };
-    if (replyToEmail) mailOptions.replyTo = replyToEmail;
-    if (ccEmail && String(ccEmail).trim()) mailOptions.cc = String(ccEmail).trim();
-    if (finalBcc && String(finalBcc).trim()) mailOptions.bcc = String(finalBcc).trim();
-    if (attachment) {
-      if (Array.isArray(attachment) && attachment.length > 0) {
-        mailOptions.attachments = attachment;
-      } else if (!Array.isArray(attachment)) {
-        mailOptions.attachments = [attachment];
-      }
-    }
-
-    const mailAppPayload = {
-      subject: cleanSubj,
-      body: "This device is not supported to view this mail. Please use an HTML supported client.",
-      htmlBody: htmlContent,
-      name: senderDisplayName,
-      replyTo: mailOptions.replyTo,
-      cc: mailOptions.cc,
-      bcc: mailOptions.bcc,
-      attachments: mailOptions.attachments,
-    };
-    if (cleanTo) mailAppPayload.to = cleanTo;
-
-    if (cleanTo) {
-      try {
-        GmailApp.sendEmail(
-        cleanTo,
-        cleanSubj,
-        "This device is not supported to view this mail. Please use an HTML supported client.",
-        mailOptions,
-        );
-        return true;
-      } catch (gmailErr) {}
-    }
-    try {
-      MailApp.sendEmail(mailAppPayload);
-      return true;
-    } catch (mailAppErr) {
-      return false;
-    }
-  } catch (e) {
+backendServices.isValidMailbox = function isValidMailbox(value) {
+  // Escape punctuation that the Apps Script editor can mistake for comment or template delimiters.
+  if (!/^[a-z0-9.!#$%&\x27\x2A+\x2F=?^_\x60{|}~-]+@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i.test(value)) {
     return false;
   }
-}
+  return !backendServices.isDisposableEmailDomain(value);
+};
 
-/**
-* Replies to an existing Gmail thread with styled HTML content and optional attachments.
-*/
-function replyMail(emails, emailAddress, body, attachment = null, ccEmail = null, mailMeta = null, bccEmail = null, replyToParam = null) {
-  try {
-    const lastMsg = emails && emails.length > 0 ? emails[emails.length - 1] : null;
-    const threadSubj = String((lastMsg && lastMsg.getSubject()) || "").toLowerCase();
-    const consentCheck = resolveGroupConsentForMail(emailAddress, ccEmail, (bccEmail === false ? "" : bccEmail), replyToParam || "", mailMeta, threadSubj);
-    if (!consentCheck.to && !consentCheck.cc && !consentCheck.bcc) return;
-    emailAddress = consentCheck.to;
-    ccEmail = consentCheck.cc || null;
+const MAIL_CONTACT_NOTE = "This mailbox is not monitored. Use Contact Us in the app for help.";
 
-    const htmlContent = wrapModernEmailTemplate(null, body);
-    const isNonTaskThreadDomain =
-    threadSubj.includes("maintenance") ||
-    threadSubj.includes("app configuration") ||
-    threadSubj.includes("security") ||
-    threadSubj.includes("otp") ||
-    threadSubj.includes("verification") ||
-    threadSubj.includes("password") ||
-    threadSubj.includes("pin") ||
-    threadSubj.includes("gold") ||
-    threadSubj.includes("silver") ||
-    threadSubj.includes("gmp") ||
-    threadSubj.includes("ipo") ||
-    threadSubj.includes("birthday") ||
-    threadSubj.includes("feedback") ||
-    threadSubj.includes("contact us");
-    const isTaskOrCeremony =
-    !isNonTaskThreadDomain &&
-    (/\btask\b|\bplan my day\b|\bceremon|\bevent\b|\[tsk-/i.test(threadSubj));
+backendServices.mailboxes = function mailboxes(value) {
+  return [...new Set(String(value || "").split(",").map(extractCleanEmail).filter(backendServices.isValidMailbox))];
+};
 
-    const finalBcc = (consentCheck.bcc && bccEmail !== false) ? String(consentCheck.bcc).trim() : undefined;
-    const senderDisplayName = getEmailSenderDisplayName(threadSubj);
-
-    const defaultReplyTarget = consentCheck.replyTo
-      || (replyToParam && String(replyToParam).trim())
-      || emailAddress
-      || (ccEmail ? String(ccEmail).split(",")[0].trim() : "");
-    const replyOptions = {
-      name: senderDisplayName,
-      htmlBody: htmlContent,
-      replyTo: defaultReplyTarget,
-    };
-    if (ccEmail && String(ccEmail).trim()) replyOptions.cc = String(ccEmail).trim();
-    if (finalBcc && String(finalBcc).trim()) replyOptions.bcc = String(finalBcc).trim();
-    if (attachment) {
-      if (Array.isArray(attachment) && attachment.length > 0) {
-        replyOptions.attachments = attachment;
-      } else if (!Array.isArray(attachment)) {
-        replyOptions.attachments = [attachment];
-      }
+backendServices.redactEmailAddresses = function redactEmailAddresses(value, html = false, useDisplayNames = true) {
+  return String(value ?? "").replace(
+    /[a-z0-9.!#$%&'*+/=?^_{}|~\x60-]+(?:@|%40|&#0*64;|&#x0*40;|&commat;)[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi,
+    address => {
+      if (!useDisplayNames) return "";
+      const email = address.replace(/%40|&#0*64;|&#x0*40;|&commat;/gi, "@").toLowerCase();
+      const user = backendServices.isValidMailbox(email) ? backendServices.findUserRowByIdentifier(email) : null;
+      const userName = String(user?.row?.[user.cols.nameCol] || "").trim();
+      const name = userName.includes("@") ? userName.split("(")[0].trim() : userName;
+      return name.includes("@") ? "" : (html ? escapeHtml(name) : name);
     }
+  ).replace(/\s*\((?:\s|&nbsp;)*\)/g, "");
+};
 
-    const plainFallback = "This device is not supported to view this mail. Please use an HTML supported client.";
-    const origSubject = String((lastMsg && typeof lastMsg.getSubject === "function" && lastMsg.getSubject()) || "Notification").trim();
-    const replySubject = /^re:/i.test(origSubject) ? origSubject : ("Re: " + origSubject);
+backendServices.encodeMimePart = function encodeMimePart(value) {
+  return Utilities.base64Encode(value).match(/.{1,76}/g)?.join("\r\n") || "";
+};
 
-    const parseEmailSet = (str) => new Set(
-      String(str || "").split(",").map((s) => extractCleanEmail(s)).filter(Boolean)
-    );
-
-    const desiredToSet = parseEmailSet(emailAddress);
-    const lastFromEmail = extractCleanEmail(lastMsg && typeof lastMsg.getFrom === "function" ? lastMsg.getFrom() : "");
-    const lastReplyToEmail = extractCleanEmail(lastMsg && typeof lastMsg.getReplyTo === "function" ? lastMsg.getReplyTo() : "");
-
-    const isExactDirectReplyMatch = Boolean(
-      lastMsg &&
-      desiredToSet.size === 1 &&
-      (lastReplyToEmail ? desiredToSet.has(lastReplyToEmail) : (lastFromEmail && desiredToSet.has(lastFromEmail)))
-    );
-
-    if (isExactDirectReplyMatch) {
-      try {
-        lastMsg.reply(plainFallback, replyOptions);
-        return;
-      } catch (rErr) {}
-    }
-
-    const replyMailPayload = {
-      subject: replySubject,
-      body: plainFallback,
-      htmlBody: replyOptions.htmlBody,
-      name: replyOptions.name,
-      replyTo: replyOptions.replyTo,
-      cc: replyOptions.cc,
-      bcc: replyOptions.bcc,
-      attachments: replyOptions.attachments
-    };
-    if (emailAddress) replyMailPayload.to = emailAddress;
-
-    if (emailAddress) {
-      try {
-        GmailApp.sendEmail(emailAddress, replySubject, plainFallback, replyOptions);
-        return;
-      } catch (gmailSendErr) {}
-    }
-    MailApp.sendEmail(replyMailPayload);
-  } catch (e) {
+backendServices.findMailThreadMessage = function findMailThreadMessage(subject, mail, sender, conversation, legacyConversation, providedMessages) {
+  const key = addresses => [...addresses].sort().join(",");
+  const toKey = key(mail.to);
+  const matches = message => {
+    if (!message || extractCleanEmail(message.getFrom()) !== sender) return false;
+    if (message.getSubject().replace(/^re:\s*/i, "") !== subject) return false;
+    if (backendServices.mailboxes(message.getTo()).sort().join(",") !== toKey) return false;
+    const marker = message.getHeader("X-App-Conversation");
+    if (marker === conversation) return true;
+    if (marker ? marker !== legacyConversation : mail.requireMarker) return false;
+    return key(backendServices.mailboxes(message.getHeader("Cc"))) === key(mail.cc) &&
+      key(backendServices.mailboxes(message.getHeader("Bcc"))) === key(mail.bcc);
+  };
+  if (providedMessages?.length) {
+    const match = [...providedMessages].reverse().find(matches);
+    if (match) return match;
   }
-}
+  const querySubject = subject.replace(/["\\]/g, " ").trim();
+  if (!querySubject) return null;
+  const threads = GmailApp.search('in:sent to:"' + mail.to[0] + '" subject:"' + querySubject + '"', 0, 20);
+  for (const thread of threads) {
+    const match = thread.getMessages().reverse().find(matches);
+    if (match) return match;
+  }
+  return null;
+};
+
+backendServices.sendGmailMessage = function sendGmailMessage(subject, mail, senderName, plainBody, htmlBody, attachments, previousMessages) {
+  const sender = executionCache.mailSender || (executionCache.mailSender = extractCleanEmail(
+    Session.getEffectiveUser()?.getEmail() || Gmail.Users.getProfile("me").emailAddress
+  ));
+  if (!backendServices.isValidMailbox(sender)) throw new Error("Missing Gmail sender");
+  const conversation = computeSha256Hex(JSON.stringify([subject, [...mail.to].sort(), [...mail.cc].sort(), [...mail.bcc].sort(), mail.threadKey]));
+  const legacyConversation = computeSha256Hex(JSON.stringify([subject, [...mail.to].sort(), mail.threadKey]));
+  const anchorKey = "gmail_anchor_" + computeSha256Hex(sender + "|" + conversation);
+  let anchorCache;
+  let previous = null;
+  let candidates = previousMessages;
+  try {
+    anchorCache = CacheService.getScriptCache();
+    const anchor = anchorCache.get(anchorKey);
+    if (anchor) candidates = [...(previousMessages || []), GmailApp.getMessageById(anchor)];
+  } catch (err) {
+    // A deleted message or unavailable cache can still be recovered through the sent-mail search.
+  }
+  try {
+    previous = backendServices.findMailThreadMessage(subject, mail, sender, conversation, legacyConversation, candidates);
+  } catch (err) {
+    console.error("Could not look up the Gmail conversation");
+  }
+  const messageId = previous?.getHeader("Message-ID")?.trim();
+  const canThread = /^<[^<>\s]+>$/.test(messageId || "");
+  const threadId = canThread ? previous.getThread().getId() : "";
+  const encoded = value => "=?UTF-8?B?" + Utilities.base64Encode(value) + "?=";
+  const boundary = "mail-" + Utilities.getUuid();
+  const alternative = boundary + "-alt";
+  const headers = [
+    "From: " + encoded(senderName) + " <" + sender + ">",
+    "To: " + mail.to.join(", "),
+    "Subject: " + encoded(subject),
+    "Date: " + new Date().toUTCString(),
+    "X-App-Conversation: " + conversation,
+    "MIME-Version: 1.0"
+  ];
+  if (mail.cc.length) headers.push("Cc: " + mail.cc.join(", "));
+  if (mail.bcc.length) headers.push("Bcc: " + mail.bcc.join(", "));
+  if (mail.replyTo.length) headers.push("Reply-To: " + mail.replyTo.join(", "));
+  if (threadId) {
+    const references = String(previous.getHeader("References") || "").match(/<[^<>\s]+>/g) || [];
+    headers.push("In-Reply-To: " + messageId, "References: " + [...references.slice(-6), messageId].join(" "));
+  }
+  const parts = [
+    ...headers, 'Content-Type: multipart/mixed; boundary="' + boundary + '"', "",
+    "--" + boundary, 'Content-Type: multipart/alternative; boundary="' + alternative + '"', "",
+    "--" + alternative, "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", backendServices.encodeMimePart(plainBody),
+    "--" + alternative, "Content-Type: text/html; charset=UTF-8", "Content-Transfer-Encoding: base64", "", backendServices.encodeMimePart(htmlBody),
+    "--" + alternative + "--"
+  ];
+  for (const attachment of attachments) {
+    const type = String(attachment.getContentType() || "").split(";")[0];
+    const safeType = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(type) ? type : "application/octet-stream";
+    const name = String(attachment.getName() || "attachment").replace(/[^a-z0-9_.-]/gi, "_");
+    parts.push("--" + boundary, "Content-Type: " + safeType + (safeType === "text/calendar" ? "; method=PUBLISH" : ""),
+      'Content-Disposition: attachment; filename="' + name + '"', "Content-Transfer-Encoding: base64", "", backendServices.encodeMimePart(attachment.getBytes()));
+  }
+  parts.push("--" + boundary + "--", "");
+  const payload = { raw: Utilities.base64EncodeWebSafe(parts.join("\r\n")) };
+  if (threadId) payload.threadId = threadId;
+  const sent = Gmail.Users.Messages.send(payload, "me");
+  if (sent?.id) {
+    try { anchorCache?.put(anchorKey, sent.id, 21600); } catch (err) {}
+  }
+};
+
+backendServices.stripMailTimezoneLabel = function stripMailTimezoneLabel(value) {
+  return String(value ?? "").replace(/[ \t]*(?:\(\s*IST\s*\)|\bIST\b)/g, "");
+};
+
+// Keep the legacy positional reply address for existing calls and queued mail.
+backendServices.sendMail = function sendMail(subject, emailAddress, body, attachment = null, ccEmail = null,
+    bccEmail = null, legacyReplyTo = null, mailMeta = null, previousMessages = null) {
+  const recipients = backendServices.resolveMailRecipients(emailAddress, ccEmail, bccEmail, mailMeta);
+  if (manualTriggerAudience) {
+    for (const field of ["to", "cc", "bcc"]) recipients[field] = recipients[field].filter(email => manualTriggerAudience.has(email));
+  }
+  const eligibleManagers = mailMeta?.managerRecipientsOnly ? new Set(backendServices.getAllActiveManagerEmails()) : null;
+  const to = eligibleManagers ? recipients.to.filter(email => eligibleManagers.has(email)) : recipients.to;
+  if (!to.length) return mailMeta?.requireActiveRecipients === true;
+  const cc = recipients.cc.filter(email => !to.includes(email));
+  const bcc = recipients.bcc.filter(email => !to.includes(email) && !cc.includes(email));
+  const replyTo = backendServices.resolveManagerReplyTo(emailAddress, to, mailMeta);
+  const mail = { to, cc, bcc, replyTo, requireMarker: Boolean(mailMeta?.threadKey), threadKey: mailMeta?.threadKey || "" };
+  const suppliedSubject = backendServices.stripMailTimezoneLabel(backendServices.redactEmailAddresses(subject)).replace(/^re:\s*/i, "").replace(/[\r\n]+/g, " ").trim();
+  let cleanSubject = suppliedSubject || "Portal Notification";
+  if (/^(?:(?:user )?account updated|user updated|user account update)$/i.test(suppliedSubject)) {
+    cleanSubject = USER_LIFECYCLE_SUBJECT;
+  } else if (/^(?:pin reset(?: otp)?|reset pin|security pin updated)$/i.test(suppliedSubject)) {
+    cleanSubject = PIN_RESET_SUBJECT;
+  }
+  const compactBody = String(body || "").replace(/(?:<br\s*\/?>(?:\s|&nbsp;)*)+(?=<(?:p|b|strong)\b[^>]*>(?:\s*<(?:b|strong|i)\b[^>]*>)*\s*(?:Thanks|Thank you|Best regards|Warm regards)\b)/gi, "");
+  const tightenedBody = compactBody.replace(/<(p|div|span)(\b[^>]*)>(?=\s*(?:<(?:b|strong|i|em)\b[^>]*>\s*)*(?:Thanks|Best regards|Warmest regards)\b)/gi, (tag, name, attrs) => {
+    const spacing = "margin-top:6px !important;padding-top:0 !important;";
+    return /\bstyle\s*=\s*(["'])/.test(attrs)
+      ? "<" + name + attrs.replace(/(\bstyle\s*=\s*["'])/, "$1" + spacing) + ">"
+      : "<" + name + attrs + ' style="' + spacing + '">';
+  });
+  const hasGreeting = /^\s*(?:<[^>]+>\s*)*(?:Dear|Hello|Hi)\b/i.test(tightenedBody) || /^\s*<(?:!DOCTYPE|html)\b/i.test(tightenedBody);
+  let bodyWithGreeting = tightenedBody.replace(/^(\s*(?:<[^>]+>\s*)*)Hello(\s*[^,<]*,)/i, "$1Dear$2");
+  if (!hasGreeting) {
+    let resolvedRecipientName = "";
+    if (to.length === 1 && !mailMeta?.unverifiedContent) {
+      const lookedUp = backendServices.getUserNameByEmail(to[0]);
+      const cleanLookedUp = String(lookedUp || "").split("(")[0].trim();
+      if (cleanLookedUp && !cleanLookedUp.includes("@")) resolvedRecipientName = cleanLookedUp;
+    }
+    const greetingLine = resolvedRecipientName ? `Dear ${escapeHtml(resolvedRecipientName)},` : "Dear,";
+    bodyWithGreeting = `<p style="margin:0 0 12px; font-weight:600;">${greetingLine}</p>${bodyWithGreeting}`;
+  }
+  const wrappedBody = wrapModernEmailTemplate(cleanSubject, bodyWithGreeting)
+    .replace(/href\s*=\s*(["\x27])mailto:[\s\S]*?\1/gi, "")
+    .replace(/(<[^>]*>)|([^<]+)/g, (part, tag) => tag ? part : backendServices.stripMailTimezoneLabel(part));
+  const masked = backendServices.redactEmailAddresses(wrappedBody, true, !mailMeta?.unverifiedContent);
+  const loginEmail = mailMeta?.approvalLoginEmail;
+  const loginNote = loginEmail && to.length === 1 && loginEmail === to[0] && !cc.length && !bcc.length
+    ? "<p><strong>Email for login:</strong> " + escapeHtml(loginEmail) + "</p>" : "";
+  const contactNote = masked.includes(MAIL_CONTACT_NOTE) ? "" : '<p style="margin:6px 0 0;">' + MAIL_CONTACT_NOTE + "</p>";
+  const emailChange = mailMeta?.emailChange;
+  const changeNote = emailChange && to.length === 1 && to[0] === emailChange.next && !bcc.length &&
+    backendServices.isValidMailbox(emailChange.previous) && backendServices.isValidMailbox(emailChange.next)
+    ? "<p>Your sign-in email changed from <strong>" + escapeHtml(emailChange.previous) + "</strong> to <strong>" + escapeHtml(emailChange.next) + "</strong>. Use the new address to sign in.</p>" : "";
+  const securityDetails = loginNote + changeNote + contactNote;
+  const securityMarker = "<!--APP_MAIL_SECURITY_DETAILS-->";
+  const fallbackNotice = '<div style="max-width:600px;margin:12px auto;padding:12px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;color:#475569;font-size:12px;"><strong>Security Notice</strong>' + securityDetails + "</div>";
+  const htmlBody = masked.includes(securityMarker) ? masked.replace(securityMarker, () => securityDetails)
+    : (!securityDetails ? masked : (/<\/body>/i.test(masked) ? masked.replace(/<\/body>/i, () => fallbackNotice + "</body>") : masked + fallbackNotice));
+  const plainChange = changeNote ? "Your sign-in email changed from " + emailChange.previous + " to " + emailChange.next + ". Use the new address to sign in.\n\n" : "";
+  const plainBody = plainChange + (loginNote ? "Use " + loginEmail + " and your PIN to sign in.\n\n" : "") + MAIL_CONTACT_NOTE;
+  const senderName = getEmailSenderDisplayName(cleanSubject);
+  const attachments = attachment ? (Array.isArray(attachment) ? attachment : [attachment]) : [];
+
+  try {
+    if (typeof Gmail !== "undefined" && Gmail.Users?.Messages) {
+      backendServices.sendGmailMessage(cleanSubject, mail, senderName, plainBody, htmlBody, attachments, previousMessages);
+    } else {
+      const options = { name: senderName, htmlBody };
+      if (replyTo.length) options.replyTo = replyTo[0];
+      if (cc.length) options.cc = cc.join(",");
+      if (bcc.length) options.bcc = bcc.join(",");
+      if (attachments.length) options.attachments = attachments;
+      MailApp.sendEmail(to.join(","), cleanSubject, plainBody, options);
+    }
+    return true;
+  } catch (err) {
+    console.error("Mail delivery failed for " + getEmailSenderDisplayName(cleanSubject));
+    return false;
+  }
+};
+
+// The prior message is only a thread candidate. Every delivery uses freshly resolved headers.
+backendServices.replyMail = function replyMail(subject, emails, emailAddress, body, attachment = null, ccEmail = null, bccEmail = null, mailMeta = null) {
+  return backendServices.sendMail(subject, emailAddress, body, attachment, ccEmail, bccEmail, null, mailMeta, emails);
+};
 
 /**
 * Converts a 1-based column number into an Excel/Sheets A1 column letter.
@@ -1526,20 +1488,20 @@ function getColumnLetter(colIndex) {
 /**
 * Returns true when d falls on the last calendar day of its month in Asia/Kolkata.
 */
-function isLastDayOfMonth_(d) {
+backendServices.isLastDayOfMonth = function isLastDayOfMonth(d) {
   const dt = d || new Date();
   const y = Number(Utilities.formatDate(dt, "Asia/Kolkata", "yyyy"));
   const m = Number(Utilities.formatDate(dt, "Asia/Kolkata", "M"));
   const day = Number(Utilities.formatDate(dt, "Asia/Kolkata", "d"));
   return day === new Date(y, m, 0).getDate();
-}
+};
 
 /**
 * Resolves task assignees for a user: returns [userEmail] if active with Plan My Day access, else active managers.
 */
-function resolveTaskAssigneesForUser_(ownerEmailOrName) {
+backendServices.resolveTaskAssigneesForUser = function resolveTaskAssigneesForUser(ownerEmailOrName) {
   const cleanOwner = extractCleanEmail(ownerEmailOrName) || String(ownerEmailOrName || "").trim().toLowerCase();
-  const found = cleanOwner ? findUserRowByIdentifier(cleanOwner) : null;
+  const found = cleanOwner ? backendServices.findUserRowByIdentifier(cleanOwner) : null;
   if (found && found.row) {
     const st = String(found.row[found.cols.statusCol] || "").trim().toLowerCase();
     const mods = normalizePortalModules(found.row[found.cols.moduleAccessCol]);
@@ -1547,139 +1509,293 @@ function resolveTaskAssigneesForUser_(ownerEmailOrName) {
     if (st === "active" && mods.includes("Plan My Day") && email) {
       return [email];
     }
-    const mgrs = getUserManagers(email || cleanOwner);
+    const mgrs = backendServices.getUserManagers(email || cleanOwner);
     if (mgrs.length > 0) return mgrs;
   }
-  return getAllActiveManagerEmails_();
-}
+  return backendServices.getAllActiveManagerEmails();
+};
 
 /**
 * Creates a task in Plan My Day (with optional dedupe prefix) and sends a Plan My Day notification email.
 */
-function createSystemTask_(assigneeEmail, desc, dueDateStr, createdByEmail, dedupeContains) {
-  const cleanAssignee = extractCleanEmail(assigneeEmail) || String(assigneeEmail || "").trim().toLowerCase();
-  if (!cleanAssignee || !desc) return false;
-  try {
-    const tasksSheet = getTasksSheet();
-    if (!tasksSheet) return false;
-    const allTaskRows = tasksSheet.getDataRange().getValues();
-    const taskHeaders = (allTaskRows[0] || []).map((h) => String(h || "").trim().toLowerCase());
+backendServices.escapeCalendarText = function escapeCalendarText(value) {
+  return backendServices.redactEmailAddresses(value).replace(/\\/g, "\\\\").replace(/\r?\n|\r/g, "\\n")
+    .replace(/;/g, "\\;").replace(/,/g, "\\,");
+};
+
+backendServices.buildTaskCalendarIcs = function buildTaskCalendarIcs(taskId, description, dueDate, priority, sequence = 0) {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(dueDate) ? new Date(dueDate + "T00:00:00Z") : new Date();
+  if (!Number.isFinite(day.getTime())) return null;
+  const followingDay = new Date(day.getTime() + 24 * 60 * 60 * 1000);
+  const dateOnly = value => Utilities.formatDate(value, "UTC", "yyyyMMdd");
+  return [
+    "BEGIN:VCALENDAR", "PRODID:-//Plan My Day//EN", "VERSION:2.0", "CALSCALE:GREGORIAN",
+    "METHOD:PUBLISH", "BEGIN:VEVENT",
+    "UID:" + backendServices.escapeCalendarText(taskId) + "@wealthmanagement.app",
+    "DTSTAMP:" + Utilities.formatDate(new Date(), "UTC", "yyyyMMdd'T'HHmmss'Z'"),
+    "SUMMARY:" + backendServices.escapeCalendarText("Plan My Day: " + description.slice(0, 50)),
+    "DESCRIPTION:" + backendServices.escapeCalendarText("Task: " + description + "\nPriority: " + priority),
+    "DTSTART;VALUE=DATE:" + dateOnly(day), "DTEND;VALUE=DATE:" + dateOnly(followingDay),
+    "STATUS:CONFIRMED", "SEQUENCE:" + sequence, "END:VEVENT", "END:VCALENDAR", ""
+  ].join("\r\n");
+};
+
+backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, dueStr, creator, dedupeContains) {
+  const targets = backendServices.mailboxes(assignees.join(","));
+  if (!targets.length || !desc) return [];
+
+  return withScriptLock(() => {
+    const sheet = backendServices.getTasksSheet();
+    if (!sheet) throw new Error("Plan My Day sheet is unavailable");
+    const values = sheet.getDataRange().getValues();
+    const cols = getTaskSheetColumnIndices(values[0] || []);
+    const hasId = cols.idxTaskId >= 0;
+    const hasCalendar = !hasId || cols.idxCal >= 0 || cols.headers.length >= 10;
+    const openDuplicates = new Set();
     if (dedupeContains) {
-      const dLow = String(dedupeContains).toLowerCase();
-      const exists = allTaskRows.slice(1).some((row) => {
-        const rAss = decryptValue(row[1]).toLowerCase();
-        const rDesc = decryptValue(row[2]).toLowerCase();
-        const rStat = decryptTaskField(row[6] || row[4]).toLowerCase();
-        return rAss === cleanAssignee && rDesc.includes(dLow) && rStat !== "closed";
-      });
-      if (exists) return false;
-    }
-
-    const hasTaskIdCol = taskHeaders.some((h) => h.includes("task id") || h.includes("unique id") || h === "id");
-    const hasCalCol = taskHeaders.some((h) => h.includes("calendar") || h.includes("invite") || h.includes("event"));
-    const nowStr = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss");
-    const dueStr = dueDateStr || Utilities.formatDate(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), "Asia/Kolkata", "yyyy-MM-dd");
-    const creator = extractCleanEmail(createdByEmail) || String(createdByEmail || "System").trim();
-    const taskId = "TSK-" + Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyyMMdd") + "-" + Math.floor(1000 + Math.random() * 9000);
-    let newRow = [];
-    if (hasTaskIdCol) {
-      if (hasCalCol || taskHeaders.length >= 10) {
-        newRow = [taskId, encryptValue(cleanAssignee), encryptValue(desc), encryptValue("None"), encryptValue("No"), encryptValue("High"), encryptValue("Open"), encryptValue(dueStr), encryptValue(nowStr), encryptValue(creator)];
-      } else {
-        newRow = [taskId, encryptValue(cleanAssignee), encryptValue(desc), encryptValue("None"), encryptValue("High"), encryptValue("Open"), encryptValue(dueStr), encryptValue(nowStr), encryptValue(creator)];
+      const token = String(dedupeContains).toLowerCase();
+      const assigneeColumn = cols.idxAssignee >= 0 ? cols.idxAssignee : Number(hasId);
+      const textColumn = cols.idxDesc >= 0 ? cols.idxDesc : Number(hasId) + 1;
+      const statusColumn = cols.idxStatus >= 0 ? cols.idxStatus : (hasId && hasCalendar ? 6 : 5);
+      for (const row of values.slice(1)) {
+        if (decryptTaskField_(row[statusColumn]).toLowerCase() === "closed") continue;
+        const assignee = extractCleanEmail(row[assigneeColumn]);
+        if (targets.includes(assignee) && decryptTaskField_(row[textColumn]).toLowerCase().includes(token)) {
+          openDuplicates.add(assignee);
+        }
       }
-    } else {
-      newRow = [encryptValue(cleanAssignee), encryptValue(desc), encryptValue("None"), encryptValue("No"), encryptValue("High"), encryptValue("Open"), encryptValue(dueStr), encryptValue(nowStr), encryptValue(creator)];
     }
-    tasksSheet.appendRow(newRow);
-    invalidateSummaryCache();
+    const created = targets.filter(assignee => !openDuplicates.has(assignee));
+    if (!created.length) return [];
 
-    const todayStrTask = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd");
+    const now = new Date();
+    const zone = "Asia/Kolkata";
+    const timestamp = Utilities.formatDate(now, zone, "yyyy-MM-dd HH:mm:ss");
+    const idDate = Utilities.formatDate(now, zone, "yyyyMMdd");
+    const rowId = () => "TSK-" + idDate + "-" + Math.floor(1000 + Math.random() * 9000);
+    const rows = created.map(assignee => {
+      if (cols.idxAssignee >= 0 && cols.idxDesc >= 0 && cols.idxStatus >= 0) {
+        const row = Array(cols.headers.length).fill("");
+        if (hasId) row[cols.idxTaskId] = rowId();
+        for (const [index, value] of [
+          [cols.idxAssignee, assignee], [cols.idxDesc, desc], [cols.idxRec, "None"], [cols.idxCal, "No"],
+          [cols.idxPriority, "High"], [cols.idxStatus, "Open"], [cols.idxDueDate, dueStr],
+          [cols.idxCreatedDate, timestamp], [cols.idxCreatedBy, creator]
+        ]) {
+          if (index >= 0) row[index] = backendServices.encryptValue(value);
+        }
+        return row;
+      }
+      const fields = [assignee, desc, "None", ...(hasCalendar ? ["No"] : []), "High", "Open", dueStr, timestamp, creator];
+      return [...(hasId ? [rowId()] : []), ...fields.map(value => backendServices.encryptValue(value))];
+    });
+    if (rows.length === 1) {
+      sheet.appendRow(rows[0]);
+    } else {
+      const firstRow = sheet.getLastRow() + 1;
+      const maxRows = sheet.getMaxRows();
+      const missingRows = firstRow + rows.length - 1 - maxRows;
+      if (missingRows > 0) sheet.insertRowsAfter(maxRows, missingRows);
+      sheet.getRange(firstRow, 1, rows.length, rows[0].length).setValues(rows);
+    }
+    invalidateSummaryCache_();
+    return created;
+  });
+};
+
+backendServices.createSystemTask = function createSystemTask(assigneeEmail, desc, dueDateStr, createdByEmail, dedupeContains, notify = true, mailMeta = null) {
+  const cleanAssignee = extractCleanEmail(assigneeEmail);
+  if (!backendServices.isValidMailbox(cleanAssignee) || !desc || (manualTriggerAudience && !manualTriggerAudience.has(cleanAssignee))) return false;
+  try {
+    const creatorEmail = extractCleanEmail(createdByEmail);
+    const creator = backendServices.isValidMailbox(creatorEmail) ? creatorEmail : "System";
+    const dueStr = dueDateStr || Utilities.formatDate(new Date(Date.now() + 2 * 86400000), "Asia/Kolkata", "yyyy-MM-dd");
+    if (!backendServices.appendSystemTasks([cleanAssignee], desc, dueStr, creator, dedupeContains).length) return false;
+    if (!notify) return true;
+
     const cleanCreatorEmail = extractCleanEmail(creator);
-    const ccSet = new Set();
-    if (cleanCreatorEmail && cleanCreatorEmail.includes("@") && cleanCreatorEmail !== cleanAssignee) {
-      ccSet.add(cleanCreatorEmail);
-    }
-    if (dueStr && dueStr <= todayStrTask) {
-      getUserManagers(cleanAssignee).forEach((m) => {
-        if (m && m !== cleanAssignee) ccSet.add(m);
-      });
-    }
-    const ccCreator = ccSet.size > 0 ? Array.from(ccSet).join(",") : null;
-    const assigneeDisplay = getUserNameByEmail(cleanAssignee) || cleanAssignee.split("@")[0];
-    const creatorDisplay = cleanCreatorEmail ? (getUserNameByEmail(cleanCreatorEmail) || cleanCreatorEmail.split("@")[0]) : "System";
+    const ccCreator = cleanCreatorEmail.includes("@") && cleanCreatorEmail !== cleanAssignee ? cleanCreatorEmail : null;
+    const assigneeDisplay = backendServices.getUserNameByEmail(cleanAssignee) || cleanAssignee.split("@")[0];
+    const creatorDisplay = cleanCreatorEmail ? (backendServices.getUserNameByEmail(cleanCreatorEmail) || cleanCreatorEmail.split("@")[0]) : "System";
     const taskBody = `
       <div style="font-size:15px; font-weight:600; color:#1e293b; margin-bottom:12px;">New Task Assigned</div>
       <p>A new task has been assigned to <b>${escapeHtml(assigneeDisplay)}</b> in Plan My Day:</p>
       <table style="width:100%; border-collapse:collapse; margin:16px 0; font-size:13.5px;">
         <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Description</td><td style="padding:8px; border:1px solid #e2e8f0;">${escapeHtml(desc)}</td></tr>
         <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Priority</td><td style="padding:8px; border:1px solid #e2e8f0;">High</td></tr>
-        <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Status</td><td style="padding:8px; border:1px solid #e2e8f0; color:#6366f1; font-weight:bold;">Open</td></tr>
+        <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Status</td><td style="padding:8px; border:1px solid #e2e8f0; color:#7953a5; font-weight:bold;">Open</td></tr>
         <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Due Date</td><td style="padding:8px; border:1px solid #e2e8f0;">${escapeHtml(dueStr)}</td></tr>
         <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Assignee</td><td style="padding:8px; border:1px solid #e2e8f0;">${escapeHtml(assigneeDisplay)}</td></tr>
         <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Assigned By</td><td style="padding:8px; border:1px solid #e2e8f0;">${escapeHtml(creatorDisplay)}</td></tr>
       </table>
       <div style="margin:20px 0; text-align:center;">
-        <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color:#6366f1; color:#ffffff; padding:10px 20px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">View in Portal</a>
+        <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color:#7953a5; color:#ffffff; padding:10px 20px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">View in Portal</a>
       </div>
       <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
     `;
-    let icsSpec = null;
-    try {
-      const icsContent = buildTaskCalendarIcs(taskId, desc, dueStr, cleanAssignee, cleanCreatorEmail || cleanAssignee, "High", "Open");
-      if (icsContent) icsSpec = { content: icsContent, filename: `${taskId}.ics` };
-    } catch (icsErr) {}
-    sendMailAsync_("[Plan My Day] Task Notification", cleanAssignee, taskBody, ccCreator, false, cleanCreatorEmail || cleanAssignee, { noManagerCc: true }, icsSpec);
+    backendServices.sendMailAsync(PLAN_MY_DAY_TASK_SUBJECT, cleanAssignee, taskBody, ccCreator, false, null, mailMeta);
     return true;
   } catch (e) {
     return false;
   }
-}
+};
 
 /**
 * Creates a Plan My Day approval task when a finance party's principal is fully settled.
 */
-function sendMailToCloseSheets(partyNameOrId) {
-  const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.map((r) => r.slice());
+backendServices.partyCols = function partyCols(party) {
+  const len = Array.isArray(party) ? party.length : 15;
+  if (len >= 13) {
+    return {
+      totalChitTerms: 8,
+      commissionPct: 9,
+      description: 10,
+      status: 11,
+      closedDate: 12,
+      closureApproved: 13,
+      nonAuctionId: len >= 15 ? 14 : -1
+    };
+  }
+  return { totalChitTerms: -1, commissionPct: 8, description: -1, status: 9, closedDate: 10, closureApproved: 11, nonAuctionId: -1 };
+};
+
+backendServices.nonAucCols = function nonAucCols(row, headers) {
+  const hasIdHeader = Array.isArray(headers) && String(headers[0] || "").trim().toLowerCase().replace(/\s+/g, "") === "nonauctionid";
+  const looksLikeIdRow = Array.isArray(row) && row.length >= 3 && typeof row[0] === "string" && row[0].includes("_") && isNaN(Number(row[0])) && !isNaN(Number(row[2]));
+  if (hasIdHeader || looksLikeIdRow) {
+    return { id: 0, organiser: 1, chitValue: 2, termOffset: 3 };
+  }
+  return { id: -1, organiser: 0, chitValue: 1, termOffset: 2 };
+};
+
+backendServices.generateNonAuctionId = function generateNonAuctionId(organiserName, totalTerms, chitValue, existingRows = [], headers = null) {
+  const cleanOrg = String(organiserName || "Chit").trim().replace(/\s+/g, "").replace(/[^a-zA-Z0-9]/g, "") || "Chit";
+  const cleanTerms = Math.max(1, Math.floor(Number(totalTerms) || 20));
+  const cleanVal = Math.max(0, Math.round(Number(chitValue) || 0));
+  const prefix = `${cleanOrg}_${cleanTerms}_${cleanVal}_`;
+  const used = new Set();
+  (existingRows || []).forEach((r) => {
+    const nc = backendServices.nonAucCols(r, headers);
+    const existingId = nc.id >= 0 ? String(r[nc.id] || "").trim() : "";
+    if (existingId) used.add(existingId.toLowerCase());
+  });
+  let n = 1;
+  while (used.has((prefix + n).toLowerCase())) n++;
+  return prefix + n;
+};
+
+backendServices.partyHasChitDetails = function partyHasChitDetails(party, ledgerRowsOpt = null) {
+  if (!party) return false;
+  const pc = backendServices.partyCols(party);
+  if (
+    String(party[7] || "").trim() !== "" ||
+    (pc.totalChitTerms >= 0 && String(party[pc.totalChitTerms] || "").trim() !== "") ||
+    String(party[pc.commissionPct] || "").trim() !== ""
+  ) {
+    return true;
+  }
+  const rows = Array.isArray(ledgerRowsOpt) ? ledgerRowsOpt : [];
+  return rows.some((r) =>
+    (r[10] !== "" && r[10] !== null && r[10] !== undefined) ||
+    (r[11] !== "" && r[11] !== null && r[11] !== undefined) ||
+    (r[12] !== "" && r[12] !== null && r[12] !== undefined)
+  );
+};
+
+backendServices.sendMailToCloseSheets = function sendMailToCloseSheets(partyNameOrId, hasChitOpt = null) {
+  const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
   const pIdx = partiesRows.findIndex((p) => String(p[0]) === String(partyNameOrId) || String(p[1] || "").toLowerCase() === String(partyNameOrId || "").toLowerCase());
   if (pIdx === -1) return;
   const party = partiesRows[pIdx];
-  if (String(party[11] || "").toUpperCase() === "TRUE") return;
+  const pc = backendServices.partyCols(party);
+  if (String(party[pc.closureApproved] || "").toUpperCase() === "TRUE") return;
 
   const name = party[1];
-  party[10] = new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  }).format(date);
-  writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
+  if (party[pc.closedDate]) return;
+  party[pc.closedDate] = formatDateIST(new Date(), "MMM dd, yyyy");
+  backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
 
-  const assignees = resolveTaskAssigneesForUser_(party[2]);
+  const hasChit = hasChitOpt !== null
+    ? Boolean(hasChitOpt)
+    : backendServices.partyHasChitDetails(party, backendServices.getPartyLedgerRows(party[0]));
+  const taskPayload = {
+    type: "financeInterestApprovalTask",
+    partyId: party[0],
+    partyName: name,
+    ownerRaw: party[2],
+    hasChit: hasChit
+  };
+  if (!backendServices.enqueueAsyncAppDetailNotification(taskPayload)) {
+    backendServices.processFinanceInterestApprovalTask(taskPayload);
+  }
+};
+
+backendServices.processFinanceInterestApprovalTask = function processFinanceInterestApprovalTask(task) {
+  if (!task || !task.partyName) return false;
+  const assignees = backendServices.resolveTaskAssigneesForUser(task.ownerRaw);
   const todayDue = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd");
-  const desc = `Review & approve closed transaction: ${name} (auto-filled closing date today, update if necessary)`;
-  assignees.forEach((em) => {
-    createSystemTask_(em, desc, todayDue, "System", `approve closed transaction: ${name}`);
-  });
-}
+  if (task.hasChit) {
+    const desc = `Review & approve interest approval date: ${task.partyName} (auto-filled date today, update if necessary)`;
+    const dedupeToken = "approve interest approval date: " + task.partyName;
+    const created = backendServices.appendSystemTasks(assignees, desc, todayDue, "System", dedupeToken);
+    created.forEach((cleanAssignee) => {
+      const assigneeDisplay = backendServices.getUserNameByEmail(cleanAssignee) || cleanAssignee.split("@")[0];
+      const taskBody = `
+        <div style="font-size:15px; font-weight:600; color:#1e293b; margin-bottom:12px;">New Task Assigned</div>
+        <p>A new task has been assigned to <b>${escapeHtml(assigneeDisplay)}</b> in Plan My Day:</p>
+        <table style="width:100%; border-collapse:collapse; margin:16px 0; font-size:13.5px;">
+          <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Description</td><td style="padding:8px; border:1px solid #e2e8f0;">${escapeHtml(desc)}</td></tr>
+          <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Priority</td><td style="padding:8px; border:1px solid #e2e8f0;">High</td></tr>
+          <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Status</td><td style="padding:8px; border:1px solid #e2e8f0; color:#7953a5; font-weight:bold;">Open</td></tr>
+          <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Due Date</td><td style="padding:8px; border:1px solid #e2e8f0;">${escapeHtml(todayDue)}</td></tr>
+          <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Assignee</td><td style="padding:8px; border:1px solid #e2e8f0;">${escapeHtml(assigneeDisplay)}</td></tr>
+          <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Assigned By</td><td style="padding:8px; border:1px solid #e2e8f0;">System</td></tr>
+        </table>
+        <div style="margin:20px 0; text-align:center;">
+          <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color:#7953a5; color:#ffffff; padding:10px 20px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">View in Portal</a>
+        </div>
+        <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
+      `;
+      backendServices.sendMail(PLAN_MY_DAY_TASK_SUBJECT, cleanAssignee, taskBody, null, null, false, null,
+        { explicitRecipients: true, replyToAccount: task.ownerRaw, threadKey: "task_" + cleanAssignee + "_" + task.partyId });
+    });
+    return true;
+  }
+  const desc = `Review & approve closed transaction: ${task.partyName} (auto-filled closing date today, update if necessary)`;
+  backendServices.appendSystemTasks(assignees, desc, todayDue, "System", "approve closed transaction: " + task.partyName);
+  return backendServices.sendFinanceClosureReviewNotice(task.partyId);
+};
+
+backendServices.sendFinanceClosureReviewNotice = function sendFinanceClosureReviewNotice(partyId) {
+  const party = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.find(row => String(row[0]) === String(partyId));
+  const pc = backendServices.partyCols(party);
+  if (!party || !party[pc.closedDate] || String(party[pc.closureApproved]).toUpperCase() === "TRUE") return;
+  const recipients = backendServices.resolveProfitMailRecipients(party[2]);
+  if (!recipients.to) return;
+  const body = "<h2>Finance closure awaiting approval</h2><p>The transaction <strong>" + escapeHtml(party[1]) + "</strong> is ready for closure review.</p>";
+  return backendServices.sendMail("Finance Closure Review", recipients.to, body, null, recipients.cc, false, null,
+    { explicitRecipients: true, replyToAccount: party[2], threadKey: party[0] });
+};
 
 /**
 * Executes sendThreadedBillingEmail_.
 */
-function sendThreadedBillingEmail_(subject, toEmail, bodyHtml, ccEmail, attachment = null, replyToEmail = null) {
-  const safeSubj = String(subject || "").replace(/"/g, '\\"');
-  const threads = GmailApp.search(`subject:"${safeSubj}" to:${toEmail}`, 0, 1);
-  if (threads && threads.length > 0) {
-    replyMail(threads[0].getMessages(), toEmail, bodyHtml, attachment, ccEmail, { consentTargetEmail: toEmail }, false, replyToEmail);
-  } else {
-    sendMail(subject, toEmail, bodyHtml, attachment, ccEmail, false, replyToEmail, { consentTargetEmail: toEmail });
-  }
-}
+backendServices.sendThreadedBillingEmail = function sendThreadedBillingEmail(subject, toEmail, bodyHtml, ccEmail, attachment = null, replyToEmail = null) {
+  return backendServices.sendMail(subject, toEmail, bodyHtml, attachment, ccEmail, false, replyToEmail, { explicitRecipients: true, replyToAccount: toEmail });
+};
 
 /**
 * Queues an email dispatch to run asynchronously via the 1-second background trigger.
 */
-function sendMailAsync_(subject, toEmail, bodyHtml, ccEmail = null, bccEmail = false, replyToEmail = null, options = null, icsSpec = null) {
-  enqueueAsyncAppDetailNotification({
+backendServices.sendMailAsync = function sendMailAsync(subject, toEmail, bodyHtml, ccEmail = null, bccEmail = false, replyToEmail = null, options = null, icsSpec = null) {
+  if (manualTriggerAudience) {
+    const restrict = value => backendServices.mailboxes(value).filter(email => manualTriggerAudience.has(email)).join(",");
+    toEmail = restrict(toEmail);
+    ccEmail = restrict(ccEmail);
+    bccEmail = restrict(bccEmail);
+    if (!toEmail) return false;
+  }
+  return backendServices.enqueueAsyncAppDetailNotification({
     type: "sendMail",
     subject: subject,
     toEmail: toEmail,
@@ -1690,13 +1806,13 @@ function sendMailAsync_(subject, toEmail, bodyHtml, ccEmail = null, bccEmail = f
     options: options || null,
     icsSpec: icsSpec || null
   });
-}
+};
 
 /**
 * Queues a threaded billing/account email dispatch to run asynchronously.
 */
-function sendThreadedBillingEmailAsync_(subject, toEmail, bodyHtml, ccEmail = null, replyToEmail = null) {
-  enqueueAsyncAppDetailNotification({
+backendServices.sendThreadedBillingEmailAsync = function sendThreadedBillingEmailAsync(subject, toEmail, bodyHtml, ccEmail = null, replyToEmail = null) {
+  backendServices.enqueueAsyncAppDetailNotification({
     type: "sendMail",
     threadedBilling: true,
     subject: subject,
@@ -1705,7 +1821,7 @@ function sendThreadedBillingEmailAsync_(subject, toEmail, bodyHtml, ccEmail = nu
     ccEmail: ccEmail || null,
     replyToEmail: replyToEmail || null
   });
-}
+};
 
 /**
 * Escapes HTML special characters to prevent XSS in generated markup and emails.
@@ -1722,8 +1838,8 @@ function escapeHtml(str) {
 /**
 * Returns and caches the encryption key once per execution (avoids thousands of PropertiesService RPCs).
 */
-function getEncryptKey_() {
-  if (_cache.encryptKey) return _cache.encryptKey;
+backendServices.getEncryptKey = function getEncryptKey() {
+  if (executionCache.encryptKey) return executionCache.encryptKey;
   let key = "";
   try {
     const props = PropertiesService.getScriptProperties();
@@ -1735,39 +1851,32 @@ function getEncryptKey_() {
   } catch (e) {
     key = "Finance Management Encryption";
   }
-  _cache.encryptKey = key;
-  _cache.encryptKeyCodes = key.split("").map((c) => c.charCodeAt(0));
+  executionCache.encryptKey = key;
+  executionCache.encryptKeyCodes = key.split("").map((c) => c.charCodeAt(0));
   return key;
-}
-
-/**
-* Ensures an encryption key property exists in ScriptProperties.
-*/
-function ensureEncryptKey() {
-  getEncryptKey_();
-}
+};
 
 /**
 * Obfuscates sensitive text values with the script encryption key for sheet storage.
 */
-function encryptValue(val) {
+backendServices.encryptValue = function encryptValue(val) {
   if (val === null || val === undefined || val === "") return "";
   const str = String(val);
   if (str.startsWith("ENC_")) return str;
-  const key = getEncryptKey_();
-  const keyCodes = _cache.encryptKeyCodes;
+  const key = backendServices.getEncryptKey();
+  const keyCodes = executionCache.encryptKeyCodes;
   const keyLen = keyCodes.length;
   const bytes = new Array(str.length);
   for (let i = 0; i < str.length; i++) {
     bytes[i] = (str.charCodeAt(i) ^ keyCodes[i % keyLen]) & 0xFF;
   }
   return "ENC_" + Utilities.base64Encode(bytes);
-}
+};
 
 /**
 * Decodes obfuscated sheet values back to plaintext while preserving dates.
 */
-function decryptValue(val) {
+backendServices.decryptValue = function decryptValue(val) {
   if (val === null || val === undefined) return "";
   if (val instanceof Date) {
     return Utilities.formatDate(val, "Asia/Kolkata", "yyyy-MM-dd");
@@ -1777,8 +1886,8 @@ function decryptValue(val) {
   if (/^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/.test(str)) {
     return str;
   }
-  getEncryptKey_();
-  const keyCodes = _cache.encryptKeyCodes;
+  backendServices.getEncryptKey();
+  const keyCodes = executionCache.encryptKeyCodes;
   const keyLen = keyCodes.length;
 
   if (str.startsWith("ENC_")) {
@@ -1808,7 +1917,7 @@ function decryptValue(val) {
   } catch (e) {}
 
   return str;
-}
+};
 
 const SUMMARY_CACHE_TTL_SECONDS = 1800;
 
@@ -1816,11 +1925,11 @@ const SUMMARY_CACHE_TTL_SECONDS = 1800;
 * Returns the current shared summary cache epoch token stored in ScriptCache.
 */
 function getSummaryCacheEpoch() {
-  if (typeof _cache !== "undefined" && _cache && _cache.summaryEpoch) return _cache.summaryEpoch;
+  if (typeof executionCache !== "undefined" && executionCache && executionCache.summaryEpoch) return executionCache.summaryEpoch;
   try {
     const val = CacheService.getScriptCache().get("summary_cache_epoch");
     if (val) {
-      if (typeof _cache !== "undefined" && _cache) _cache.summaryEpoch = val;
+      if (typeof executionCache !== "undefined" && executionCache) executionCache.summaryEpoch = val;
       return val;
     }
   } catch (e) {}
@@ -1830,16 +1939,16 @@ function getSummaryCacheEpoch() {
 /**
 * Returns a cached summary JSON payload or computes and caches a fresh result.
 */
-function getOrComputeSummary(cacheKey, computeFn) {
-  const rawEpochKey = "v" + getSummaryCacheEpoch() + "_" + cacheKey;
+function getOrComputeSummary_(cacheKey, computeFn, refresh = false) {
+  const rawEpochKey = "v2_" + getSummaryCacheEpoch() + "_" + cacheKey;
   const fullKey = rawEpochKey.length > 220 ? ("h_" + computeSha256Hex(rawEpochKey)) : rawEpochKey;
-  if (typeof _cache !== "undefined" && _cache && _cache[fullKey]) {
-    return _cache[fullKey];
+  if (!refresh && executionCache[fullKey]) {
+    return executionCache[fullKey];
   }
   const sc = CacheService.getScriptCache();
   const uc = CacheService.getUserCache();
   try {
-    const cached = sc.get(fullKey) || uc.get(fullKey);
+    const cached = refresh ? null : sc.get(fullKey) || uc.get(fullKey);
     if (cached) {
       let val = cached;
       if (typeof cached === "string" && cached.indexOf('{"__wrappedJson":true,') === 0) {
@@ -1851,7 +1960,7 @@ function getOrComputeSummary(cacheKey, computeFn) {
       }
       const isEmptyCached = (val === null || val === undefined || val === "[]" || (Array.isArray(val) && val.length === 0));
       if (!isEmptyCached) {
-        if (typeof _cache !== "undefined" && _cache) _cache[fullKey] = val;
+        if (typeof executionCache !== "undefined" && executionCache) executionCache[fullKey] = val;
         return val;
       }
     }
@@ -1861,12 +1970,16 @@ function getOrComputeSummary(cacheKey, computeFn) {
   try {
     const isEmptyResult = (result === null || result === undefined || result === "[]" || (Array.isArray(result) && result.length === 0));
     if (!isEmptyResult) {
-      if (typeof _cache !== "undefined" && _cache) _cache[fullKey] = result;
+      if (typeof executionCache !== "undefined" && executionCache) executionCache[fullKey] = result;
       const serialized = (typeof result === "string") ? result : JSON.stringify({ __wrappedJson: true, data: result });
       if (serialized && serialized.length < 95000) {
         sc.put(fullKey, serialized, SUMMARY_CACHE_TTL_SECONDS);
         uc.put(fullKey, serialized, SUMMARY_CACHE_TTL_SECONDS);
       }
+    } else if (refresh) {
+      delete executionCache[fullKey];
+      sc.remove(fullKey);
+      uc.remove(fullKey);
     }
   } catch (e) {}
   return result;
@@ -1875,22 +1988,22 @@ function getOrComputeSummary(cacheKey, computeFn) {
 /**
 * Clears execution, ScriptCache, and UserCache summary keys by bumping the cache epoch after mutations.
 */
-function invalidateSummaryCache() {
+function invalidateSummaryCache_() {
   try {
     const nextEpoch = String(Date.now());
     try {
       CacheService.getScriptCache().put("summary_cache_epoch", nextEpoch, 21600);
     } catch (scErr) {}
-    if (typeof _cache !== "undefined" && _cache) {
-      const preserveConfig = _cache.appDetailsConfig;
-      const preserveSpreadsheet = _cache.masterSpreadsheet;
-      const preserveUsersData = _cache.usersSheetData;
-      const preserveFinWb = _cache.spreadsheet;
-      const preserveGoldWb = _cache.goldWorkbook;
-      const preserveCerWb = _cache.ceremonialWorkbook;
-      const preserveTasksWb = _cache.tasksWorkbook;
-      const preserveUsersWb = _cache.usersWorkbook;
-      _cache = {
+    if (typeof executionCache !== "undefined" && executionCache) {
+      const preserveConfig = executionCache.appDetailsConfig;
+      const preserveSpreadsheet = executionCache.masterSpreadsheet;
+      const preserveUsersData = executionCache.usersSheetData;
+      const preserveFinWb = executionCache.spreadsheet;
+      const preserveGoldWb = executionCache.goldWorkbook;
+      const preserveCerWb = executionCache.ceremonialWorkbook;
+      const preserveTasksWb = executionCache.tasksWorkbook;
+      const preserveUsersWb = executionCache.usersWorkbook;
+      executionCache = {
         appDetailsConfig: preserveConfig,
         masterSpreadsheet: preserveSpreadsheet,
         usersSheetData: preserveUsersData,
@@ -1904,7 +2017,7 @@ function invalidateSummaryCache() {
     }
     const userEmail = extractCleanEmail(
     String(
-    getLoggedInUserEmail() ||
+    backendServices.getLoggedInUserEmail() ||
     PropertiesService.getUserProperties().getProperty("activeUserEmail") ||
     ""
     ).trim()
@@ -1976,9 +2089,9 @@ function openWorkbookViaCacheOrDrive(cachePropKey, candidateNames, requiredSheet
 /**
 * Returns and caches the list of sheets in the primary finance workbook.
 */
-function getWorkbook() {
-  return _cache.workbook || (_cache.workbook = getSpreadsheet().getSheets());
-}
+backendServices.getWorkbook = function getWorkbook() {
+  return executionCache.workbook || (executionCache.workbook = backendServices.getSpreadsheet().getSheets());
+};
 
 const FIN_TABS = {
   PARTIES: "Parties",
@@ -1989,90 +2102,117 @@ const FIN_TABS = {
 
 const FIN_HEADERS = {
   Parties: [
-    "PartyId", "SheetName", "OwnerEmail", "LivingArea",
-    "ContactNumber", "Email", "InterestType", "IsAuctionChit", "CommissionPct",
-    "Status", "ClosedDate", "ClosureApproved"
+    "Party Id", "Sheet Name", "Owner Email", "Living Area",
+    "Contact Number", "Email", "Interest Type", "Is Auction Chit",
+    "Total Chit Terms", "Commission Pct", "Description",
+    "Status", "Closed Date", "Closure Approved", "Non Auction Id"
   ],
   MonthlyLedger: [
-    "PartyId", "Year", "Month", "TransactionDate", "Principal", "InterestRate",
-    "ExpectedInterest", "PreviousMonthBalance", "AmountReceived",
-    "ChitTerm", "ChitType", "ChitAmount", "CurrentBalance", "PrevBalManualOverride"
+    "Party Id", "Year", "Month", "Transaction Date", "Principal", "Interest Rate",
+    "Expected Interest", "Previous Month Balance", "Prev Bal Manual Override", "Amount Received",
+    "Chit Term", "Chit Type", "Chit Amount", "Current Balance"
   ],
   ChitOverview: [
-    "PartyId", "SheetName", "ChitValue",
-    ...Array.from({ length: 20 }, (_, i) => `Term${i + 1}`)
+    "Party Id", "Sheet Name", "Chit Value",
+    ...Array.from({ length: 20 }, (_, i) => `Term ${i + 1}`)
   ],
   NonAuctionChits: [
-    "Organiser", "ChitValue",
-    ...Array.from({ length: 20 }, (_, i) => `Term${i + 1}`)
+    "Non Auction Id", "Organiser", "Chit Value",
+    ...Array.from({ length: 20 }, (_, i) => `Term ${i + 1}`)
   ]
 };
 
 /**
 * Decrypts a Users sheet data matrix (preserving header row, UUID salt, and PIN hash columns).
 */
-function decryptUsersMatrix(vals) {
+backendServices.readSharedUserIdentity = function readSharedUserIdentity(value) {
+  const text = String(value ?? "");
+  if (!text.startsWith("shared:")) return null;
+  const identity = JSON.parse(backendServices.decryptValue(text.slice(7)));
+  if (!identity.salt || !backendServices.isValidMailbox(identity.email)) throw new Error("Invalid shared account identity.");
+  return identity;
+};
+
+backendServices.encodeSharedUserIdentity = function encodeSharedUserIdentity(salt, email) {
+  return "shared:" + backendServices.encryptValue(JSON.stringify({ salt, email }));
+};
+
+backendServices.readUserIdentityEmail = function readUserIdentityEmail(row, cols) {
+  return backendServices.readSharedUserIdentity(row[cols.uuidCol])?.email ||
+    extractCleanEmail(backendServices.decryptValue(row[cols.emailCol]));
+};
+
+backendServices.decryptUsersMatrix = function decryptUsersMatrix(vals) {
   if (!vals || vals.length <= 1) return vals || [];
   const cols = getUsersColumnIndices(vals[0] || []);
+  const needsSharedView = cols.sharedInternalEmailCol < 0 && vals.slice(1).some(row => String(row[cols.uuidCol] ?? "").startsWith("shared:"));
+  const sharedCol = needsSharedView ? vals[0].length : cols.sharedInternalEmailCol;
   return vals.map((row, idx) => {
-    if (idx === 0) return row.slice();
-    return row.map((cell, cIdx) => {
+    if (idx === 0) return needsSharedView ? [...row, "Shared Internal Email"] : row.slice();
+    const clean = row.map((cell, cIdx) => {
       if (cIdx === cols.uuidCol || cIdx === cols.pinCol) return cell;
       if (cell instanceof Date) return cell;
       const s = String(cell !== undefined && cell !== null ? cell : "");
-      if (s.startsWith("ENC_")) return decryptValue(s);
+      if (s.startsWith("ENC_")) return backendServices.decryptValue(s);
       return cell;
     });
+    const identity = backendServices.readSharedUserIdentity(row[cols.uuidCol]);
+    if (identity) {
+      clean[sharedCol] = clean[cols.emailCol];
+      clean[cols.emailCol] = identity.email;
+      clean[cols.uuidCol] = identity.salt;
+    }
+    return clean;
   });
-}
+};
 
 /**
 * Returns cached decrypted rows from the Users sheet for the current execution.
 */
-function getAllUsersSheetData() {
-  if (_cache.allUsersSheetData) return _cache.allUsersSheetData;
+backendServices.getAllUsersSheetData = function getAllUsersSheetData() {
+  if (executionCache.allUsersSheetData) return executionCache.allUsersSheetData;
   try {
-    const sheet = getUsersSheet();
-    const vals = sheet ? decryptUsersMatrix(sheet.getDataRange().getValues()) : [];
-    return (_cache.allUsersSheetData = vals);
+    const sheet = backendServices.getUsersSheet();
+    const vals = sheet ? backendServices.decryptUsersMatrix(sheet.getDataRange().getValues()) : [];
+    return (executionCache.allUsersSheetData = vals);
   } catch (e) {
     return [];
   }
-}
+};
 
 /**
 * Returns [Name, Email] pairs for all rows in the Users sheet using header-resolved column indices.
 */
-function getAllUserNameEmailPairs() {
-  const allUsers = getAllUsersSheetData();
+backendServices.getAllUserNameEmailPairs = function getAllUserNameEmailPairs() {
+  const allUsers = backendServices.getAllUsersSheetData();
   if (!allUsers || allUsers.length <= 1) return [];
   const cols = getUsersColumnIndices(allUsers[0] || []);
   return allUsers.slice(1).map((r) => [
     r[cols.nameCol] !== undefined ? r[cols.nameCol] : r[0],
     r[cols.emailCol] !== undefined ? r[cols.emailCol] : r[1]
   ]);
-}
+};
 
 /**
 * Looks up a user's display name by email address with title-case fallback.
 */
-function getUserNameByEmail(email) {
+backendServices.getUserNameByEmail = function getUserNameByEmail(email) {
   if (!email) return "";
   const clean = String(email).trim().toLowerCase();
   try {
-    const pairs = getAllUserNameEmailPairs();
+    const pairs = backendServices.getAllUserNameEmailPairs();
     const match = pairs.find((r) => extractCleanEmail(r[1]) === clean || String(r[1] || "").trim().toLowerCase() === clean);
     if (match && match[0]) return String(match[0]).trim();
   } catch (e) {}
   return clean.split("@")[0].replace(/[._-]/g, " ").replace(/\b\w/g, (l) => l.toUpperCase());
-}
+};
 
 /**
 * Returns the server-authenticated email from UserProperties or Google Session (never trusts arbitrary client input).
 */
-function getActiveOrLoggedInEmail(verifiedEmail) {
-  if (verifiedEmail && String(verifiedEmail).includes(".") && verifyAuthSession(verifiedEmail)) {
-    return verifyAuthSession(verifiedEmail).email;
+backendServices.getActiveOrLoggedInEmail = function getActiveOrLoggedInEmail(verifiedEmail) {
+  if (verifiedEmail && String(verifiedEmail).includes(".") && backendServices.verifyAuthSession(verifiedEmail)) {
+    return backendServices.verifyAuthSession(verifiedEmail).email;
   }
   try {
     const activeEmail = PropertiesService.getUserProperties().getProperty("activeUserEmail");
@@ -2087,40 +2227,40 @@ function getActiveOrLoggedInEmail(verifiedEmail) {
     }
   } catch (e) {}
   return "";
-}
+};
 
 /**
 * Returns the active or logged in user email.
 */
-function getLoggedInUserEmail() {
-  return getActiveOrLoggedInEmail();
-}
+backendServices.getLoggedInUserEmail = function getLoggedInUserEmail() {
+  return backendServices.getActiveOrLoggedInEmail();
+};
 
 /**
 * Checks if the user has an active privileged role (Admin or Manager).
 */
-function isPrivilegedUserRole(email) {
-  const role = getUserRole(email);
+backendServices.isPrivilegedUserRole = function isPrivilegedUserRole(email) {
+  const role = backendServices.getUserRole(email);
   return role === "manager" || role === "admin";
-}
+};
 
 /**
 * Checks if the user has an active Admin role.
 */
-function isAdminUserRole(email) {
-  return getUserRole(email) === "admin";
-}
+backendServices.isAdminUserRole = function isAdminUserRole(email) {
+  return backendServices.getUserRole(email) === "admin";
+};
 
 /**
 * Returns the normalized active user role ('admin', 'manager', or 'user').
 */
-function getUserRole(email) {
+backendServices.getUserRole = function getUserRole(email) {
   const targetEmail = email && String(email).includes("@")
   ? extractCleanEmail(email)
-  : getActiveOrLoggedInEmail(email);
+  : backendServices.getActiveOrLoggedInEmail(email);
   if (!targetEmail) return "user";
   try {
-    const allUsersFull = getAllUsersSheetData();
+    const allUsersFull = backendServices.getAllUsersSheetData();
     if (!allUsersFull || allUsersFull.length <= 1) return "user";
     const cols = getUsersColumnIndices(allUsersFull[0] || []);
     const allUsers = allUsersFull.slice(1);
@@ -2134,16 +2274,16 @@ function getUserRole(email) {
   } catch (e) {
     return "user";
   }
-}
+};
 
 /**
 * Finds a populated Users sheet row by email, full name, or unambiguous pure name.
 */
-function findUserRowByIdentifier(emailOrName) {
+backendServices.findUserRowByIdentifier = function findUserRowByIdentifier(emailOrName) {
   if (!emailOrName) return null;
-  const allUsers = getAllUsersSheetData();
+  const allUsers = backendServices.getAllUsersSheetData();
   if (!allUsers || allUsers.length <= 1) return null;
-  const headers = (allUsers[0] || []).map((h) => String(h || "").trim().toLowerCase());
+  const headers = allUsers[0] || [];
   const cols = getUsersColumnIndices(headers);
   const rows = allUsers.slice(1);
   const cleanTarget = extractCleanEmail(emailOrName) || String(emailOrName).trim().toLowerCase();
@@ -2157,37 +2297,62 @@ function findUserRowByIdentifier(emailOrName) {
     (cleanTarget && uName === cleanTarget) ||
     (cleanName && uPureName === cleanName);
   });
-  if (exact) return { row: exact, cols: cols };
+  if (exact) return { row: exact, cols: cols, rowIndex: allUsers.indexOf(exact) };
 
   if (cleanName && cleanName.length >= 2) {
     const prefixMatches = rows.filter((r) => {
       const uPureName = String(r[cols.nameCol] || "").split("(")[0].trim().toLowerCase();
       return uPureName && (uPureName.startsWith(cleanName + " ") || cleanName.startsWith(uPureName + " "));
     });
-    if (prefixMatches.length === 1) return { row: prefixMatches[0], cols: cols };
+    if (prefixMatches.length === 1) return { row: prefixMatches[0], cols: cols, rowIndex: allUsers.indexOf(prefixMatches[0]) };
   }
   return null;
-}
+};
 
 const PORTAL_MODULES_CANONICAL = ["Plan My Day", "Finance", "Gold", "Event"];
 
 /**
 * Resolves semantic column indices in the Users sheet header row with safe defaults. Resolves column indices by Users sheet header name (A..N).
 */
+backendServices.normalizeUserColumnHeader = function normalizeUserColumnHeader(header) {
+  return String(header || "").normalize("NFKC").replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+};
+
+backendServices.isMonetaryBillHeader = function isMonetaryBillHeader(header) {
+  return /^(?:(?:pending |outstanding |due )?bill amount(?: (?:due|inr|rs|in rupees|rupees|in inr))?|outstanding (?:amount|balance)|amount due)$/.test(backendServices.normalizeUserColumnHeader(header));
+};
+
+backendServices.findBillAmountColumn = function findBillAmountColumn(headers) {
+  const names = headers.map(backendServices.normalizeUserColumnHeader);
+  const canonical = names.flatMap((name, index) => name === "bill amount" ? [index] : []);
+  if (canonical.length) return canonical.length === 1 ? canonical[0] : -1;
+  const aliases = /^(?:(?:pending |outstanding |due )?bill amount(?: (?:due|inr|rs|in rupees|rupees|in inr))?|(?:mark )?bill (?:as )?paid(?: (?:yes no|yes or no|y n|status))?|bill (?:payment(?: status)?|outstanding)|outstanding (?:bill|amount|balance)|amount due)$/;
+  const matches = names.flatMap((name, index) => aliases.test(name) ? [index] : []);
+  return matches.length === 1 ? matches[0] : -1;
+};
+
 function getUsersColumnIndices(headers) {
-  const hList = Array.isArray(headers) ? headers.map((h) => String(h || "").trim().toLowerCase()) : [];
+  const hList = Array.isArray(headers) ? headers.map(backendServices.normalizeUserColumnHeader) : [];
+  const billIndex = backendServices.findBillAmountColumn(Array.isArray(headers) ? headers : []);
   const findCol = (pred, fallback) => {
     const idx = hList.findIndex(pred);
     return idx !== -1 ? idx : fallback;
   };
+  const isAttemptHeader = h => /(?:failed|invalid|unsuccessful|incorrect)/.test(h) && /(?:attempt|login|count|tries)/.test(h) || /^(?:login|pin) (?:attempts|attempt count|tries)$/.test(h);
+  const pinChangedAt = findCol(h => h.includes("pin") && (h.includes("chang") || h.includes("date") || h.includes("update") || h.includes("time")), -1);
   return {
+    sharedInternalEmailCol: findCol(h => h === "shared internal email", -1),
+    oldPinsCol: findCol(h => /^(?:old pins?|pin history|previous pins?)$/.test(h), -1),
+    failedLoginCol: findCol(isAttemptHeader, pinChangedAt === 11 && !hList[12] ? 12 : -1),
+    needsFailedLoginHeader: pinChangedAt === 11 && !hList[12] && !hList.some(isAttemptHeader),
     nameCol: findCol((h) => h === "name" || h === "full name" || h === "user name" || h === "username" || h.includes("member name"), 0),
-    emailCol: findCol((h) => h === "email" || h === "e-mail" || h === "email id" || h === "email address" || h === "user email" || h === "mail", 1),
+    emailCol: findCol((h) => h === "email" || h === "e mail" || h === "email id" || h === "email address" || h === "user email" || h === "mail", 1),
     statusCol: findCol((h) => h === "status" || h.includes("account status"), 2),
     roleCol: findCol((h) => h === "role" || h.includes("user role"), 3),
-    moduleAccessCol: findCol((h) => h === "access to" || h.includes("access to") || h.includes("accessible tab") || h.includes("portal module") || h.includes("allowed module") || h === "modules" || h === "tabs", 4),
-    pendingModulesCol: findCol((h) => h === "requested modules" || h.includes("requested module") || h.includes("pending module") || h.includes("requested access"), 5),
-    billPaidCol: findCol((h) => h.includes("bill paid") || h.includes("mark bill"), 6),
+    moduleAccessCol: findCol((h) => h === "current access" || h === "access to" || h.includes("access to") || h.includes("accessible tab") || h.includes("portal module") || h.includes("allowed module") || h === "modules" || h === "tabs", 4),
+    pendingModulesCol: findCol((h) => h === "changed modules" || h === "new access requested" || h === "requested modules" || h.includes("requested module") || h.includes("pending module") || h.includes("requested access"), 5),
+    billPaidCol: billIndex < 0 ? 6 : billIndex,
     internalEmployeeCol: findCol((h) => h.includes("internal employee") || h.includes("internal emp"), 7),
     lastLoginCol: findCol((h) => h.includes("last log") || h.includes("last login") || h.includes("last sign"), 8),
     dobCol: findCol((h) => h === "dob" || h.includes("date of birth") || h.includes("birth"), 9),
@@ -2195,22 +2360,36 @@ function getUsersColumnIndices(headers) {
     managersCol: findCol((h) => h === "managers" || h === "assigned managers" || (h.includes("manager") && (h.includes("view") || h.includes("data") || h.includes("consent") || h.includes("list"))), 11),
     managerViewCol: findCol((h) => h === "managers" || h === "assigned managers" || (h.includes("manager") && (h.includes("view") || h.includes("data") || h.includes("consent") || h.includes("list"))), 11),
     uuidCol: findCol((h) => h.includes("uuid") || h.includes("uid") || h === "id" || h.includes("salt"), 12),
-    pinCol: findCol((h) => (h.includes("pin") || h.includes("password")) && !h.includes("date") && !h.includes("change") && !h.includes("update") && !h.includes("modified") && !h.includes("expiry"), 13)
+    pinCol: findCol((h) => !/^(?:old pins?|pin history|previous pins?)$/.test(h) && !isAttemptHeader(h) && (h.includes("pin") || h.includes("password")) && !h.includes("date") && !h.includes("change") && !h.includes("update") && !h.includes("modified") && !h.includes("expiry"), 13)
   };
 }
+
+backendServices.inactiveAccountColumns = function inactiveAccountColumns(cols, width) {
+  return [...new Set([cols.pinCol, cols.oldPinsCol, cols.pinDateCol, cols.lastLoginCol, cols.pendingModulesCol])]
+    .filter(index => Number.isInteger(index) && index >= 0 && index < width);
+};
+
+backendServices.clearInactiveAccountFields = function clearInactiveAccountFields(sheet, rowNumber, cols, width) {
+  for (const index of backendServices.inactiveAccountColumns(cols, width)) {
+    sheet.getRange(rowNumber, index + 1).setValue("");
+  }
+  executionCache.allUsersSheetData = null;
+};
 
 /**
 * Normalizes semicolon/comma lists or arrays of module selections into canonical portal tab names.
 */
 function normalizePortalModules(rawInput) {
   if (!rawInput) return [];
-  const tokens = Array.isArray(rawInput)
-  ? rawInput
-  : String(rawInput).split(/[;,|\n]+/);
+  let input = rawInput;
+  if (typeof input === "string" && /^[\s]*[\[{]/.test(input)) {
+    try { input = JSON.parse(input); } catch (err) { return []; }
+  }
+  const tokens = Array.isArray(input) ? input : (typeof input === "object" ? Object.keys(input || {}) : String(input).split(/[;,|\n]+/));
   const matched = new Set();
   tokens.forEach((tok) => {
-    const clean = String(tok || "").trim().toLowerCase();
-    if (!clean) return;
+    const clean = String(typeof tok === "object" && tok ? tok.name || tok.app || tok.key || "" : tok || "").trim().toLowerCase();
+    if (!clean || clean.startsWith("email:")) return;
     if (clean === "plan my day" || clean === "tasks" || clean === "plan" || clean.includes("plan my day")) {
       matched.add("Plan My Day");
     } else if (clean === "finance" || clean === "interestandchit" || clean.includes("interest") || clean.includes("chit") || clean.includes("finance")) {
@@ -2227,16 +2406,119 @@ function normalizePortalModules(rawInput) {
 /**
 * Formats normalized portal modules as a semicolon-delimited string.
 */
+backendServices.normalizeCurrentAccess = function normalizeCurrentAccess(value) {
+  let tokens = value;
+  if (typeof value === "string" && /^\s*\[/.test(value)) {
+    try { tokens = JSON.parse(value); } catch (error) { return []; }
+  }
+  if (!Array.isArray(tokens)) tokens = String(tokens || "").split(/[;,|\n]+/);
+  const subscriptions = new Set();
+  for (const item of tokens) {
+    const key = String(typeof item === "object" && item ? item.name || item.key || "" : item || "").trim().toLowerCase();
+    if (/^email:(?:[a-z0-9_.!~*'()-]|%[0-9a-f]{2})+$/.test(key)) subscriptions.add(key);
+  }
+  return [...normalizePortalModules(value), ...[...subscriptions].sort()];
+};
+
+backendServices.getEmailAccessOptions = function getEmailAccessOptions(raw) {
+  if (!raw) return [];
+  let entries;
+  try { entries = Array.isArray(raw) ? raw : JSON.parse(raw); } catch (error) { return []; }
+  if (!Array.isArray(entries)) return [];
+  const choices = new Map();
+  for (const item of entries) {
+    const name = String(item?.role || item?.key || "").trim();
+    const cents = backendServices.billCents(item?.price ?? item?.name ?? item?.value);
+    if (!name || name.length > 120 || /[@\r\n<>]|https?:|www\./i.test(name) || cents === null) continue;
+    const key = "email:" + encodeURIComponent(name.toLowerCase()).toLowerCase();
+    if (!choices.has(key)) choices.set(key, { key, name, price: cents / 100 });
+  }
+  return [...choices.values()];
+};
+
+backendServices.getConfiguredEmailAccess = function getConfiguredEmailAccess(config = backendServices.getAppDetailsConfig()) {
+  const key = Object.keys(config || {}).find(name => name.toLowerCase() === "emaillist");
+  return backendServices.getEmailAccessOptions(key ? config[key] : null);
+};
+
+backendServices.normalizeSelectableAccess = function normalizeSelectableAccess(value) {
+  const access = backendServices.normalizeCurrentAccess(value);
+  const subscriptions = access.filter(key => key.startsWith("email:"));
+  if (!subscriptions.length) return access;
+  const options = backendServices.getConfiguredEmailAccess();
+  const configured = new Set(options.map(option => option.key));
+  return subscriptions.every(key => configured.has(key)) ? access : null;
+};
+
+backendServices.getEmailSubscribers = function getEmailSubscribers(category, allowedEmails) {
+  const choices = backendServices.getEmailAccessOptions(backendServices.getRequiredAppDetail("emailList"));
+  const topic = category === "gmp" ? /\bgmp\b/i : /\b(?:gold|silver|sliver)\b/i;
+  const keys = new Set(choices.filter(choice => topic.test(choice.name)).map(choice => choice.key));
+  if (!keys.size) return [];
+  const rows = backendServices.getAllUsersSheetData();
+  const cols = getUsersColumnIndices(rows[0]);
+  const recipients = rows.slice(1).flatMap(row => {
+    const email = extractCleanEmail(row[cols.emailCol]);
+    if (!backendServices.isValidMailbox(email) || !backendServices.isActiveAccount(row[cols.statusCol]) ||
+      (allowedEmails && !allowedEmails.has(email))) return [];
+    return backendServices.normalizeCurrentAccess(row[cols.moduleAccessCol]).some(key => keys.has(key)) ? [email] : [];
+  });
+  return [...new Set(recipients)];
+};
+
+backendServices.describeCurrentAccess = function describeCurrentAccess(raw, options) {
+  const names = new Map(options.map(option => [option.key, option.name]));
+  return backendServices.normalizeCurrentAccess(raw)
+    .map(key => key.startsWith("email:") ? names.get(key) : key).filter(Boolean).join(", ");
+};
+
+backendServices.encodeCurrentAccess = function encodeCurrentAccess(value) {
+  return backendServices.encryptValue(JSON.stringify(backendServices.normalizeCurrentAccess(value).map(name => ({ name }))));
+};
+
+backendServices.encodeAccessRequest = function encodeAccessRequest(current, wanted) {
+  const before = backendServices.normalizeCurrentAccess(current);
+  const after = backendServices.normalizeCurrentAccess(wanted);
+  return backendServices.encryptValue(JSON.stringify({ added: after.filter(name => !before.includes(name)), removed: before.filter(name => !after.includes(name)) }));
+};
+
+backendServices.requestedAccess = function requestedAccess(current, request) {
+  if (request && /^\s*\{/.test(String(request))) {
+    try {
+      const delta = JSON.parse(String(request));
+      if (Array.isArray(delta.added) && Array.isArray(delta.removed)) {
+        const removed = backendServices.normalizeCurrentAccess(delta.removed);
+        return backendServices.normalizeCurrentAccess([...backendServices.normalizeCurrentAccess(current).filter(name => !removed.includes(name)), ...backendServices.normalizeCurrentAccess(delta.added)]);
+      }
+    } catch (error) {}
+  }
+  return backendServices.normalizeCurrentAccess(request);
+};
+
 function formatPortalModules(rawInput) {
-  return normalizePortalModules(rawInput).join(";");
+  return backendServices.normalizeCurrentAccess(rawInput).join(";");
 }
+
+backendServices.describeAccessChange = function describeAccessChange(previous, next) {
+  const emailOptions = backendServices.getConfiguredEmailAccess();
+  return {
+    field: "Current Access",
+    oldVal: backendServices.describeCurrentAccess(previous, emailOptions) || "-",
+    newVal: backendServices.describeCurrentAccess(next, emailOptions) || "-"
+  };
+};
+
+backendServices.getRemovedDataApps = function getRemovedDataApps(previous, next) {
+  const granted = new Set(normalizePortalModules(next));
+  return normalizePortalModules(previous).filter(app => !granted.has(app));
+};
 
 /**
 * Returns active Administrator email addresses for private admin-only lifecycle notifications.
 */
-function getActiveAdminEmails() {
+backendServices.getActiveAdminEmails = function getActiveAdminEmails() {
   try {
-    const allUsers = getAllUsersSheetData();
+    const allUsers = backendServices.getAllUsersSheetData();
     if (!allUsers || allUsers.length <= 1) return [];
     const cols = getUsersColumnIndices((allUsers[0] || []).map((h) => String(h || "").trim().toLowerCase()));
     return [...new Set(
@@ -2248,40 +2530,83 @@ function getActiveAdminEmails() {
   } catch (e) {
     return [];
   }
-}
+};
 
 /**
 * Returns active Manager emails from the Users sheet (falls back to active Admins if no Managers exist).
 */
-function getActiveManagerEmails() {
-  const mgrs = getAllActiveManagerEmails_();
-  return mgrs.length > 0 ? mgrs : getActiveAdminEmails();
-}
+backendServices.getActiveManagerEmails = function getActiveManagerEmails() {
+  const mgrs = backendServices.getAllActiveManagerEmails();
+  return mgrs.length > 0 ? mgrs : backendServices.getActiveAdminEmails();
+};
 
 /**
 * Returns the Users directory sheet from the operational workbook.
 */
-function getUsersSheet() {
-  if (_cache.usersSheet) return _cache.usersSheet;
+backendServices.getUsersSheet = function getUsersSheet() {
+  if (executionCache.usersSheet) return executionCache.usersSheet;
   try {
-    const wb = getUsersWorkbook();
+    const wb = backendServices.getUsersWorkbook();
     if (wb) {
       const sheet = findSheetByNames(wb, USERS_SHEET_CANDIDATES);
-      if (sheet) return (_cache.usersSheet = sheet);
+      if (sheet) return (executionCache.usersSheet = sheet);
     }
   } catch (e) {}
   try {
     const active = SpreadsheetApp.getActiveSpreadsheet();
     const sheet = findSheetByNames(active, USERS_SHEET_CANDIDATES);
-    if (sheet) return (_cache.usersSheet = sheet);
+    if (sheet) return (executionCache.usersSheet = sheet);
   } catch (e3) {}
   return null;
-}
+};
 
 /**
 * Sends a birthday wish immediately via sendDailyBirthdayGreetings if an updated DOB matches today.
 */
-function triggerBirthdayWishIfDobIsToday_(dobVal, userEmail) {
+function formatDateToYYYYMMDD(value) {
+  if (!value) return "";
+  if (value instanceof Date) {
+    return isNaN(value.getTime()) ? "" : formatDateIST(value, "yyyy-MM-dd");
+  }
+  const s = String(value).trim();
+  if (!s) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const isoPrefix = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (isoPrefix) {
+    return `${isoPrefix[1]}-${String(isoPrefix[2]).padStart(2, "0")}-${String(isoPrefix[3]).padStart(2, "0")}`;
+  }
+  const slashMatch = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (slashMatch) {
+    const p1 = Number(slashMatch[1]), p2 = Number(slashMatch[2]), yr = Number(slashMatch[3]);
+    const d = p2 > 12 ? new Date(yr, p1 - 1, p2) : new Date(yr, p2 - 1, p1);
+    return isNaN(d.getTime()) ? "" : formatDateIST(d, "yyyy-MM-dd");
+  }
+  const parsed = new Date(s);
+  return isNaN(parsed.getTime()) ? "" : formatDateIST(parsed, "yyyy-MM-dd");
+}
+
+function getActiveManagersList(authToken) {
+  const session = requireAuthSession(authToken, { requirePrivileged: true });
+  if (!session) return JSON.stringify([]);
+  const usersSheet = backendServices.getUsersSheet();
+  const allUsers = backendServices.decryptUsersMatrix(usersSheet.getDataRange().getValues());
+  const cols = getUsersColumnIndices(allUsers[0] || []);
+  const out = [];
+  const seen = new Set();
+  for (let i = 1; i < allUsers.length; i++) {
+    const r = allUsers[i];
+    const em = extractCleanEmail(r[cols.emailCol]) || String(r[cols.emailCol] || "").trim().toLowerCase();
+    const role = String(r[cols.roleCol] || "").trim().toLowerCase();
+    const st = String(r[cols.statusCol] || "").trim().toLowerCase();
+    const name = String(r[cols.nameCol] || "").trim();
+    if (!em || seen.has(em) || role !== "manager" || st !== "active") continue;
+    seen.add(em);
+    out.push({ name: `${name || em.split("@")[0]} (${em})`, email: em, role: "manager", status: "active" });
+  }
+  return JSON.stringify(out);
+}
+
+backendServices.triggerBirthdayWishIfDobIsToday = function triggerBirthdayWishIfDobIsToday(dobVal, userEmail) {
   try {
     const cleanEmail = extractCleanEmail(userEmail);
     if (!dobVal || !cleanEmail) return;
@@ -2304,38 +2629,42 @@ function triggerBirthdayWishIfDobIsToday_(dobVal, userEmail) {
       }
     }
     if (isToday) {
-      sendDailyBirthdayGreetings(false, cleanEmail);
+      backendServices.sendDailyBirthdayGreetings(false, cleanEmail);
     }
   } catch (e) {}
-}
+};
 
 /**
 * Returns active/filtered user list for the "Send Email to Users" trigger modal.
 */
-function getUsersDirectoryForEmail(authToken) {
+function getUsersDirectoryForEmail(authToken, purpose = "compose") {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
   if (!session) return [];
-  const allUsers = getAllUsersSheetData();
+  const allUsers = backendServices.getAllUsersSheetData();
   if (!allUsers || allUsers.length <= 1) return [];
   const cols = getUsersColumnIndices(allUsers[0] || []);
-  const mgrTeam = session.roleLower === "manager" ? getManagerTeamEmailsSet_(session.email) : null;
+  const emailOptions = backendServices.getConfiguredEmailAccess();
   const mCol = cols.managersCol !== undefined ? cols.managersCol : cols.managerViewCol;
+  const requester = session.email.toLowerCase();
+  const inactiveCleanup = purpose === "inactiveCleanup";
   return allUsers.slice(1)
     .map((r) => {
       const email = extractCleanEmail(r[cols.emailCol]);
-      if (!email || email.toLowerCase() === session.email.toLowerCase()) return null;
-      if (mgrTeam && !mgrTeam.has(email.toLowerCase())) return null;
+      if (!backendServices.isValidMailbox(email) || email === requester ||
+          !backendServices.parseUserManagers(r[mCol]).includes(requester)) return null;
+      if (inactiveCleanup && String(r[cols.statusCol] || "").trim().toLowerCase() !== "inactive") return null;
+      if (inactiveCleanup) return { name: String(r[cols.nameCol] || email).split("(")[0].trim(), email, status: "Inactive" };
       return {
         name: String(r[cols.nameCol] || email).split("(")[0].trim(),
         email,
         status: String(r[cols.statusCol] || "").trim() || "Unknown",
         role: String(r[cols.roleCol] || "User").trim(),
-        managers: parseUserManagers_(r[mCol]).join(", "),
-        dob: r[cols.dobCol] ? (r[cols.dobCol] instanceof Date ? formatDateIST(r[cols.dobCol], "yyyy-MM-dd") : String(decryptValue(r[cols.dobCol]) || r[cols.dobCol]).slice(0, 10)) : "",
+        managers: backendServices.parseUserManagers(r[mCol]).join(", "),
+        dob: r[cols.dobCol] ? (r[cols.dobCol] instanceof Date ? formatDateIST(r[cols.dobCol], "yyyy-MM-dd") : String(backendServices.decryptValue(r[cols.dobCol]) || r[cols.dobCol]).slice(0, 10)) : "",
         pinChangedOn: r[cols.pinDateCol] ? (r[cols.pinDateCol] instanceof Date ? formatDateIST(r[cols.pinDateCol], "yyyy-MM-dd") : String(r[cols.pinDateCol]).slice(0, 10)) : "",
         lastLogin: r[cols.lastLoginCol] ? (r[cols.lastLoginCol] instanceof Date ? formatDateIST(r[cols.lastLoginCol], "yyyy-MM-dd") : String(r[cols.lastLoginCol]).slice(0, 10)) : "",
-        accessibleTabs: formatPortalModules(r[cols.moduleAccessCol]).split(";").filter(Boolean).join(", "),
-        billPaid: isTruthyUserFlag(r[cols.billPaidCol]) ? "Yes" : "No",
+        accessibleTabs: backendServices.describeCurrentAccess(r[cols.moduleAccessCol], emailOptions),
+        billAmount: r[cols.billPaidCol] === "" || r[cols.billPaidCol] == null ? "" : backendServices.readBillAmount(r[cols.billPaidCol]).cents / 100,
         internalEmployee: isTruthyUserFlag(r[cols.internalEmployeeCol]) ? "Yes" : "No"
       };
     })
@@ -2350,14 +2679,14 @@ function doGet(e) {
   if (e && e.parameter && (e.parameter.action === "approve_user" || e.parameter.approveUser)) {
     const targetEmail = e.parameter.email || e.parameter.approveUser;
     const approvalToken = e.parameter.token || "";
-    const isTokenValid = verifyActionToken("approve_user", targetEmail, approvalToken);
+    const isTokenValid = backendServices.verifyActionToken("approve_user", targetEmail, approvalToken);
     const approveResult = isTokenValid
-    ? approveUserDirectInternal(targetEmail)
-    : "Error - Unauthorized or expired approval link. Please log in as an administrator to approve users.";
+    ? backendServices.approveUserDirectInternal(targetEmail)
+    : "Error - Unauthorized or expired approval link. Please sign in as a manager to approve users.";
     const isSuccess = String(approveResult).toLowerCase().includes("success");
     const portalUrl = getDynamicPortalUrl();
     const appTitle = getDynamicAppTitle();
-    const appLogoUrl = normalizeAppLogoUrl(getAppDetailsConfig().appLogoUrl || "");
+    const logoUrl = backendServices.normalizeAppLogoUrl(getAppConfigValue(backendServices.getAppDetailsConfig(), ["appLogoUrl"]));
     const approvalOut = HtmlService.createHtmlOutput(`
     <!DOCTYPE html>
     <html>
@@ -2365,16 +2694,16 @@ function doGet(e) {
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
       <title>${escapeHtml(appTitle)} - User Approval</title>
       <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0b1329; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
+        body { font-size: 12px; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; background: #0b1329; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
         .card { background: #111e38; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); padding: 36px 28px; max-width: 480px; width: 100%; text-align: center; border-top: 5px solid ${isSuccess ? '#10b981' : '#ef4444'}; }
-        h2 { margin-top: 0; font-size: 20px; font-weight: 700; color: #ffffff; }
-        p { color: #94a3b8; font-size: 14px; line-height: 1.6; margin: 12px 0 20px; }
-        .badge { display: inline-block; padding: 6px 14px; background: ${isSuccess ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)'}; color: ${isSuccess ? '#34d399' : '#f87171'}; border: 1px solid ${isSuccess ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}; border-radius: 20px; font-weight: 600; font-size: 13px; margin-bottom: 16px; }
-        .btn { display: inline-block; padding: 12px 28px; background: #6366f1; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 14px; transition: background 0.2s; }
-        .btn:hover { background: #4f46e5; }
+        h2 { margin-top: 0; font-size: 12px; font-weight: 700; color: #ffffff; }
+        p { color: #94a3b8; font-size: 12px; line-height: 1.6; margin: 12px 0 20px; }
+        .badge { display: inline-block; padding: 6px 14px; background: ${isSuccess ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)'}; color: ${isSuccess ? '#34d399' : '#f87171'}; border: 1px solid ${isSuccess ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}; border-radius: 20px; font-weight: 600; font-size: 12px; margin-bottom: 16px; }
+        .btn { display: inline-block; padding: 12px 28px; background: #7953a5; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 600; font-size: 12px; transition: background 0.2s; }
+        .btn:hover { background: #603884; }
       </style>
     </head>
-    <body>
+    <body style="font-size: 12px;">
       <div class="card">
         <h2>${isSuccess ? 'User Access Approved' : 'Approval Request Status'}</h2>
         <div class="badge">${escapeHtml(approveResult)}</div>
@@ -2384,25 +2713,23 @@ function doGet(e) {
       </body>
       </html>
       `)
-      .addMetaTag("viewport", "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover")
+      .addMetaTag("viewport", "width=device-width, initial-scale=1.0, viewport-fit=cover")
       .setTitle(appTitle + " - User Approval")
-      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
-      return applyFaviconSafely(approvalOut, appLogoUrl);
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
+      return backendServices.setPortalFavicon(approvalOut, logoUrl);
     }
 
       try {
-        const cachedAppDetails = getCachedAppDetailsConfigOnly();
+        const cachedAppDetails = backendServices.getCachedAppDetailsConfigOnly();
         if (!cachedAppDetails) {
           // Fast cold-start shell: return WebPage immediately without blocking on SpreadsheetApp/DriveApp; client fetches getPublicAppConfig() async.
           return HtmlService.createHtmlOutputFromFile("WebPage")
-          .addMetaTag("viewport", "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover")
-          .setTitle(getDynamicAppName())
-          .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+          .addMetaTag("viewport", "width=device-width, initial-scale=1.0, viewport-fit=cover")
+          .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
         }
 
         const publicCfg = buildPublicAppConfig(cachedAppDetails);
         const dynamicAppName = publicCfg.appName;
-        const dynamicAppVersion = publicCfg.appVersion;
         const dynamicAppTitle = publicCfg.appTitle;
 
         // Never expose internal spreadsheet URLs, Drive links, or private emails to unauthenticated pre-login HTML.
@@ -2422,10 +2749,10 @@ function doGet(e) {
         .replace(/"/g, "&quot;")
         .replace(/'/g, "&#39;");
 
-        const serverBrandVerHtml = dynamicAppVersion
-        ? ` <span class="brand-version app-version-display" style="font-size: inherit; font-weight: inherit; color: inherit; letter-spacing: inherit; background: transparent; margin: 0 !important; padding: 0 !important; display: inline !important; line-height: inherit !important;">(${escapeHtmlAttrText(dynamicAppVersion)})</span>`
-    : "";
-    const serverBrandInnerHtml = `<span class="app-name-display">${escapeHtmlAttrText(dynamicAppName)}</span>${serverBrandVerHtml}`;
+    const brandVersion = publicCfg.appVersion
+      ? `<span class="brand-version app-version-display">(${escapeHtmlAttrText(publicCfg.appVersion)})</span>`
+      : '<span class="brand-version app-version-display" hidden></span>';
+    const serverBrandInnerHtml = `<span class="app-name-display">${escapeHtmlAttrText(dynamicAppName)}</span>${brandVersion}`;
 
     const hydratedHtml = HtmlService.createHtmlOutputFromFile("WebPage").getContent()
     .replace(/<title>[\s\S]*?<\/title>/i, () => "<title>" + escapeHtmlAttrText(dynamicAppTitle) + "</title>")
@@ -2433,35 +2760,60 @@ function doGet(e) {
     .replace(/(<div id="server-app-config"[^>]*>)[\s\S]*?(<\/div>)/i, (_, a, b) => a + escapeHtmlAttrText(safeAppConfigJson) + b);
 
     const output = HtmlService.createHtmlOutput(hydratedHtml)
-    .addMetaTag("viewport", "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover")
+    .addMetaTag("viewport", "width=device-width, initial-scale=1.0, viewport-fit=cover")
     .setTitle(dynamicAppTitle)
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
-    return applyFaviconSafely(output, publicCfg.appLogoUrl);
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
+    return backendServices.setPortalFavicon(output,
+      backendServices.normalizeAppLogoUrl(getAppConfigValue(cachedAppDetails, ["appLogoUrl"])));
   } catch (err) {
     const safeMsg = escapeHtml(err && err.message ? err.message : err);
     return HtmlService.createHtmlOutput(
-    "<div style=\"font-family:'Segoe UI',Arial,sans-serif;font-size:13.5px;padding:30px;color:#d32f2f;background:#fff8f8;border:1px solid #ffcdd2;border-radius:8px;max-width:600px;margin:40px auto;\">" +
+    "<div style=\"font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif;font-size: 12px;padding:30px;color:#d32f2f;background:#fff8f8;border:1px solid #ffcdd2;border-radius:8px;max-width:600px;margin:40px auto;\">" +
     "<h2>Application Initialization Error</h2>" +
     "<p><b>Message:</b> " + safeMsg + "</p>" +
     "<p style='color:#555;'>Please ensure both WebPageAndTriggerHandler.gs and WebPage.html are saved and deployed as a New Deployment.</p>" +
     "</div>"
     )
     .setTitle(getDynamicAppTitle())
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
   }
 }
 
 /**
 * Registers a new user (or re-registers a closed/inactive user) with strict role/status validation.
 */
+backendServices.isManagedEmailAlias = function isManagedEmailAlias(email) {
+  return String(email || "").endsWith("@inactive.portal.invalid");
+};
+
+backendServices.checkManagedEmail = function checkManagedEmail(rows, cols, email, status, employee, exceptIndex = -1) {
+  const matches = rows.filter((row, index) => index > 0 && index !== exceptIndex &&
+    (extractCleanEmail(row[cols.emailCol]) === email || extractCleanEmail(row[cols.sharedInternalEmailCol]) === email));
+  if (!matches.length) return { shared: false };
+  if (!isTruthyUserFlag(employee) || String(status || "").trim().toLowerCase() !== "inactive" ||
+      matches.some(row => !isTruthyUserFlag(row[cols.internalEmployeeCol]))) {
+    return { error: "Error - Email address: A shared address requires an Inactive internal employee, and everyone using the address must be internal." };
+  }
+  return { shared: true };
+};
+
 function saveNewUser(data) {
-  return withScriptLock(() => {
+  const registration = withScriptLock(() => {
     const userData = JSON.parse(data);
     if (checkAndBlockMaliciousInput(userData, "saveNewUser", userData.email || "")) {
       return "Error - Security alert triggered. Request blocked.";
     }
     const callerSession = requireAuthSession(userData, { requirePrivileged: true });
-    const allUsers = decryptUsersMatrix(getUsersSheet().getDataRange().getValues());
+    if (!callerSession) {
+      const signupError = backendServices.getPublicSignupError(backendServices.getAppDetailsConfig());
+      if (signupError) return signupError;
+    }
+    if (!callerSession && userData.termsAccepted !== true) {
+      return "Error - Please accept the Privacy Policy and Terms & Conditions.";
+    }
+    const usersSheet = backendServices.getUsersSheet();
+    const rawUsers = usersSheet.getDataRange().getValues();
+    const allUsers = backendServices.decryptUsersMatrix(rawUsers);
     const cols = getUsersColumnIndices(allUsers[0] || []);
 
     let userName = sanitizeSheetInput(String(userData.name || "").trim());
@@ -2470,83 +2822,88 @@ function saveNewUser(data) {
     }
 
     const cleanPinStr = String(userData.pin || "").trim();
-    if (cleanPinStr) {
-      if (!/^\d+$/.test(cleanPinStr)) return "Error - PIN must contain numbers only.";
-      if (cleanPinStr.length < 4) return "Error - PIN must be at least 4 digits.";
-      if (cleanPinStr.length > 6) return "Error - PIN cannot exceed 6 digits.";
+    if (!callerSession || cleanPinStr) {
+      const pinErr = backendServices.validateStrongPin(cleanPinStr, { label: "PIN", dob: userData.dob });
+      if (pinErr) return pinErr;
     }
 
-    const cleanNewUserEmail = extractCleanEmail(userData.email);
-    if (!cleanNewUserEmail || !cleanNewUserEmail.includes("@")) {
+    const cleanNewUserEmail = String(userData.email || "").trim().toLowerCase();
+    if (!backendServices.isValidMailbox(cleanNewUserEmail)) {
       return "Error - Please enter a valid email address.";
     }
     const rawReferralEmail = String(userData.referralEmail || "").trim();
-    if (rawReferralEmail) {
-      const refParts = rawReferralEmail.split(",").map((s) => s.trim()).filter(Boolean);
-      if (refParts.length === 0 || refParts.some((e) => !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e))) {
-        return "Error - Please enter valid referral manager email address(es) separated by commas.";
-      }
+    const referralEmails = rawReferralEmail ? [...new Set(rawReferralEmail.split(",").map(email => email.trim().toLowerCase()))] : [];
+    if (referralEmails.some(email => !backendServices.isValidMailbox(email))) {
+      return "Error - Please enter valid referral manager email address(es) separated by commas.";
     }
     if (userData.dob && isFutureDateStringIST(userData.dob)) {
       return "Error - Date of Birth cannot be a future date.";
     }
 
+    const allActiveMgrs = backendServices.getAllActiveManagerEmails();
+    const requestedManagers = callerSession
+      ? backendServices.parseUserManagers(userData.managers ?? userData.managerView)
+      : (referralEmails.length ? referralEmails : allActiveMgrs.filter(email => email !== cleanNewUserEmail));
+    const managersList = requestedManagers.filter(email => email !== cleanNewUserEmail && allActiveMgrs.includes(email));
+    if (!callerSession && !referralEmails.length && !managersList.length) {
+      return "Error - Signup is temporarily unavailable because no manager is available to review your registration.";
+    }
+    if (!managersList.length || managersList.length !== requestedManagers.length) {
+      return "Error - Select at least one valid active manager for this user.";
+    }
+
     if (!callerSession) {
       const signUpOtp = String(userData.otp || "").trim();
       if (!signUpOtp) return "Error - Please enter the 6-digit OTP sent to your email.";
-      const otpRes = verifyEmailOtpCode(cleanNewUserEmail, signUpOtp);
+      const otpRes = backendServices.verifyEmailOtpCode(cleanNewUserEmail, signUpOtp, "signup");
       if (!otpRes.ok) return otpRes.message;
     }
 
+    if (backendServices.isManagedEmailAlias(cleanNewUserEmail)) return "Error - Email address: Enter a real email address.";
+    const status = callerSession ? (userData.status || "Pending") : "Pending";
+    const sharing = callerSession
+      ? backendServices.checkManagedEmail(allUsers, cols, cleanNewUserEmail, status, userData.internalEmployee)
+      : { shared: false };
+    if (sharing.error) return sharing.error;
+    if (!callerSession && allUsers.slice(1).some(row => extractCleanEmail(row[cols.sharedInternalEmailCol]) === cleanNewUserEmail)) {
+      return "Error - An account with this email already exists. Please sign in using the Sign in option below.";
+    }
     const existingUserIndex = allUsers.findIndex((row, idx) => idx > 0 && extractCleanEmail(row[cols.emailCol]) === cleanNewUserEmail);
-    if (existingUserIndex !== -1) {
+    if (existingUserIndex !== -1 && !sharing.shared) {
       const existingRow = allUsers[existingUserIndex];
+      if (existingRow[cols.sharedInternalEmailCol]) {
+        return "Error - An account with this email already exists. Use Contact Us for help.";
+      }
       const existingStatus = String(existingRow[cols.statusCol] || "").toLowerCase().trim();
 
       if (existingStatus === "closed" || existingStatus === "reopen requested" || existingStatus === "inactive" || existingStatus === "rejected") {
         const sheetRow = existingUserIndex + 1;
-        const uuid = Utilities.getUuid().replace(/-/g, "");
+        const uuid = String(existingRow[cols.uuidCol] || Utilities.getUuid()).trim();
+        const stored = String(existingRow[cols.pinCol] || "");
+        if (cleanPinStr && (backendServices.isPreviouslyUsedPin(cleanPinStr, uuid, existingRow, cols) || stored && (constantTimeEquals(stored, computeSha256Hex(cleanPinStr + uuid)) || constantTimeEquals(backendServices.decryptValue(stored), cleanPinStr)))) {
+          return "Error - Choose a PIN that differs from your current and last three PINs.";
+        }
+        if (cleanPinStr) backendServices.writeOldPinHistory(usersSheet, sheetRow, cols, existingRow, uuid);
         const encryptedPIN = cleanPinStr ? computeSha256Hex(cleanPinStr + uuid) : "";
-        getUsersSheet().getRange(sheetRow, cols.nameCol + 1).setValue(encryptValue(userName));
-        getUsersSheet().getRange(sheetRow, cols.dobCol + 1).setValue(encryptValue(userData.dob || ""));
-        getUsersSheet().getRange(sheetRow, cols.statusCol + 1).setValue(encryptValue("Pending"));
-        getUsersSheet().getRange(sheetRow, cols.uuidCol + 1).setValue(uuid);
-        if (encryptedPIN) getUsersSheet().getRange(sheetRow, cols.pinCol + 1).setValue(encryptedPIN);
-        getUsersSheet().getRange(sheetRow, cols.pinDateCol + 1).setValue(encryptValue(formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss")));
+        usersSheet.getRange(sheetRow, cols.nameCol + 1).setValue(backendServices.encryptValue(userName));
+        usersSheet.getRange(sheetRow, cols.emailCol + 1).setValue(backendServices.encryptValue(cleanNewUserEmail));
+        usersSheet.getRange(sheetRow, cols.managerViewCol + 1).setValue(backendServices.encryptValue(managersList.join(", ")));
+        backendServices.getUsersSheet().getRange(sheetRow, cols.dobCol + 1).setValue(backendServices.encryptValue(userData.dob || ""));
+        backendServices.getUsersSheet().getRange(sheetRow, cols.statusCol + 1).setValue(backendServices.encryptValue("Pending"));
+        const requested = userData.portalModules ?? userData.moduleAccess ?? userData.accessTo;
+        if (requested !== undefined) usersSheet.getRange(sheetRow, cols.pendingModulesCol + 1).setValue(backendServices.encodeAccessRequest(existingRow[cols.moduleAccessCol], requested));
+        backendServices.getUsersSheet().getRange(sheetRow, cols.uuidCol + 1).setValue(uuid);
+        if (encryptedPIN) backendServices.getUsersSheet().getRange(sheetRow, cols.pinCol + 1).setValue(encryptedPIN);
+        backendServices.getUsersSheet().getRange(sheetRow, cols.pinDateCol + 1).setValue(backendServices.encryptValue(formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss")));
 
-        try {
-          const portalUrl = getDynamicPortalUrl();
-          const userReopenMail = `
-          <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;">
-            <h2 style="color: #0284c7; margin-top: 0;">Account Reopen Request Received</h2>
-            <p>Hello <b>${escapeHtml(userName)}</b>,</p>
-            <p>We have received your registration to reopen your account for <strong>${escapeHtml(getDynamicAppTitle())}</strong>.</p>
-            <p>Your account status has been set to <strong>Pending Approval</strong>. An administrator will review and re-activate your account shortly.</p>
-            <p style="margin-top: 20px;"><a href="${escapeHtml(portalUrl)}" style="background: #0284c7; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Go to Portal</a></p>
-          </div>`;
-          sendMailAsync_("Account Reopen Request Received", cleanNewUserEmail, userReopenMail);
-
-          const adminReopenMail = `
-          <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px;">
-            <h2 style="color: #d97706; margin-top: 0;">User Account Reopen Registration</h2>
-            <p>User <b>${escapeHtml(userName)}</b> (<code>${escapeHtml(cleanNewUserEmail)}</code>) has submitted a sign up registration to reopen their previously closed account.</p>
-            <p>Their status in the Users sheet has been updated to <strong>Pending</strong>. Please review and approve their access.</p>
-          </div>`;
-          const userMgrs = getUserManagers(cleanNewUserEmail);
-          const targetAdminGroup = (userMgrs.length > 0 ? userMgrs : getAllActiveManagerEmails_()).join(",");
-          if (targetAdminGroup) {
-            sendMailAsync_("User Reopen Registration", targetAdminGroup, adminReopenMail, null, false, targetAdminGroup, { noManagerCc: true });
-          }
-        } catch (mailErr) {}
-        _cache.allUsersSheetData = null;
-        invalidateSummaryCache();
-        return "Success - Registration received. Your account status is now Pending and awaiting administrator approval.";
+        executionCache.allUsersSheetData = null;
+        invalidateSummaryCache_();
+        return { email: cleanNewUserEmail, name: userName, status: "reopened", managers: managersList, id: uuid };
       }
-      return "Error - An account with this email already exists. Please log in using the Log In option below.";
+      return "Error - An account with this email already exists. Please sign in using the Sign in option below.";
     }
 
     // Never allow public sign-up to self-assign privileged roles or Active status.
-    const status = callerSession ? (userData.status || "Pending") : "Pending";
     let role = callerSession ? (userData.role || "User") : "User";
     if (String(role).trim().toLowerCase() === "admin" && (!callerSession || callerSession.roleLower !== "admin")) {
       role = "User";
@@ -2569,125 +2926,175 @@ function saveNewUser(data) {
     ? userData.portalModules
     : (userData.moduleAccess !== undefined ? userData.moduleAccess : userData.accessTo);
     const hasExplicitMods = rawModInput !== undefined && rawModInput !== null;
-    const normalizedMods = hasExplicitMods ? normalizePortalModules(rawModInput) : [];
+    const normalizedMods = hasExplicitMods ? backendServices.normalizeSelectableAccess(rawModInput) : [];
+    if (normalizedMods === null) return "Error - One or more email subscriptions are no longer available.";
     if (String(status).trim().toLowerCase() === "active" && normalizedMods.length === 0) {
-      return "Error - Please select at least one Accessible Tab when activating an account.";
+      return "Error - Select at least one app or email when activating an account.";
     }
     const moduleAccessStr = normalizedMods.length > 0 ? normalizedMods.join(";") : "";
 
     const uuid = Utilities.getUuid().replace(/-/g, "");
     const encryptedPIN = cleanPinStr ? computeSha256Hex(cleanPinStr + uuid) : "";
-    const usersSheet = getUsersSheet();
-    const sheetHeaders = usersSheet.getLastRow() >= 1 ? usersSheet.getRange(1, 1, 1, Math.max(14, usersSheet.getLastColumn())).getValues()[0] : [];
-    const effCols = getUsersColumnIndices(sheetHeaders);
+    const effCols = cols;
+    const identityEmail = sharing.shared ? uuid + "@inactive.portal.invalid" : cleanNewUserEmail;
 
-    const rowWidth = Math.max(14, effCols.nameCol + 1, effCols.emailCol + 1, effCols.dobCol + 1, effCols.statusCol + 1, effCols.roleCol + 1, effCols.uuidCol + 1, effCols.pinCol + 1, effCols.pinDateCol + 1, effCols.lastLoginCol + 1, effCols.managerViewCol + 1, effCols.moduleAccessCol + 1, effCols.pendingModulesCol + 1, effCols.billPaidCol + 1, effCols.internalEmployeeCol + 1);
+    const rowWidth = Math.max(14, (rawUsers[0] || []).length, effCols.nameCol + 1, effCols.emailCol + 1, effCols.dobCol + 1, effCols.statusCol + 1, effCols.roleCol + 1, effCols.uuidCol + 1, effCols.pinCol + 1, effCols.pinDateCol + 1, effCols.lastLoginCol + 1, effCols.managerViewCol + 1, effCols.moduleAccessCol + 1, effCols.pendingModulesCol + 1, effCols.billPaidCol + 1, effCols.internalEmployeeCol + 1);
     const newRow = new Array(rowWidth).fill("");
-    newRow[effCols.nameCol] = encryptValue(userName);
-    newRow[effCols.emailCol] = encryptValue(cleanNewUserEmail);
-    newRow[effCols.dobCol] = encryptValue(userData.dob || "");
-    newRow[effCols.statusCol] = encryptValue(sanitizeSheetInput(status));
-    newRow[effCols.roleCol] = encryptValue(sanitizeSheetInput(role));
-    let markBillPaidVal = "Yes";
-    let internalEmployeeVal = "No";
-    if (callerSession) {
-      const rawBill = String(userData.markBillPaid || "").trim().toLowerCase();
-      const rawEmp = String(userData.internalEmployee || "").trim().toLowerCase();
-      if ((rawBill !== "yes" && rawBill !== "no") || (rawEmp !== "yes" && rawEmp !== "no")) {
-        return "Error - Bill Paid? and Internal Employee are required.";
-      }
-      markBillPaidVal = rawBill === "yes" ? "Yes" : "No";
-      internalEmployeeVal = rawEmp === "yes" ? "Yes" : "No";
-    }
-    newRow[effCols.billPaidCol] = encryptValue(markBillPaidVal);
-    newRow[effCols.internalEmployeeCol] = encryptValue(internalEmployeeVal);
-    newRow[effCols.uuidCol] = uuid;
+    newRow[effCols.nameCol] = backendServices.encryptValue(userName);
+    newRow[effCols.emailCol] = backendServices.encryptValue(cleanNewUserEmail);
+    newRow[effCols.dobCol] = backendServices.encryptValue(userData.dob || "");
+    newRow[effCols.statusCol] = backendServices.encryptValue(sanitizeSheetInput(status));
+    newRow[effCols.roleCol] = backendServices.encryptValue(sanitizeSheetInput(role));
+    const initialCents = callerSession && userData.billAmount !== undefined ? backendServices.billCents(userData.billAmount) : 0;
+    if (initialCents === null) return "Error - Bill amount must be non-negative with up to two decimal places.";
+    const rawEmp = String(userData.internalEmployee || "").trim().toLowerCase();
+    if (callerSession && rawEmp !== "yes" && rawEmp !== "no") return "Error - Internal Employee is required.";
+    const internalEmployeeVal = rawEmp === "yes" && callerSession ? "Yes" : "No";
+    newRow[effCols.billPaidCol] = callerSession && userData.billAmount !== undefined
+      ? backendServices.encodeBillAmount({ cents: initialCents, day: "", invoiceMonth: "" }) : "";
+    newRow[effCols.internalEmployeeCol] = backendServices.encryptValue(internalEmployeeVal);
+    newRow[effCols.uuidCol] = sharing.shared ? backendServices.encodeSharedUserIdentity(uuid, identityEmail) : uuid;
     newRow[effCols.pinCol] = encryptedPIN;
-    newRow[effCols.pinDateCol] = encryptValue(formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss"));
+    if (effCols.oldPinsCol >= 0) newRow[effCols.oldPinsCol] = backendServices.encryptValue("[]");
+    newRow[effCols.pinDateCol] = backendServices.encryptValue(formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss"));
     newRow[effCols.lastLoginCol] = "";
-    const allActiveMgrs = getAllActiveManagerEmails_();
-    let managersList = [];
-    if (callerSession) {
-      managersList = parseUserManagers_(userData.managers !== undefined ? userData.managers : (userData.managerView || ""));
-    } else {
-      const refEmails = [...new Set(
-        String(userData.referralEmail || "")
-          .split(",")
-          .map((s) => extractCleanEmail(s) || s.trim().toLowerCase())
-          .filter(Boolean)
-      )];
-      const matchedMgrs = refEmails.filter((e) => allActiveMgrs.includes(e));
-      managersList = matchedMgrs.length > 0 ? matchedMgrs : allActiveMgrs;
-    }
     const managersStr = managersList.join(", ");
-    newRow[effCols.managerViewCol] = managersStr ? encryptValue(sanitizeSheetInput(managersStr)) : "";
-    newRow[effCols.moduleAccessCol] = moduleAccessStr ? encryptValue(sanitizeSheetInput(moduleAccessStr)) : "";
+    newRow[effCols.managerViewCol] = managersStr ? backendServices.encryptValue(sanitizeSheetInput(managersStr)) : "";
+    const awaitsApproval = !backendServices.isActiveAccount(status);
+    newRow[effCols.moduleAccessCol] = backendServices.encodeCurrentAccess(awaitsApproval ? [] : moduleAccessStr);
+    if (awaitsApproval && normalizedMods.length) newRow[effCols.pendingModulesCol] = backendServices.encodeAccessRequest([], normalizedMods);
+    if (String(status).trim().toLowerCase() === "inactive") {
+      for (const index of backendServices.inactiveAccountColumns(effCols, newRow.length)) newRow[index] = "";
+    }
 
     usersSheet.insertRowBefore(2);
     usersSheet.getRange(2, 1, 1, newRow.length).setValues([newRow]);
-    _cache.allUsersSheetData = null;
-    invalidateSummaryCache();
+    executionCache.allUsersSheetData = null;
+    invalidateSummaryCache_();
 
-      // Assign a review/approval task to each active Manager when a user signs up or is created as Pending.
-      if (String(status).trim().toLowerCase() === "pending") {
-        const dueDt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
-        const dueStr = Utilities.formatDate(dueDt, "Asia/Kolkata", "yyyy-MM-dd");
-        const approvalDesc = `Review & approve new user registration: ${userName}`;
-        const targetMgrs = managersList.length > 0 ? managersList : getAllActiveManagerEmails_();
-        targetMgrs.forEach((mgrEmail) => {
-          createSystemTask_(mgrEmail, approvalDesc, dueStr, "System", `approve new user registration: ${userName}`);
-        });
-      }
+    return { email: identityEmail, name: userName, status: String(status).trim().toLowerCase(), managers: managersList, id: uuid, dob: userData.dob || "" };
+  });
+  if (typeof registration === "string") return registration;
 
-      const portalUrl = getDynamicPortalUrl();
-      if (status === "Pending" || status === "Pending Approval") {
-        const userWelcomeBody = `
-        <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Welcome to ${escapeHtml(getDynamicAppName())}!</div>
-        <p style="margin: 0 0 12px; font-size: 14px; color: #334155;">Dear <b>${escapeHtml(userName)}</b>,</p>
-        <p style="margin: 0 0 14px; font-size: 13.5px; line-height: 1.6; color: #334155;">
-        Welcome to <strong>${escapeHtml(getDynamicAppName())}</strong>! Your account registration has been received successfully.
-        </p>
-        <div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px 16px; margin: 16px 0; font-size: 13.5px; color: #166534; line-height: 1.6;">
-        ⏳ <strong>Status:</strong> Your access is pending approval and will be approved within 48 hours.
-        </div>
-        <p style="margin: 14px 0; font-size: 13.5px; line-height: 1.6; color: #334155;">
-        Meanwhile, contact us using the button we have on page and give button to navigate if you have any questions.
-        </p>
-        <div style="margin: 24px 0; text-align: center;">
-        <a href="${escapeHtml(portalUrl)}" style="background-color: #6366f1; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Go to ${escapeHtml(getDynamicAppName())}</a>
-        </div>
-        <p style="color: #64748b; font-size: 12.5px; text-align: center;">Direct URL: <a href="${escapeHtml(portalUrl)}" style="color: #6366f1;">${escapeHtml(portalUrl)}</a></p>
-        <p style="margin: 16px 0 0; font-size: 13px; color: #64748b;">
-        <b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-        </p>
-        `;
-        sendMailAsync_(userLifecycleSubject, cleanNewUserEmail, userWelcomeBody, null, false, cleanNewUserEmail, { consentTargetEmail: cleanNewUserEmail });
-      } else if (status === "Active") {
-        const welcomeBody = `
-        <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Welcome to ${escapeHtml(getDynamicAppName())}!</div>
-        <p>Dear <b>${escapeHtml(userName)}</b>,</p>
-        <p>Welcome! Your account for <strong>${escapeHtml(getDynamicAppName())}</strong> has been created with Active status.</p>
-        <p>You can now log in to access your portfolio, track transactions, manage chits, gold holdings, and assigned tasks securely.</p>
-        <div style="margin: 24px 0; text-align: center;">
-        <a href="${escapeHtml(portalUrl)}" style="background-color: #6366f1; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open ${escapeHtml(getDynamicAppName())}</a>
-        </div>
-        <p style="color: #64748b; font-size: 13px;">Direct URL: <a href="${escapeHtml(portalUrl)}" style="color: #6366f1;">${escapeHtml(portalUrl)}</a></p>
-        <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-        `;
-        sendMailAsync_("Welcome - Account Activated", cleanNewUserEmail, welcomeBody, null, false, cleanNewUserEmail, { consentTargetEmail: cleanNewUserEmail });
-      }
+  backendServices.enqueueMaxSafeUsersCheckIfConfigured();
 
-      return "Success - Account created. Your access is pending approval and will be approved within 48 hours.";
-    });
-    }
+  const { status, email, name, managers, id, dob } = registration;
+  const pending = ["pending", "pending approval", "reopened"].includes(status);
+  const failed = [];
+  if (pending) {
+    const dueDate = Utilities.formatDate(new Date(Date.now() + 2 * 86400000), "Asia/Kolkata", "yyyy-MM-dd");
+    const action = status === "reopened" ? "Review account reopening" : "Review & approve new user registration";
+    const task = {
+      type: "registrationReview", managerEmails: managers, registrantEmail: email, dueDate,
+      description: action + ": " + name, applicantName: name, reopened: status === "reopened", registrationId: id
+    };
+    if (!backendServices.completeRegistrationStep(task)) failed.push("the manager review task");
+  }
+  if (pending || status === "active") {
+    if (!backendServices.completeRegistrationStep({ type: "registrationWelcome", status, email, name })) failed.push("the welcome email");
+  }
+  if (status === "active" && dob) {
+    backendServices.enqueueAsyncAppDetailNotification({ type: "birthdayCheck", email, dob });
+  }
+
+  if (failed.length) {
+    return "Success - Your account was saved, but we could not complete " + failed.join(" or ") + ". Use Contact Us for help.";
+  }
+  if (status === "active") return "Success - Account created and activated.";
+  if (status === "inactive") return "Success - Inactive user saved.";
+  return "Success - Registration received. Your account is pending approval.";
+}
+
+backendServices.completeRegistrationStep = function completeRegistrationStep(task) {
+  try {
+    if (backendServices.processSingleAsyncNotificationTask(task) !== false) return true;
+  } catch (err) {
+    console.error("Registration step could not complete immediately: " + task.type);
+  }
+  return backendServices.enqueueAsyncAppDetailNotification(task);
+};
+
+/**
+* Sends the applicant confirmation to the registered address.
+*/
+backendServices.sendRegistrationWelcome = function sendRegistrationWelcome(status, cleanNewUserEmail, userName) {
+  const appName = getDynamicAppName();
+  const portalUrl = getDynamicPortalUrl();
+  const managersArr = backendServices.getNotificationManagers(cleanNewUserEmail);
+  const cc = managersArr.join(",");
+  const options = { explicitRecipients: true, replyToAccount: cleanNewUserEmail, replyToManagers: managersArr, threadKey: cleanNewUserEmail };
+  const support = "<p>Questions? Contact a person copied on this email or use Contact Us in the app.</p>";
+  if (status === "reopened") {
+    const body = "<p>Hello <strong>" + escapeHtml(userName) + "</strong>,</p>" +
+      "<p>We received your request to reopen your account. Your registration is pending manager approval.</p>" +
+      backendServices.portalMailButton(portalUrl, "Open the portal");
+    return backendServices.sendMail(USER_LIFECYCLE_SUBJECT, cleanNewUserEmail, body + support, null, cc, false, null, options);
+  }
+  if (["pending", "pending approval"].includes(status)) {
+    const userWelcomeBody = `
+    <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Welcome to ${escapeHtml(appName)}!</div>
+    <p style="margin: 0 0 12px; font-size: 14px; color: #334155;">Dear <b>${escapeHtml(userName)}</b>,</p>
+    <p style="margin: 0 0 14px; font-size: 13.5px; line-height: 1.6; color: #334155;">
+    Welcome to <strong>${escapeHtml(appName)}</strong>! Your account registration has been received successfully.
+    </p>
+    <div style="background-color: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px 16px; margin: 16px 0; font-size: 13.5px; color: #166534; line-height: 1.6;">
+    ⏳ <strong>Status:</strong> Your access is pending approval and will be approved within 48 hours.
+    </div>
+    <p style="margin: 14px 0; font-size: 13.5px; line-height: 1.6; color: #334155;">
+    Questions? Contact a person copied on this email or use Contact Us in the app.
+    </p>
+    <div style="margin: 24px 0; text-align: center;">
+    <a href="${escapeHtml(portalUrl)}" style="background-color: #7953a5; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Go to ${escapeHtml(appName)}</a>
+    </div>
+    <p style="margin: 6px 0 0; font-size: 13px; color: #64748b;">
+    <b>Thanks,<br>Team ${escapeHtml(appName)}</b>
+    </p>
+    `;
+    return backendServices.sendMail(USER_LIFECYCLE_SUBJECT, cleanNewUserEmail, userWelcomeBody, null, cc, false, null, options);
+  } else if (status === "active") {
+    const welcomeBody = `
+    <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Welcome to ${escapeHtml(appName)}!</div>
+    <p>Dear <b>${escapeHtml(userName)}</b>,</p>
+    <p>Welcome! Your account for <strong>${escapeHtml(appName)}</strong> has been created with Active status.</p>
+    <p>You can now sign in to access your portfolio, track transactions, manage chits, gold holdings, and assigned tasks securely.</p>
+    <div style="margin: 24px 0; text-align: center;">
+    <a href="${escapeHtml(portalUrl)}" style="background-color: #7953a5; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open ${escapeHtml(appName)}</a>
+    </div>
+    <br><b>Thanks,<br>Team ${escapeHtml(appName)}</b>
+    `;
+    return backendServices.sendMail("Welcome - Account Activated", cleanNewUserEmail, welcomeBody.replace(/<br><b>Thanks/, () => support + "<b>Thanks"), null, cc, false, null, options);
+  }
+  return false;
+};
 
 /**
 * Updates a user's PIN or profile details after verifying either an active session + current PIN or a valid OTP.
 */
+backendServices.readOldPinHashes = function readOldPinHashes(value) {
+  try {
+    const entries = JSON.parse(String(value || "[]"));
+    return Array.isArray(entries) ? entries.filter(entry => typeof entry === "string" && /^[a-f0-9]{64}$/i.test(entry)).slice(0, 3) : [];
+  } catch (error) { return []; }
+};
+
+backendServices.isPreviouslyUsedPin = function isPreviouslyUsedPin(pin, uuid, row, cols) {
+  const hash = computeSha256Hex(pin + uuid);
+  return backendServices.readOldPinHashes(row[cols.oldPinsCol]).some(previous => constantTimeEquals(previous, hash));
+};
+
+backendServices.writeOldPinHistory = function writeOldPinHistory(sheet, rowNumber, cols, row, uuid) {
+  if (cols.oldPinsCol < 0) return;
+  const previous = String(row[cols.pinCol] || "").trim();
+  const legacy = /^[a-f0-9]{64}$/i.test(previous) ? "" : backendServices.decryptValue(previous);
+  const hash = /^[a-f0-9]{64}$/i.test(previous) ? previous : (/^\d{4,6}$/.test(legacy) ? computeSha256Hex(legacy + uuid) : "");
+  const hashes = [...new Set([hash, ...backendServices.readOldPinHashes(row[cols.oldPinsCol])].filter(Boolean))].slice(0, 3);
+  sheet.getRange(rowNumber, cols.oldPinsCol + 1).setValue(backendServices.encryptValue(JSON.stringify(hashes)));
+};
+
 function saveUserDetails(data) {
   return withScriptLock(() => {
     const userData = JSON.parse(data);
-    const allUsers = decryptUsersMatrix(getUsersSheet().getDataRange().getValues());
+    const allUsers = backendServices.decryptUsersMatrix(backendServices.getUsersSheet().getDataRange().getValues());
     const cols = getUsersColumnIndices(allUsers[0] || []);
     const session = requireAuthSession(userData);
 
@@ -2733,14 +3140,16 @@ function saveUserDetails(data) {
     }
 
     if (matchingIndex === -1) {
-      return "Error - User not found or unauthorized.";
+      return userData.loggeduserotp ? "Error - User not found or unauthorized." : "Error - Your session expired. Sign in again to change your PIN.";
     }
 
     const userRowIndex = matchingIndex;
     const sheetRow = matchingIndex + 1;
-    const targetUserEmail = extractCleanEmail(allUsers[userRowIndex][cols.emailCol]) || String(allUsers[userRowIndex][cols.emailCol] || "").trim().toLowerCase();
-    const uuid = String(allUsers[userRowIndex][cols.uuidCol] || Utilities.getUuid());
-    const oldPin = allUsers[userRowIndex][cols.pinCol];
+    const existingRow = allUsers[userRowIndex];
+    if (!backendServices.isActiveAccount(existingRow[cols.statusCol]) && !(session && backendServices.isPendingModuleApproval(existingRow[cols.statusCol]))) return backendServices.inactivePinResetMessage();
+    const targetUserEmail = extractCleanEmail(existingRow[cols.emailCol]);
+    const uuid = String(existingRow[cols.uuidCol] || Utilities.getUuid());
+    const oldPin = existingRow[cols.pinCol];
 
     const hasOtp = Boolean(userData.loggeduserotp && String(userData.loggeduserotp).trim());
     const hasOldPin = Boolean("loggeduseroldpin" in userData && userData.loggeduseroldpin && String(userData.loggeduseroldpin).trim());
@@ -2750,91 +3159,97 @@ function saveUserDetails(data) {
       return "Error - Authentication or OTP verification is required to update security credentials.";
     }
 
-    if (hasOtp) {
-      const otpRes = verifyEmailOtpCode(targetUserEmail, userData.loggeduserotp);
-      if (!otpRes.ok) return otpRes.message;
-    }
-
     const cleanNewPin = String(userData["loggeduserpin"] || "").trim();
-    if (!/^\d{4,6}$/.test(cleanNewPin)) {
-      return "Error - PIN must be 4 to 6 digits.";
-    }
+    const newPinErr = backendServices.validateStrongPin(cleanNewPin, {
+      label: "New PIN",
+      dob: userData.loggeduserdob || userData.dob || existingRow[cols.dobCol]
+    });
+    if (newPinErr) return newPinErr;
+    const otpRes = hasOtp ? backendServices.verifyEmailOtpCode(targetUserEmail, userData.loggeduserotp, "pin_reset", true) : null;
+    if (otpRes && !otpRes.ok) return otpRes.message;
     const encryptedPIN = computeSha256Hex(cleanNewPin + uuid);
     const existingPinStr = String(oldPin !== undefined && oldPin !== null ? oldPin : "").trim();
-    const isSameAsExisting = Boolean(existingPinStr) && (
-      constantTimeEquals(existingPinStr, encryptedPIN) ||
-      constantTimeEquals(existingPinStr, cleanNewPin) ||
-      constantTimeEquals(decryptValue(existingPinStr), cleanNewPin)
-    );
-    if (isSameAsExisting) {
-      return "Error - New PIN cannot be the same as your current PIN.";
-    }
 
     if (hasOldPin) {
       const inputOldPin = String(userData.loggeduseroldpin).trim();
       const encryptedInputOldPin = computeSha256Hex(inputOldPin + uuid);
-      const oldPinStr = String(oldPin !== undefined && oldPin !== null ? oldPin : "").trim();
-      const isOldMatch = constantTimeEquals(oldPinStr, encryptedInputOldPin) ||
-      constantTimeEquals(oldPinStr, inputOldPin) ||
-      constantTimeEquals(decryptValue(oldPinStr), inputOldPin);
+      const isOldMatch = constantTimeEquals(existingPinStr, encryptedInputOldPin) ||
+      constantTimeEquals(existingPinStr, inputOldPin) ||
+      constantTimeEquals(backendServices.decryptValue(existingPinStr), inputOldPin);
       if (!isOldMatch) {
         return "Error - Current PIN is incorrect";
       }
     }
+
+    const isSameAsExisting = Boolean(existingPinStr) && (
+      constantTimeEquals(existingPinStr, encryptedPIN) ||
+      constantTimeEquals(existingPinStr, cleanNewPin) ||
+      constantTimeEquals(backendServices.decryptValue(existingPinStr), cleanNewPin)
+    );
+    if (isSameAsExisting) {
+      return "Error - New PIN cannot be the same as your current PIN.";
+    }
+    if (backendServices.isPreviouslyUsedPin(cleanNewPin, uuid, existingRow, cols)) return "Error - Choose a PIN that differs from your last three PINs.";
 
     if ("loggeduserdob" in userData || "dob" in userData) {
       const newDob = userData.hasOwnProperty("loggeduserdob") ? (userData.loggeduserdob || "") : (userData.dob || "");
       if (newDob && isFutureDateStringIST(newDob)) {
         return "Error - Date of Birth cannot be a future date.";
       }
-      getUsersSheet().getRange(sheetRow, cols.dobCol + 1).setValue(encryptValue(newDob));
+      backendServices.getUsersSheet().getRange(sheetRow, cols.dobCol + 1).setValue(backendServices.encryptValue(newDob));
     }
 
     if ("loggedusername" in userData && userData["loggedusername"] && String(userData["loggedusername"]).trim()) {
       const cleanLoggedName = sanitizeSheetInput(String(userData["loggedusername"]).trim());
       if (!/^\d+$/.test(cleanLoggedName) && cleanLoggedName.length >= 2) {
-        getUsersSheet().getRange(sheetRow, cols.nameCol + 1).setValue(encryptValue(cleanLoggedName));
-        invalidateSummaryCache();
+        backendServices.getUsersSheet().getRange(sheetRow, cols.nameCol + 1).setValue(backendServices.encryptValue(cleanLoggedName));
+        invalidateSummaryCache_();
       }
     }
 
-    if (session && ("portalModules" in userData || "moduleAccess" in userData || "accessTo" in userData)) {
-      const modRaw = userData.hasOwnProperty("portalModules") ? userData.portalModules : (userData.hasOwnProperty("moduleAccess") ? userData.moduleAccess : userData.accessTo);
-      const modsArr = normalizePortalModules(modRaw);
-      if (modsArr.length === 0) {
-        return "Error - Please select at least one Portal Module (Plan My Day, Finance, Gold, or Event).";
-      }
-      getUsersSheet().getRange(sheetRow, cols.moduleAccessCol + 1).setValue(encryptValue(sanitizeSheetInput(modsArr.join(";"))));
-      invalidateSummaryCache();
-    }
-
-    getUsersSheet().getRange(sheetRow, cols.pinCol + 1).setValue(encryptedPIN);
-    getUsersSheet().getRange(sheetRow, cols.pinDateCol + 1).setValue(encryptValue(formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss")));
-    _cache.allUsersSheetData = null;
+    const pinSheet = backendServices.getUsersSheet();
+    if (otpRes?.consume) otpRes.consume();
+    if (!existingRow[cols.uuidCol]) pinSheet.getRange(sheetRow, cols.uuidCol + 1).setValue(uuid);
+    backendServices.writeOldPinHistory(pinSheet, sheetRow, cols, existingRow, uuid);
+    pinSheet.getRange(sheetRow, cols.pinCol + 1).setValue(encryptedPIN);
+    PropertiesService.getScriptProperties().deleteProperty(backendServices.legacyPinEmailKey(uuid));
+    backendServices.getUsersSheet().getRange(sheetRow, cols.pinDateCol + 1).setValue(backendServices.encryptValue(formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss")));
+    executionCache.allUsersSheetData = null;
 
     try {
       if (targetUserEmail && targetUserEmail.includes("@")) {
         const pinUserName = String((userData.loggedusername || existingRow[cols.nameCol] || targetUserEmail)).split("(")[0].trim();
         const portalUrl = getDynamicPortalUrl();
         const pinChangedBody = `
-          <div style="font-size:15px; font-weight:600; color:#1e293b; margin-bottom:10px;">Security PIN Updated</div>
           <p>Dear <b>${escapeHtml(pinUserName)}</b>,</p>
           <p>Your security PIN for <strong>${escapeHtml(getDynamicAppTitle())}</strong> was updated on ${escapeHtml(formatDateIST(new Date(), "MMM dd, yyyy hh:mm a"))}.</p>
           <p style="font-size:13px; color:#dc2626; font-weight:600;">If you did not change your PIN, please immediately reset your PIN in the portal or contact your manager.</p>
           <div style="margin: 16px 0; text-align: center;">
-            <a href="${escapeHtml(portalUrl)}" style="background-color: #6366f1; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open Portal / Reset PIN</a>
+            <a href="${escapeHtml(portalUrl)}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open Portal / Reset PIN</a>
           </div>
           <b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
         `;
-        sendMailAsync_("Security PIN Updated", targetUserEmail, pinChangedBody, null, false, targetUserEmail, { noManagerCc: true });
+        const mgrEmails = backendServices.getNotificationManagers(targetUserEmail).filter(m => m !== targetUserEmail);
+        backendServices.sendMailAsync(PIN_RESET_SUBJECT, targetUserEmail, pinChangedBody, mgrEmails.length ? mgrEmails.join(",") : null, false, null, { replyToAccount: targetUserEmail });
       }
     } catch (pinMailErr) {}
 
     if ("loggeduserdob" in userData || "dob" in userData) {
       const updatedDobVal = userData.hasOwnProperty("loggeduserdob") ? (userData.loggeduserdob || "") : (userData.dob || "");
-      triggerBirthdayWishIfDobIsToday_(updatedDobVal, targetUserEmail);
+      const oldDobNorm = formatDateToYYYYMMDD(existingRow[cols.dobCol]);
+      const newDobNorm = formatDateToYYYYMMDD(updatedDobVal);
+      if (newDobNorm && newDobNorm !== oldDobNorm) {
+        if (!backendServices.enqueueAsyncAppDetailNotification({ type: "birthdayCheck", email: targetUserEmail, dob: updatedDobVal })) {
+          backendServices.triggerBirthdayWishIfDobIsToday(updatedDobVal, targetUserEmail);
+        }
+      }
     }
+    backendServices.enqueueMaxSafeUsersCheckIfConfigured();
 
+    if (session && ("portalModules" in userData || "moduleAccess" in userData || "accessTo" in userData)) {
+      const { loggeduserpin, pin, loggeduseroldpin, loggeduserotp, loggedusername, loggeduserdob, ...profile } = userData;
+      return saveAccountDetails(JSON.stringify(profile));
+    }
     return "Success - User data updated successfully";
   });
 }
@@ -2842,7 +3257,149 @@ function saveUserDetails(data) {
 /**
 * Authenticates a user with rate-limited PIN verification and issues a signed session token.
 */
-function loginUser(identifier, pin) {
+const FAILED_LOGIN_LIMIT = 3;
+
+backendServices.failedLoginKey = function failedLoginKey(email) {
+  return "failed_login_" + computeSha256Hex(email);
+};
+
+backendServices.nextLoginReset = function nextLoginReset(now) {
+  const today = Utilities.formatDate(now, "Asia/Kolkata", "yyyy-MM-dd");
+  return new Date(today + "T06:00:00+05:30").getTime() + 86400000;
+};
+
+backendServices.setFailedLoginCount = function setFailedLoginCount(sheet, cols, rowNumber, email, count, expiresAt) {
+  const props = PropertiesService.getScriptProperties();
+  const key = backendServices.failedLoginKey(email);
+  const stored = count ? backendServices.encryptValue(JSON.stringify({ count, expiresAt })) : "";
+  if (cols.failedLoginCol >= 0) {
+    if (cols.needsFailedLoginHeader) sheet.getRange(1, cols.failedLoginCol + 1).setValue("Failed Login Attempts");
+    sheet.getRange(rowNumber, cols.failedLoginCol + 1).setValue(stored);
+    props.deleteProperty(key);
+  } else if (stored) {
+    props.setProperty(key, stored);
+  } else {
+    props.deleteProperty(key);
+  }
+};
+
+backendServices.getFailedLoginState = function getFailedLoginState(sheetValue, propertyValue, now) {
+  const legacy = sheetValue !== undefined && /^\d+$/.test(String(sheetValue).trim());
+  try {
+    const raw = String((sheetValue === undefined || legacy ? propertyValue : sheetValue) || "").trim();
+    const saved = raw.startsWith("ENC_") ? backendServices.decryptValue(raw) : raw;
+    const state = saved ? JSON.parse(saved) : null;
+    const count = legacy ? Number(sheetValue) : state?.count;
+    const expiresAt = state?.expiresAt || (legacy ? backendServices.nextLoginReset(new Date(now)) : 0);
+    if (Number.isInteger(count) && count > 0 && expiresAt > now) return { count, expiresAt, legacy };
+  } catch (error) {}
+  return { count: 0, expiresAt: 0 };
+};
+
+backendServices.invalidPinResult = function invalidPinResult(count, waitMessage) {
+  const attemptsRemaining = Math.max(0, FAILED_LOGIN_LIMIT - count);
+  return {
+    success: false,
+    invalidCredentials: true,
+    attemptsRemaining,
+    attemptBlocked: attemptsRemaining === 0,
+    message: attemptsRemaining ? "Error - Invalid PIN entered." : "Temporarily blocked after too many invalid PIN attempts. " + waitMessage
+  };
+};
+
+function resetFailedLoginAttempts(event) {
+  if (backendServices.isClockTriggerEvent(event)) return backendServices.resetFailedLoginAttempts();
+}
+
+backendServices.resetFailedLoginAttempts = function resetFailedLoginAttempts(allowedEmails = null, force = false) {
+  return withScriptLock(() => {
+    const sheet = backendServices.getUsersSheet();
+    const rows = backendServices.decryptUsersMatrix(sheet.getDataRange().getValues());
+    const cols = getUsersColumnIndices(rows[0] || []);
+    const props = PropertiesService.getScriptProperties();
+    const saved = props.getProperties();
+    let cleared = 0;
+    rows.slice(1).forEach((row, index) => {
+      const email = extractCleanEmail(row[cols.emailCol]);
+      if (!email || (allowedEmails && !allowedEmails.has(email))) return;
+      const state = saved[backendServices.failedLoginKey(email)];
+      const sheetValue = cols.failedLoginCol < 0 ? undefined : row[cols.failedLoginCol] ?? "";
+      if (!state && !sheetValue) return;
+      if (!force && backendServices.getFailedLoginState(sheetValue, state, Date.now()).expiresAt && (state || !/^\d+$/.test(String(sheetValue)))) return;
+      backendServices.setFailedLoginCount(sheet, cols, index + 2, email, 0, 0);
+      cleared++;
+    });
+    return cleared;
+  });
+};
+
+function executeManualResetFailedLoginAttempts(authToken) {
+  return backendServices.executeManualTriggerAction(session => "Success - Reset failed login attempts for " +
+    backendServices.resetFailedLoginAttempts(backendServices.getManualTriggerScopeSet(session), true) + " account(s).", "", authToken, "executeManualResetFailedLoginAttempts");
+}
+
+function loginUser(identifier, pin, portalMode) {
+  try {
+    return withScriptLock(() => backendServices.loginUserWithAttemptCheck(identifier, pin, portalMode));
+  } catch (error) {
+    return { success: false, message: "Sign-in is temporarily unavailable. Please try again." };
+  }
+}
+
+backendServices.validateStrongPin = function validateStrongPin(pin, options = {}) {
+  const cleanPin = String(pin || "").trim();
+  const label = options.label || "PIN";
+  const errs = [];
+  if (!cleanPin || !/^\d+$/.test(cleanPin)) {
+    errs.push(`${label} must contain numbers only.`);
+  } else {
+    if (cleanPin.length < 4) errs.push(`${label} must be at least 4 digits.`);
+    if (cleanPin.length > 6) errs.push(`${label} cannot exceed 6 digits.`);
+    if (cleanPin.length >= 4 && cleanPin.length <= 6) {
+      if (/^(\d)\1+$/.test(cleanPin)) {
+        errs.push(`${label} cannot be all the same digit.`);
+      } else if ("01234567890".includes(cleanPin) || "09876543210".includes(cleanPin)) {
+        errs.push(`${label} cannot be sequential digits (e.g., 1234 or 9876).`);
+      } else if (/^(\d{1,3})\1+$/.test(cleanPin)) {
+        errs.push(`${label} cannot use a repeated pattern.`);
+      }
+      if (new Set(cleanPin.split("")).size < 3) {
+        errs.push(`${label} is too weak; use at least 3 different digits.`);
+      }
+      const dobStr = options.dob instanceof Date && !isNaN(options.dob.getTime())
+        ? Utilities.formatDate(options.dob, "Asia/Kolkata", "yyyy-MM-dd")
+        : String(options.dob || "").trim();
+      let yyyy = "", mm = "", dd = "";
+      let m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(dobStr);
+      if (m) {
+        yyyy = m[1]; mm = m[2].padStart(2, "0"); dd = m[3].padStart(2, "0");
+      } else if ((m = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(dobStr))) {
+        dd = m[1].padStart(2, "0"); mm = m[2].padStart(2, "0"); yyyy = m[3];
+      }
+      if (yyyy && mm && dd) {
+        const yy = yyyy.slice(2, 4);
+        if ([yyyy, mm + dd, dd + mm, yy + mm + dd, dd + mm + yy, mm + dd + yy, mm + yyyy].includes(cleanPin)) {
+          errs.push(`${label} cannot match your Date of Birth.`);
+        }
+      }
+    }
+  }
+  return errs.length ? "Error - " + errs.join("; ") : "";
+};
+
+backendServices.legacyPinEmailKey = function legacyPinEmailKey(uuid) {
+  return uuid ? "previous_pin_email_" + computeSha256Hex(uuid) : "";
+};
+
+backendServices.legacyPinEmails = function legacyPinEmails(props, key) {
+  if (!key) return [];
+  try {
+    const aliases = JSON.parse(backendServices.decryptValue(props.getProperty(key)) || "[]");
+    return Array.isArray(aliases) ? aliases.filter(backendServices.isValidMailbox) : [];
+  } catch (err) { return []; }
+};
+
+backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(identifier, pin, portalMode) {
   const cleanId = String(identifier || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
   const cleanIdEmail = extractCleanEmail(cleanId);
   const cleanPin = String(pin || "").trim();
@@ -2851,13 +3408,7 @@ function loginUser(identifier, pin) {
   if (!cleanPin || cleanPin.length < 4) return { success: false, message: "Please enter a valid PIN (at least 4 digits)." };
   if (cleanPin.length > 32) return { success: false, message: "Error - Invalid PIN entered." };
 
-  const rlKey = cleanIdEmail || cleanId;
-  const loginRate = checkRateLimit("login", rlKey, 5, 900);
-  if (!loginRate.allowed) {
-    return { success: false, message: "Too many failed login attempts. Please wait 15 minutes and try again." };
-  }
-
-  const uSheet = getUsersSheet();
+  const uSheet = backendServices.getUsersSheet();
   if (!uSheet) {
     return {
       success: false,
@@ -2865,7 +3416,7 @@ function loginUser(identifier, pin) {
       message: "Unable to access the Users sheet. Set usersSpreadsheetUrl or appDataAndOtherContributionsSpreadsheetUrl in App Details (or USERS_SPREADSHEET_URL in Script Properties).",
     };
   }
-  const allUsersWithHeader = decryptUsersMatrix(uSheet.getDataRange().getValues());
+  const allUsersWithHeader = backendServices.decryptUsersMatrix(uSheet.getDataRange().getValues());
   if (!allUsersWithHeader || allUsersWithHeader.length <= 1) {
     return {
       success: false,
@@ -2920,11 +3471,24 @@ function loginUser(identifier, pin) {
   });
 
   if (candidateIndices.length === 0) {
-    return { success: false, isNotFound: true, message: "Error - User not found in Users directory." };
+    const rate = checkRateLimit_("login_unknown", cleanIdEmail || cleanId, FAILED_LOGIN_LIMIT, 900);
+    return backendServices.invalidPinResult(rate.count || 1, "Please try again after 6 AM tomorrow.");
   }
 
-  const headerPinCol = headers.findIndex((h) => (h.includes("pin") || h.includes("password")) && !h.includes("date") && !h.includes("change") && !h.includes("update") && !h.includes("modified") && !h.includes("expiry"));
-  const headerUuidCol = headers.findIndex((h) => h.includes("uuid") || h.includes("uid") || h === "id" || h.includes("salt"));
+  const attemptEmail = candidateIndices.length === 1 ? extractCleanEmail(allUsers[candidateIndices[0]][emailCol]) : "";
+  const now = new Date();
+  const props = PropertiesService.getScriptProperties();
+  const readAttempt = (row, email) => backendServices.getFailedLoginState(userCols.failedLoginCol < 0 ? undefined : row[userCols.failedLoginCol] ?? "",
+    props.getProperty(backendServices.failedLoginKey(email)), now.getTime());
+  const attempt = attemptEmail ? readAttempt(allUsers[candidateIndices[0]], attemptEmail) : { count: 0, expiresAt: 0 };
+  const sameDay = attempt.expiresAt && Utilities.formatDate(new Date(attempt.expiresAt), "Asia/Kolkata", "yyyy-MM-dd") === Utilities.formatDate(now, "Asia/Kolkata", "yyyy-MM-dd");
+  const waitMessage = sameDay ? "Please try again after 6 AM." : "Please try again after 6 AM tomorrow.";
+  if (attempt.count >= FAILED_LOGIN_LIMIT) {
+    if (attempt.legacy) backendServices.setFailedLoginCount(uSheet, userCols, candidateIndices[0] + 2, attemptEmail, attempt.count, attempt.expiresAt);
+    return backendServices.invalidPinResult(attempt.count, waitMessage);
+  }
+  const headerPinCol = userCols.pinCol;
+  const headerUuidCol = userCols.uuidCol;
 
   let authenticatedIndex = -1;
   let authenticatedRow = null;
@@ -2934,7 +3498,9 @@ function loginUser(identifier, pin) {
 
   for (const idx of candidateIndices) {
     const r = allUsers[idx];
-    const uEmail = String(r[emailCol] !== undefined ? r[emailCol] : (r[1] || "")).trim().toLowerCase();
+    if (r[userCols.sharedInternalEmailCol]) continue;
+    const uEmail = extractCleanEmail(r[emailCol]);
+    if (!attemptEmail && uEmail && readAttempt(r, uEmail).count >= FAILED_LOGIN_LIMIT) continue;
     const uuid = headerUuidCol !== -1 ? String(r[headerUuidCol] || "").trim() : String(r[userCols.uuidCol] || "").trim();
 
     const candidatePinCells = [];
@@ -2966,7 +3532,7 @@ function loginUser(identifier, pin) {
 
       let isLegacyCipherMatch = false;
       try {
-        const dec = decryptValue(storedStr);
+        const dec = backendServices.decryptValue(storedStr);
         if (constantTimeEquals(dec, cleanPin) || (dec && !isNaN(cleanPin) && !isNaN(dec) && Number(cleanPin) === Number(dec))) {
           isLegacyCipherMatch = true;
         }
@@ -2974,14 +3540,14 @@ function loginUser(identifier, pin) {
 
       let isEncryptedMatch = false;
       try {
-        if (constantTimeEquals(encryptValue(cleanPin), storedStr)) isEncryptedMatch = true;
+        if (constantTimeEquals(backendServices.encryptValue(cleanPin), storedStr)) isEncryptedMatch = true;
       } catch (e) {}
 
       let isEmailSaltMatch = false;
-      if (uEmail) {
-        const hashEmail = computeSha256Hex(cleanPin + uEmail);
-        const hashEmailPrefix = computeSha256Hex(cleanPin + uEmail.split("@")[0]);
-        if (constantTimeEquals(storedStr, hashEmail) || constantTimeEquals(storedStr, hashEmailPrefix)) isEmailSaltMatch = true;
+      if (uEmail && !constantTimeEquals(storedStr, sha256WithUuid)) {
+        const aliases = [uEmail, ...backendServices.legacyPinEmails(props, backendServices.legacyPinEmailKey(uuid))];
+        isEmailSaltMatch = aliases.some(email => constantTimeEquals(storedStr, computeSha256Hex(cleanPin + email)) ||
+          constantTimeEquals(storedStr, computeSha256Hex(cleanPin + email.split("@")[0])));
       }
 
       let isMd5Match = false;
@@ -3015,17 +3581,34 @@ function loginUser(identifier, pin) {
   }
 
   if (authenticatedIndex === -1) {
-    return { success: false, message: "Error - Invalid PIN entered." };
+    const activeNoPin = candidateIndices.some((idx) => {
+      const row = allUsers[idx];
+      return row && backendServices.isActiveAccount(row[statusCol]) && !String(row[userCols.pinCol] || "").trim();
+    });
+    if (activeNoPin) {
+      return { success: false, message: "Your account was reactivated or reset. Please use Forgot PIN? to set a new PIN." };
+    }
+    if (attemptEmail) {
+      const count = attempt.count + 1;
+      const expiresAt = count >= FAILED_LOGIN_LIMIT ? backendServices.nextLoginReset(now) : (attempt.expiresAt || backendServices.nextLoginReset(now));
+      backendServices.setFailedLoginCount(uSheet, userCols, candidateIndices[0] + 2, attemptEmail, count, expiresAt);
+      if (count === FAILED_LOGIN_LIMIT) backendServices.enqueueAsyncAppDetailNotification({ type: "pinTemporarilyBlocked", email: attemptEmail, expiresAt });
+      return backendServices.invalidPinResult(count, "Please try again after 6 AM tomorrow.");
+    }
+    return { success: false, invalidCredentials: true, message: "Error - Invalid PIN entered." };
   }
 
-  clearRateLimit("login", rlKey);
+  const authenticatedEmail = extractCleanEmail(authenticatedRow[emailCol]);
+  if (authenticatedEmail && (attempt.count || (userCols.failedLoginCol >= 0 && authenticatedRow[userCols.failedLoginCol]))) {
+    backendServices.setFailedLoginCount(uSheet, userCols, authenticatedIndex + 2, authenticatedEmail, 0, 0);
+  }
 
   const userRowIndex = authenticatedIndex;
   const userRow = authenticatedRow;
   const storedStr = authenticatedStoredStr;
   const sha256WithUuid = authenticatedSha256WithUuid;
 
-  const status = String(userRow[statusCol] || "Active").trim();
+  const status = String(userRow[statusCol] || "").trim();
   const cleanUserEmail = extractCleanEmail(userRow[emailCol] !== undefined ? userRow[emailCol] : userRow[1]);
   const displayUserName = String(userRow[nameCol] !== undefined ? userRow[nameCol] : (userRow[0] || "")).trim();
   if (status.toLowerCase() === "closed") {
@@ -3034,30 +3617,35 @@ function loginUser(identifier, pin) {
       isClosed: true,
       userEmail: cleanUserEmail,
       userName: displayUserName.split("(")[0].trim(),
-      reopenToken: signActionToken("reopen_account", cleanUserEmail, 900),
+      reopenToken: backendServices.signActionToken("reopen_account", cleanUserEmail, 900),
       message: "Your account is closed. Would you like to request to reopen your account?"
     };
   }
   if (status.toLowerCase() === "reopen requested") {
     return {
       success: false,
-      message: "Pending - Your request to reopen your account is currently awaiting administrator review and approval."
+      message: "Pending - Your request to reopen your account is currently awaiting manager review and approval."
     };
   }
   if (status.toLowerCase() === "inactive" || status.toLowerCase() === "rejected") {
-    return { success: false, message: "Error - Your account is " + status + ". Please contact administrator." };
+    return { success: false, message: "Error - Your account is " + status + ". Please contact manager." };
   }
   if (status.toLowerCase() === "pending bill payment") {
     return { success: false, isPendingBill: true, message: "Your account is pending bill payment. Please clear your monthly bill to restore access." };
   }
-  if (status.toLowerCase() === "pending") {
-    return { success: false, isPending: true, message: "Your account registration is pending approval. You can contact admin using Contact Us button." };
+  if (["pending", "pending approval", "pending access approval"].includes(status.toLowerCase())) {
+    return { success: false, isPending: true, message: "Your account registration is pending approval. You can contact manager using Contact Us button." };
+  }
+  if (!backendServices.isActiveAccount(status)) {
+    return { success: false, message: "Your account is not active. Use Contact Us for help." };
   }
 
   if (storedStr !== sha256WithUuid) {
     try {
       const targetPinCol = authenticatedPinCol !== -1 ? authenticatedPinCol : userCols.pinCol;
-      getUsersSheet().getRange(userRowIndex + 2, targetPinCol + 1).setValue(sha256WithUuid);
+      backendServices.getUsersSheet().getRange(userRowIndex + 2, targetPinCol + 1).setValue(sha256WithUuid);
+      const oldSaltKey = backendServices.legacyPinEmailKey(String(userRow[userCols.uuidCol] || ""));
+      if (oldSaltKey) props.deleteProperty(oldSaltKey);
     } catch (upgradeErr) {}
   }
 
@@ -3070,11 +3658,16 @@ function loginUser(identifier, pin) {
     return {
       success: false,
       isUnderMaintenance: true,
-      message: "Application is currently under scheduled maintenance. Non-admin access is temporarily restricted. Please try again later."
+      message: "Application is currently under scheduled maintenance. Non-manager access is temporarily restricted. Please try again later."
     };
   }
 
-  const sessionToken = createAuthSession(cleanUserEmail, userRoleStr, displayUserName);
+  let sessionToken;
+  try {
+    sessionToken = backendServices.createAuthSession(cleanUserEmail, userRoleStr, displayUserName);
+  } catch (error) {
+    return { success: false, message: "Could not start your session. Please try signing in again." };
+  }
 
   try {
     const userProps = PropertiesService.getUserProperties();
@@ -3094,11 +3687,11 @@ function loginUser(identifier, pin) {
   const lastLoggedInStr = (prevLoginDate && !isNaN(prevLoginDate.getTime())) ? formatDateIST(prevLoginDate, "MMM dd, yyyy hh:mm:ss a") : (prevLastLoggedIn ? String(prevLastLoggedIn) : "");
 
   try {
-    getUsersSheet().getRange(userRowIndex + 2, userCols.lastLoginCol + 1).setValue(encryptValue(formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss")));
-    _cache.allUsersSheetData = null;
+    backendServices.getUsersSheet().getRange(userRowIndex + 2, userCols.lastLoginCol + 1).setValue(backendServices.encryptValue(formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss")));
+    executionCache.allUsersSheetData = null;
   } catch (logErr) {}
 
-  const configuredExpiryDays = getDynamicIntConfig("pinExpiryDays", 30, 1);
+  const configuredExpiryDays = getDynamicIntConfig("pinExpiryDays");
   let pinExpiryDays = configuredExpiryDays;
   try {
     const rawPinDate = userRow[userCols.pinDateCol];
@@ -3116,7 +3709,7 @@ function loginUser(identifier, pin) {
   } catch (expErr) {}
 
   let rawDob = userRow[userCols.dobCol];
-  let dobStr = rawDob ? decryptValue(rawDob) : "";
+  let dobStr = rawDob ? backendServices.decryptValue(rawDob) : "";
   if (rawDob instanceof Date) {
     dobStr = formatDateIST(rawDob, "yyyy-MM-dd");
   }
@@ -3146,7 +3739,7 @@ function loginUser(identifier, pin) {
     const email = String(row[emailCol] !== undefined ? row[emailCol] : (row[1] || "")).trim();
     const rowStatus = String(row[userCols.statusCol] || "").trim().toLowerCase();
     const rowRole = String(row[userCols.roleCol] || "").trim().toLowerCase();
-    const rowManagers = parseUserManagers_(row[userCols.managerViewCol]);
+    const rowManagers = backendServices.parseUserManagers(row[userCols.managerViewCol]);
     if (!name || !email) return;
     const isSelfRow = (email.toLowerCase() === cleanUserEmail);
     const isTeamMember = (loggedRoleLower === "manager" && rowManagers.includes(cleanUserEmail));
@@ -3174,12 +3767,11 @@ function loginUser(identifier, pin) {
     const sheetTz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone() || Session.getScriptTimeZone() || "Asia/Kolkata";
     const todayMMDD = Utilities.formatDate(new Date(), sheetTz, "MM-dd");
 
-    const vipBdayEmail = getDynamicVipBirthdayEmail();
-    const isAshok = Boolean(vipBdayEmail && cleanUserEmail === vipBdayEmail);
-    if (todayMMDD === "12-30" && isAshok) {
+    const birthday = backendServices.getVipBirthdaySettings();
+    if (birthday.email && cleanUserEmail === birthday.email && todayMMDD === birthday.date) {
       isBirthdayToday = true;
       isChildBirthday = true;
-      childBirthdayName = "Kutty admin, Lokshith";
+      childBirthdayName = birthday.name || String(userRow[userCols.nameCol] || "").split("(")[0].trim();
     }
 
     if (rawDob instanceof Date && !isNaN(rawDob.getTime())) {
@@ -3228,14 +3820,18 @@ function loginUser(identifier, pin) {
     maintenanceStart: maintWindow.startStr,
     maintenanceEnd: maintWindow.endStr
   };
-}
+};
 
 /**
 * Revokes the active session token and clears stored session state on logout.
 */
 function logoutUser(authToken) {
-  revokeAuthSession(authToken);
+  backendServices.revokeAuthSession(authToken);
   return "Success - Logged out";
+}
+
+function isCurrentLoginSession(authToken) {
+  return Boolean(backendServices.getCurrentSessionIdentity(authToken));
 }
 
 /**
@@ -3254,7 +3850,7 @@ function validateUser(value) {
   }
   const session = requireAuthSession(parsed && parsed.sessionToken ? parsed.sessionToken : "");
   if (!session) return "Error - Unauthorized";
-  const allUsersFull = getAllUsersSheetData();
+  const allUsersFull = backendServices.getAllUsersSheetData();
   const cols = getUsersColumnIndices(allUsersFull[0] || []);
   const allUsers = allUsersFull.slice(1);
   const userRow = allUsers.find((r) => extractCleanEmail(r[cols.emailCol]) === session.email);
@@ -3274,47 +3870,43 @@ function validateUser(value) {
 */
 function adminSendResetPasswordEmail(targetEmail, authToken) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
-  if (!session) return { success: false, message: "Unauthorized: Admin or Manager session required." };
+  if (!session) return { success: false, message: "Unauthorized: Manager session required." };
   const cleanTarget = extractCleanEmail(targetEmail);
   if (!cleanTarget || !cleanTarget.includes("@")) return { success: false, message: "Valid target user email is required." };
-  if (session.roleLower === "manager" && !getManagerTeamEmailsSet_(session.email).has(cleanTarget.toLowerCase())) {
-    return { success: false, message: "Unauthorized: You can only manage users in your team." };
+  const found = backendServices.findUserRowByIdentifier(cleanTarget);
+  if (!found?.row || extractCleanEmail(found.row[found.cols.emailCol]) !== cleanTarget ||
+      cleanTarget === extractCleanEmail(session.email) ||
+      !backendServices.parseUserManagers(found.row[found.cols.managersCol]).includes(extractCleanEmail(session.email))) {
+    return { success: false, message: "Reset PIN is only available for active users assigned to you." };
   }
-
-  const found = findUserRowByIdentifier(cleanTarget);
-  if (!found || !found.row) {
-    return { success: false, message: "User not found." };
-  }
-  const targetStatus = String(found.row[found.cols.statusCol] || "").trim().toLowerCase();
-  if (targetStatus !== "active") {
+  if (!backendServices.isActiveAccount(found.row[found.cols.statusCol])) {
     return { success: false, message: "Reset PIN is only available for Active users." };
   }
   const userName = String(found.row[found.cols.nameCol] || cleanTarget).split("(")[0].trim();
   if (found.rowIndex >= 0 && found.cols && found.cols.pinDateCol !== undefined && found.cols.pinDateCol !== -1) {
-    getUsersSheet().getRange(found.rowIndex + 1, found.cols.pinDateCol + 1).setValue("");
-    _cache.allUsersSheetData = null;
-    invalidateSummaryCache();
+    backendServices.getUsersSheet().getRange(found.rowIndex + 1, found.cols.pinDateCol + 1).setValue("");
+    executionCache.allUsersSheetData = null;
+    invalidateSummaryCache_();
   }
   const appTitle = getDynamicAppTitle();
   const portalUrl = getDynamicPortalUrl();
-  const subject = "Reset PIN";
+  const subject = PIN_RESET_SUBJECT;
   const body = `
-    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto;">
+    <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto;">
       <p style="margin: 0 0 10px;">Dear <b>${escapeHtml(userName)}</b>,</p>
-      <p style="margin: 0 0 12px;">Your PIN has been reset by an administrator/manager for <strong>${escapeHtml(appTitle)}</strong>.</p>
-      <p style="margin: 0 0 14px;">Please log in to the portal; you will be prompted to set a new PIN:</p>
+      <p style="margin: 0 0 12px;">Your PIN has been reset by a manager for <strong>${escapeHtml(appTitle)}</strong>.</p>
+      <p style="margin: 0 0 14px;">Please sign in to the portal; you will be prompted to set a new PIN:</p>
       <div style="margin: 16px 0; text-align: center;">
-        <a href="${escapeHtml(portalUrl)}" style="background-color: #6366f1; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open Portal</a>
+        <a href="${escapeHtml(portalUrl)}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open Portal</a>
       </div>
       <b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
     </div>
   `;
-  const userMgrs = getUserManagers(cleanTarget);
+  const userMgrs = backendServices.getNotificationManagers(cleanTarget);
   const ccSet = new Set(userMgrs);
   if (session.email && session.email !== cleanTarget) ccSet.add(session.email.toLowerCase());
   const ccEmail = ccSet.size > 0 ? Array.from(ccSet).join(",") : null;
-  const replyToEmail = userMgrs.join(",") || getAllActiveManagerEmails_().join(",") || null;
-  sendThreadedBillingEmailAsync_(subject, cleanTarget, body, ccEmail, replyToEmail);
+  backendServices.sendMailAsync(subject, cleanTarget, body, ccEmail, false, null, { replyToAccount: cleanTarget });
   return { success: true, message: "PIN reset for " + cleanTarget + ". They will be prompted to set a new PIN on next login." };
 }
 
@@ -3325,23 +3917,24 @@ function getUsers(authToken, options) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
   if (!session) return options ? JSON.stringify({ rows: [], page: 1, pageSize: 10, totalCount: 0, totalPages: 0 }) : JSON.stringify([]);
   const isMgrScoped = session.roleLower === "manager";
-  const cacheKey = isMgrScoped ? ("usersList_mgr_" + session.email) : "usersList_admin";
-  const fullJson = getOrComputeSummary(cacheKey, () => {
-    const userSheetValues = getAllUsersSheetData();
+  const cacheKey = isMgrScoped ? ("usersDirectoryTeam_" + session.email) : "usersDirectoryAdmin";
+  const fullJson = getOrComputeSummary_(cacheKey, () => {
+    const userSheetValues = backendServices.getAllUsersSheetData();
     if (!userSheetValues || userSheetValues.length === 0) return JSON.stringify([]);
     const rawHeaders = userSheetValues[0] || [];
     const cols = getUsersColumnIndices(rawHeaders);
-    const mgrTeam = isMgrScoped ? getManagerTeamEmailsSet_(session.email) : null;
-    const hiddenCols = new Set([cols.uuidCol, cols.pinCol]);
+    const managerEmail = isMgrScoped ? extractCleanEmail(session.email) : "";
+    const hiddenCols = new Set([cols.uuidCol, cols.pinCol, cols.oldPinsCol]);
     const visibleColIndices = [];
     for (let c = 0; c < rawHeaders.length; c++) {
       if (!hiddenCols.has(c)) visibleColIndices.push(c);
     }
     const filteredSourceRows = [userSheetValues[0]];
     for (let r = 1; r < userSheetValues.length; r++) {
-      if (mgrTeam) {
-        const rowEm = (extractCleanEmail(userSheetValues[r][cols.emailCol]) || String(userSheetValues[r][cols.emailCol] || "")).trim().toLowerCase();
-        if (!rowEm || !mgrTeam.has(rowEm)) continue;
+      if (isMgrScoped) {
+        const row = userSheetValues[r];
+        if (extractCleanEmail(row[cols.emailCol]) !== managerEmail &&
+            !backendServices.parseUserManagers(row[cols.managersCol]).includes(managerEmail)) continue;
       }
       filteredSourceRows.push(userSheetValues[r]);
     }
@@ -3352,7 +3945,7 @@ function getUsers(authToken, options) {
       return visibleColIndices.map((c) => {
         if (c === cols.dobCol) {
           const rowDob = row[c];
-          return rowDob ? (rowDob instanceof Date ? formatDateIST(rowDob, "yyyy-MM-dd") : decryptValue(rowDob)) : "";
+          return rowDob ? (rowDob instanceof Date ? formatDateIST(rowDob, "yyyy-MM-dd") : backendServices.decryptValue(rowDob)) : "";
         }
         if (c === cols.pinDateCol) {
           if (row[c] instanceof Date) return formatDateIST(row[c], "yyyy-MM-dd");
@@ -3365,10 +3958,11 @@ function getUsers(authToken, options) {
           const d = new Date(String(row[c]).replace(" ", "T") + (String(row[c]).includes("T") || String(row[c]).includes("+") ? "" : "+05:30"));
           return !isNaN(d.getTime()) ? formatDateIST(d, "MMM dd, yyyy hh:mm:ss a") : String(row[c]);
         }
-        if (c === cols.moduleAccessCol || c === cols.pendingModulesCol) {
-          return formatPortalModules(row[c]);
-        }
-        if (c === cols.billPaidCol || c === cols.internalEmployeeCol) {
+        if (c === cols.pendingModulesCol) return row[c] ? backendServices.requestedAccess(row[cols.moduleAccessCol], row[c]).join(";") : "";
+        if (c === cols.moduleAccessCol) return formatPortalModules(row[c]);
+        if (c === cols.managersCol) return backendServices.parseUserManagers(row[c]).join(", ");
+        if (c === cols.billPaidCol) return row[c] === "" || row[c] == null ? "" : backendServices.readBillAmount(row[c]).cents / 100;
+        if (c === cols.internalEmployeeCol) {
           return isTruthyUserFlag(row[c]) ? "Yes" : "No";
         }
         return row[c] !== undefined && row[c] !== null ? row[c] : "";
@@ -3383,7 +3977,7 @@ function getUsers(authToken, options) {
       return nameA.localeCompare(nameB);
     });
     return JSON.stringify([header, ...userRows]);
-  });
+  }, options?.refresh === true);
   if (options && typeof options === "object" && options.page) {
     const parsed = JSON.parse(fullJson || "[]");
     if (!Array.isArray(parsed) || parsed.length <= 1) {
@@ -3430,22 +4024,35 @@ function updateUser(data) {
     : activeEmail;
     const isSelf = Boolean(activeEmail && targetEmail && activeEmail.toLowerCase() === targetEmail.toLowerCase());
 
-    if (!isPrivileged && !isSelf) return "Error - Unauthorized: Admin or Manager session required to manage other users.";
+    if (!isPrivileged && !isSelf) return "Error - Unauthorized: Manager session required to manage other users.";
 
-    const usersSheet = getUsersSheet();
-    const allUsers = decryptUsersMatrix(usersSheet.getDataRange().getValues());
+    const usersSheet = backendServices.getUsersSheet();
+    const allUsers = backendServices.decryptUsersMatrix(usersSheet.getDataRange().getValues());
     const cols = getUsersColumnIndices(allUsers[0] || []);
     const matchingIndex =
     allUsers.findIndex((row, idx) => idx > 0 && extractCleanEmail(row[cols.emailCol]) === targetEmail) + 1;
 
     if (matchingIndex === 0) return "Error - User not found";
+    const existingRow = allUsers[matchingIndex - 1] || [];
 
     const sheetRow = matchingIndex;
     const userRowIndex = matchingIndex - 1;
     const userStatus = allUsers[userRowIndex][cols.statusCol];
+    const sharedEmail = extractCleanEmail(allUsers[userRowIndex][cols.sharedInternalEmailCol]);
+    const nextStatus = String(userData.status ?? userStatus).trim().toLowerCase();
+    const nextEmployee = userData.internalEmployee ?? userData.internalemployee ?? allUsers[userRowIndex][cols.internalEmployeeCol];
+    if (sharedEmail && (nextStatus !== "inactive" || !isTruthyUserFlag(nextEmployee))) {
+      return "Error - Email address: Set a unique email before activating the account or changing its internal employee status.";
+    }
+    if (!isTruthyUserFlag(nextEmployee) && allUsers.slice(1).some(row => extractCleanEmail(row[cols.sharedInternalEmailCol]) === targetEmail)) {
+      return "Error - Email address: This address is shared with internal employees.";
+    }
+    const updatedCents = userData.billAmount === undefined ? null : backendServices.billCents(userData.billAmount);
+    if (userData.billAmount !== undefined && (!isPrivileged || updatedCents === null)) return "Error - Bill amount must be non-negative with up to two decimal places and can only be set by a manager.";
+    if (userStatus === "Pending Bill Payment" && backendServices.isActiveAccount(userData.status) && !isTruthyUserFlag(allUsers[userRowIndex][cols.internalEmployeeCol]) && (updatedCents ?? backendServices.readBillAmount(allUsers[userRowIndex][cols.billPaidCol]).cents) > 0) return "Error - Clear the outstanding bill before activating this account.";
     let userName = allUsers[userRowIndex][cols.nameCol];
     const currentRole = String(allUsers[userRowIndex][cols.roleCol] || "").trim();
-    const oldDobRaw = allUsers[userRowIndex][cols.dobCol] ? (allUsers[userRowIndex][cols.dobCol] instanceof Date ? formatDateIST(allUsers[userRowIndex][cols.dobCol], "yyyy-MM-dd") : decryptValue(allUsers[userRowIndex][cols.dobCol])) : "";
+    const oldDobRaw = allUsers[userRowIndex][cols.dobCol] ? (allUsers[userRowIndex][cols.dobCol] instanceof Date ? formatDateIST(allUsers[userRowIndex][cols.dobCol], "yyyy-MM-dd") : backendServices.decryptValue(allUsers[userRowIndex][cols.dobCol])) : "";
     const oldModulesStr = formatPortalModules(allUsers[userRowIndex][cols.moduleAccessCol] || "");
     const changes = [];
 
@@ -3455,28 +4062,36 @@ function updateUser(data) {
     let normalizedModulesStr = null;
     const requestedStatusForMod = userData.hasOwnProperty("status") ? String(userData.status).trim() : String(userStatus).trim();
     if (modInput !== undefined) {
-      const modsArr = normalizePortalModules(modInput);
-      if (requestedStatusForMod.toLowerCase() === "active" && modsArr.length === 0) {
-        return "Error - Please select at least one Accessible Tab when activating an account.";
+      const modsArr = backendServices.normalizeSelectableAccess(modInput);
+      if (modsArr === null) return "Error - One or more email subscriptions are no longer available.";
+      if (requestedStatusForMod.toLowerCase() === "active" && modsArr.length === 0 && !backendServices.isPendingModuleApproval(userStatus)) {
+        return "Error - Select at least one app or email when activating an account.";
       }
       normalizedModulesStr = modsArr.join(";");
     }
 
     const requestedRole = userData.hasOwnProperty("role") ? String(userData.role).trim() : "";
     if (!isPrivileged && (requestedRole || userData.hasOwnProperty("status") || userData.hasOwnProperty("managerView") || userData.hasOwnProperty("managerview"))) {
-      return "Error - Unauthorized: Only Administrators or Managers can modify roles, status, or Manager view permissions.";
+      return "Error - Unauthorized: Only Managers can modify roles, status, or Manager view permissions.";
     }
-    if (isPrivileged && (userData.hasOwnProperty("managers") || userData.hasOwnProperty("managerView") || userData.hasOwnProperty("managerview"))) {
-      const rawMgrInputCheck = userData.hasOwnProperty("managers") ? userData.managers : (userData.managerView !== undefined ? userData.managerView : userData.managerview);
-      if (parseUserManagers_(rawMgrInputCheck).length === 0) {
-        return "Error - Every user must have at least one manager assigned.";
+    const managerFieldProvided = isPrivileged && ["managers", "managerView", "managerview"].some(key => Object.prototype.hasOwnProperty.call(userData, key));
+    if (isPrivileged) {
+      const requestedManagers = managerFieldProvided
+        ? backendServices.parseUserManagers(userData.managers ?? userData.managerView ?? userData.managerview)
+        : backendServices.parseUserManagers(allUsers[userRowIndex][cols.managerViewCol]);
+      const available = backendServices.getAllActiveManagerEmails();
+      if (!requestedManagers.length || requestedManagers.some(email => !available.includes(email))) {
+        return "Error - Select at least one valid active manager for this user.";
       }
     }
+    if (!isAdmin && !isSelf && !backendServices.getManagerTeamEmailsSet(activeEmail).has(targetEmail)) {
+      return "Error - You can only update users assigned to your team.";
+    }
     if (!isAdmin && !isSelf && currentRole.toLowerCase() === "admin") {
-      return "Error - Unauthorized: Managers cannot modify Administrator accounts.";
+      return "Error - Unauthorized: Managers cannot modify higher-privilege Manager accounts.";
     }
     if (!isAdmin && requestedRole && requestedRole.toLowerCase() === "admin" && currentRole.toLowerCase() !== "admin") {
-      return "Error - Unauthorized: Only Administrators can assign the Admin role.";
+      return "Error - Unauthorized: Only authorized Managers can assign this role.";
     }
 
     const requestedStatus = userData.hasOwnProperty("status") ? String(userData.status).trim() : String(userStatus).trim();
@@ -3497,190 +4112,136 @@ function updateUser(data) {
       }
     }
 
-    if (userData.hasOwnProperty("name")) {
-      const cleanName = sanitizeSheetInput(String(userData.name || "").trim());
-      if (cleanName) {
-        if (cleanName !== String(userName || "").trim()) {
-          changes.push({ field: "Name", oldVal: String(userName || "").trim() || "-", newVal: cleanName });
-        }
-        usersSheet.getRange(sheetRow, cols.nameCol + 1).setValue(encryptValue(cleanName));
-        userName = cleanName;
-      }
+    const cleanName = userData.hasOwnProperty("name") ? sanitizeSheetInput(String(userData.name || "").trim()) : "";
+    if (userData.hasOwnProperty("dob") && userData.dob && isFutureDateStringIST(userData.dob)) {
+      return "Error - Date of Birth cannot be a future date.";
     }
-    if (userData.hasOwnProperty("dob")) {
-      if (userData.dob && isFutureDateStringIST(userData.dob)) {
-        return "Error - Date of Birth cannot be a future date.";
+    const pendingModsStr = (cols.pendingModulesCol !== -1)
+      ? backendServices.requestedAccess(allUsers[userRowIndex][cols.moduleAccessCol], allUsers[userRowIndex][cols.pendingModulesCol]).join(";")
+      : "";
+    const requestedNewStatus = (isPrivileged && userData.hasOwnProperty("status")) ? sanitizeSheetInput(String(userData.status || "").trim()) : "";
+    if (backendServices.isPendingModuleApproval(userStatus) && requestedNewStatus === "Active" && activeEmail === targetEmail) return "Error - Ask another manager to approve your access request.";
+    const isApprovingPendingAccess = requestedNewStatus === "Active" && (backendServices.isPendingModuleApproval(userStatus) || Boolean(allUsers[userRowIndex][cols.pendingModulesCol]));
+    const isRejectingPendingAccess = (userStatus === "Pending Access Approval" && (requestedNewStatus === "Reject" || requestedNewStatus === "Rejected"));
+    let effectiveNewModulesStr = normalizedModulesStr;
+    if (isApprovingPendingAccess && (effectiveNewModulesStr === null || effectiveNewModulesStr === oldModulesStr)) {
+      effectiveNewModulesStr = pendingModsStr;
+    }
+    if (isRejectingPendingAccess) effectiveNewModulesStr = null;
+    if (willBeManager && effectiveNewModulesStr !== null && !normalizePortalModules(effectiveNewModulesStr).includes("Plan My Day")) {
+      return "Error - Manager must retain Plan My Day access.";
+    }
+
+    const accessChange = effectiveNewModulesStr !== null && effectiveNewModulesStr !== oldModulesStr
+      ? backendServices.describeAccessChange(oldModulesStr, effectiveNewModulesStr) : null;
+    const removedDataApps = accessChange && isApprovingPendingAccess && backendServices.isPendingModuleApproval(userStatus)
+      ? backendServices.getRemovedDataApps(oldModulesStr, effectiveNewModulesStr) : [];
+    if (removedDataApps.length && !backendServices.enqueueAsyncAppDetailNotification({
+      type: "accountUpdated", targetEmail, userName: cleanName || userName, actorEmail: activeEmail, actorName: session.name,
+      finalStatus: "active", approved: true, changes: [accessChange], removedDataApps,
+      accountId: String(allUsers[userRowIndex][cols.uuidCol] || "")
+    })) {
+      return "Error - Access removal could not be scheduled. The request is still pending. Please try again.";
+    }
+
+    if (cleanName && cols.nameCol >= 0) {
+      if (cleanName !== String(userName || "").trim()) {
+        changes.push({ field: "Name", oldVal: String(userName || "").trim() || "-", newVal: cleanName });
       }
+      usersSheet.getRange(sheetRow, cols.nameCol + 1).setValue(backendServices.encryptValue(cleanName));
+      userName = cleanName;
+    }
+    if (userData.hasOwnProperty("dob") && cols.dobCol >= 0) {
       const nextDob = String(userData.dob || "").trim();
       if (nextDob !== String(oldDobRaw || "").trim()) {
         changes.push({ field: "Date of Birth", oldVal: String(oldDobRaw || "").trim() || "-", newVal: nextDob || "-" });
       }
-      usersSheet.getRange(sheetRow, cols.dobCol + 1).setValue(userData.dob ? encryptValue(userData.dob) : "");
+      usersSheet.getRange(sheetRow, cols.dobCol + 1).setValue(userData.dob ? backendServices.encryptValue(userData.dob) : "");
     }
-    const pendingModsStr = (cols.pendingModulesCol !== -1)
-      ? normalizePortalModules(allUsers[userRowIndex][cols.pendingModulesCol]).join(";")
-      : "";
-    const requestedNewStatus = (isPrivileged && userData.hasOwnProperty("status")) ? sanitizeSheetInput(String(userData.status || "").trim()) : "";
-    const isApprovingPendingAccess = (userStatus === "Pending Access Approval" && requestedNewStatus === "Active");
-    const isRejectingPendingAccess = (userStatus === "Pending Access Approval" && (requestedNewStatus === "Reject" || requestedNewStatus === "Rejected"));
 
-    if (isPrivileged && userData.hasOwnProperty("status")) {
+    if (isPrivileged && userData.hasOwnProperty("status") && cols.statusCol >= 0) {
       const nextStatus = isRejectingPendingAccess ? "Active" : requestedNewStatus;
       if (nextStatus !== String(userStatus || "").trim()) {
         changes.push({ field: "Status", oldVal: String(userStatus || "").trim() || "-", newVal: nextStatus || "-" });
       }
-      usersSheet.getRange(matchingIndex, cols.statusCol + 1).setValue(encryptValue(nextStatus));
+      usersSheet.getRange(matchingIndex, cols.statusCol + 1).setValue(backendServices.encryptValue(nextStatus));
     }
-    if (isPrivileged && userData.hasOwnProperty("role")) {
+    if (isPrivileged && userData.hasOwnProperty("role") && cols.roleCol >= 0) {
       const nextRole = sanitizeSheetInput(String(userData.role || "").trim());
       if (nextRole !== currentRole) {
         changes.push({ field: "Role", oldVal: currentRole || "-", newVal: nextRole || "-" });
       }
-      usersSheet.getRange(matchingIndex, cols.roleCol + 1).setValue(encryptValue(nextRole));
+      usersSheet.getRange(matchingIndex, cols.roleCol + 1).setValue(backendServices.encryptValue(nextRole));
       if (currentRole.toLowerCase() === "manager" && nextRole.toLowerCase() !== "manager") {
-        removeManagerFromAllUsers_(targetEmail);
+        backendServices.removeManagerFromAllUsers(targetEmail);
       }
     }
     if (isPrivileged && userData.hasOwnProperty("status")) {
       const nextStLower = String(userData.status || "").trim().toLowerCase();
       if (nextStLower && nextStLower !== "active") {
-        removeManagerFromAllUsers_(targetEmail);
+        backendServices.removeManagerFromAllUsers(targetEmail);
       }
     }
-    if (isPrivileged && (userData.hasOwnProperty("managers") || userData.hasOwnProperty("managerView") || userData.hasOwnProperty("managerview"))) {
-      const oldMgrs = parseUserManagers_(allUsers[userRowIndex][cols.managerViewCol]);
+    if (isPrivileged && cols.managerViewCol >= 0 && (userData.hasOwnProperty("managers") || userData.hasOwnProperty("managerView") || userData.hasOwnProperty("managerview"))) {
+      const oldMgrs = backendServices.parseUserManagers(allUsers[userRowIndex][cols.managerViewCol]);
       const rawMgrInput = userData.hasOwnProperty("managers") ? userData.managers : (userData.managerView !== undefined ? userData.managerView : userData.managerview);
-      const nextMgrs = parseUserManagers_(rawMgrInput);
+      const nextMgrs = backendServices.parseUserManagers(rawMgrInput);
       const nextMgrStr = nextMgrs.join(", ");
       const oldMgrStr = oldMgrs.join(", ");
       if (nextMgrStr !== oldMgrStr) {
         changes.push({ field: "Managers", oldVal: oldMgrStr || "-", newVal: nextMgrStr || "-" });
       }
-      usersSheet.getRange(matchingIndex, cols.managerViewCol + 1).setValue(nextMgrStr ? encryptValue(sanitizeSheetInput(nextMgrStr)) : "");
+      usersSheet.getRange(matchingIndex, cols.managerViewCol + 1).setValue(nextMgrStr ? backendServices.encryptValue(sanitizeSheetInput(nextMgrStr)) : "");
     }
-    let effectiveNewModulesStr = normalizedModulesStr;
-    if (isApprovingPendingAccess && pendingModsStr && (effectiveNewModulesStr === null || effectiveNewModulesStr === oldModulesStr)) {
-      effectiveNewModulesStr = pendingModsStr;
-    }
-    if (isRejectingPendingAccess) {
-      effectiveNewModulesStr = null;
-    }
-    if (effectiveNewModulesStr !== null) {
-      if (effectiveNewModulesStr !== oldModulesStr) {
-        changes.push({
-          field: "Accessible Tabs",
-          oldVal: oldModulesStr ? oldModulesStr.replace(/;/g, ", ") : "-",
-          newVal: effectiveNewModulesStr ? effectiveNewModulesStr.replace(/;/g, ", ") : "-"
-        });
-      }
-      usersSheet.getRange(matchingIndex, cols.moduleAccessCol + 1).setValue(effectiveNewModulesStr ? encryptValue(sanitizeSheetInput(effectiveNewModulesStr)) : "");
+    if (effectiveNewModulesStr !== null && cols.moduleAccessCol >= 0) {
+      if (accessChange) changes.push(accessChange);
+      usersSheet.getRange(matchingIndex, cols.moduleAccessCol + 1).setValue(backendServices.encodeCurrentAccess(effectiveNewModulesStr));
     }
     if ((isApprovingPendingAccess || isRejectingPendingAccess) && cols.pendingModulesCol !== -1) {
       usersSheet.getRange(matchingIndex, cols.pendingModulesCol + 1).setValue("");
     }
-    if (isPrivileged && (userData.hasOwnProperty("internalEmployee") || userData.hasOwnProperty("internalemployee"))) {
+    if (isPrivileged && cols.internalEmployeeCol >= 0 && (userData.hasOwnProperty("internalEmployee") || userData.hasOwnProperty("internalemployee"))) {
       const nextIntEmp = isTruthyUserFlag(userData.internalEmployee !== undefined ? userData.internalEmployee : userData.internalemployee) ? "Yes" : "No";
       const oldIntEmp = isTruthyUserFlag(allUsers[userRowIndex][cols.internalEmployeeCol]) ? "Yes" : "No";
       if (nextIntEmp !== oldIntEmp) {
         changes.push({ field: "Internal Employee", oldVal: oldIntEmp, newVal: nextIntEmp });
       }
-      usersSheet.getRange(matchingIndex, cols.internalEmployeeCol + 1).setValue(encryptValue(nextIntEmp));
+      usersSheet.getRange(matchingIndex, cols.internalEmployeeCol + 1).setValue(backendServices.encryptValue(nextIntEmp));
     }
-    if (isPrivileged && (userData.hasOwnProperty("markBillPaid") || userData.hasOwnProperty("markbillpaid"))) {
-      const markedPaid = isTruthyUserFlag(userData.markBillPaid !== undefined ? userData.markBillPaid : userData.markbillpaid);
-      if (markedPaid) {
-        usersSheet.getRange(matchingIndex, cols.billPaidCol + 1).setValue(encryptValue("No"));
-        if (userStatus === "Pending Bill Payment") {
-          usersSheet.getRange(matchingIndex, cols.statusCol + 1).setValue(encryptValue("Active"));
-          changes.push({ field: "Status", oldVal: userStatus, newVal: "Active" });
-        }
-        changes.push({ field: "Bill Payment", oldVal: "Pending", newVal: "Paid (Flag Reset)" });
-      } else {
-        usersSheet.getRange(matchingIndex, cols.billPaidCol + 1).setValue(encryptValue("No"));
+    if (isPrivileged && cols.billPaidCol >= 0 && (userData.billAmount !== undefined || isTruthyUserFlag(userData.markBillPaid))) {
+      const currentBill = backendServices.readBillAmount(allUsers[userRowIndex][cols.billPaidCol]);
+      const cents = userData.billAmount !== undefined ? backendServices.billCents(userData.billAmount) : 0;
+      usersSheet.getRange(matchingIndex, cols.billPaidCol + 1).setValue(backendServices.encodeBillAmount({ ...currentBill, cents }));
+      if (currentBill.cents !== cents) changes.push({ field: "Bill Amount", oldVal: (currentBill.cents / 100).toFixed(2), newVal: (cents / 100).toFixed(2) });
+      if (userStatus === "Pending Bill Payment" && cents === 0 && requestedNewStatus.toLowerCase() !== "inactive") {
+        if (cols.statusCol >= 0) usersSheet.getRange(matchingIndex, cols.statusCol + 1).setValue(backendServices.encryptValue("Active"));
+        changes.push({ field: "Status", oldVal: userStatus, newVal: "Active" });
       }
     }
-    if (isPrivileged && userData.hasOwnProperty("lastpinchangedate")) {
+    if (isPrivileged && cols.pinDateCol >= 0 && userData.hasOwnProperty("lastpinchangedate")) {
       const pinDtVal = userData.lastpinchangedate instanceof Date ? formatDateIST(userData.lastpinchangedate, "yyyy-MM-dd HH:mm:ss") : String(userData.lastpinchangedate || "");
-      usersSheet.getRange(sheetRow, cols.pinDateCol + 1).setValue(pinDtVal ? encryptValue(pinDtVal) : "");
+      usersSheet.getRange(sheetRow, cols.pinDateCol + 1).setValue(pinDtVal ? backendServices.encryptValue(pinDtVal) : "");
     }
-    _cache.allUsersSheetData = null;
-    invalidateSummaryCache();
-
-    const userMgrsList = getUserManagers(targetEmail);
-    const allActiveMgrsList = getAllActiveManagerEmails_();
-    const mgrsCc = userMgrsList.join(",") || null;
-    const mgrsReplyTo = mgrsCc || allActiveMgrsList.join(",") || null;
-
-    if (isPrivileged && userData.hasOwnProperty("status") && userData.status && targetEmail) {
-      const newStatus = String(userData.status).trim();
-      const statusSubject = "User Account Update";
-      let statusMsg = `Your account status in ${escapeHtml(getDynamicAppName())} has been updated to <b>${escapeHtml(newStatus)}</b>.`;
-if (userStatus === "Pending Access Approval" && newStatus === "Active") {
-  statusMsg = "Good news! Your requested tab access update has been approved and activated in " + getDynamicAppName() + ".";
-} else if (userStatus === "Pending Access Approval" && (newStatus === "Reject" || newStatus === "Rejected")) {
-  statusMsg = "Your requested tab access change in " + getDynamicAppName() + " was not approved. Your existing access remains active.";
-} else if (userStatus === "Pending" && newStatus === "Active") {
-  statusMsg = "Good news! Your account request has been approved. You can now log in to " + getDynamicAppName() + " using your registered email and PIN.";
-} else if (userStatus === "Pending" && (newStatus === "Reject" || newStatus === "Rejected")) {
-  statusMsg = "Unfortunately, we are unable to proceed with your request. Your account request for " + getDynamicAppName() + " has been declined. Please contact the administrator if you have any questions.";
-} else if (newStatus === "Inactive") {
-  statusMsg = "Your user account for " + getDynamicAppName() + " has been inactivated. Please contact the administrator if you have any questions.";
-}
-
-const statusBody = `
-  <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Account Status Update</div>
-  <p>Dear <b>${escapeHtml(userName)}</b>,</p>
-  <p>${statusMsg}</p>
-  <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
-    <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">User Name</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(userName)}</td></tr>
-    <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Email</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(targetEmail)}</td></tr>
-    <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Status</td><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; color: ${newStatus === "Active" ? "#10b981" : "#ef4444"};">${escapeHtml(newStatus)}</td></tr>
-  </table>
-  <div style="margin: 20px 0; text-align: center;">
-    <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color: #6366f1; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Log in to Portal</a>
-  </div>
-  <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-`;
-sendMailAsync_(statusSubject, targetEmail, statusBody, mgrsCc, false, mgrsReplyTo, { consentTargetEmail: targetEmail });
+    if (isPrivileged && userData.hasOwnProperty("status") && requestedNewStatus.toLowerCase() === "inactive") {
+      backendServices.clearInactiveAccountFields(usersSheet, matchingIndex, cols, allUsers[0].length);
     }
+    executionCache.allUsersSheetData = null;
+    invalidateSummaryCache_();
 
-    try {
-if (userData.hasOwnProperty("dob") && userData.dob) {
-  _cache.allUsersSheetData = null;
-  triggerBirthdayWishIfDobIsToday_(userData.dob, targetEmail);
-}
-if (changes.length > 0 && targetEmail) {
-  const updatedByName = getUserNameByEmail(activeEmail) || "Administrator";
-  const changeRowsHtml = changes.map(c =>
-  `<tr>
-      <td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">${escapeHtml(c.field)}</td>
-      <td style="padding: 8px; border: 1px solid #e2e8f0; color: #64748b;">${escapeHtml(c.oldVal)}</td>
-      <td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: 600; color: #0f172a;">${escapeHtml(c.newVal)}</td>
-    </tr>`
-  ).join("");
-  const userChangeSubject = "Account Updated";
-  const userChangeBody = `
-    <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Account Details Updated</div>
-    <p>Dear <b>${escapeHtml(userName)}</b>,</p>
-    <p>Your account in <strong>${escapeHtml(getDynamicAppTitle())}</strong> was updated by <b>${escapeHtml(updatedByName)}</b> (${escapeHtml(activeEmail)}). Summary of changes:</p>
-    <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px;">
-      <thead>
-        <tr style="background: #f1f5f9; text-align: left;">
-          <th style="padding: 8px; border: 1px solid #e2e8f0;">Field</th>
-          <th style="padding: 8px; border: 1px solid #e2e8f0;">Previous Value</th>
-          <th style="padding: 8px; border: 1px solid #e2e8f0;">New Value</th>
-        </tr>
-      </thead>
-      <tbody>${changeRowsHtml}</tbody>
-    </table>
-    <div style="margin: 18px 0; text-align: center;">
-      <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color: #6366f1; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open Portal</a>
-    </div>
-    <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-  `;
-  sendMailAsync_(userChangeSubject, targetEmail, userChangeBody, mgrsCc, false, mgrsReplyTo, { consentTargetEmail: targetEmail });
-}
-    } catch (auditErr) {}
+    if (!removedDataApps.length && changes.length > 0 && targetEmail) {
+      const finalStatus = String(changes.filter(change => change.field === "Status").pop()?.newVal ?? userStatus).trim().toLowerCase();
+      const previousStatus = String(userStatus || "").trim().toLowerCase();
+      const approved = finalStatus === "active" && /^(pending|pending approval|pending access approval|reopen requested)$/.test(previousStatus);
+      backendServices.enqueueAsyncAppDetailNotification({
+        type: "accountUpdated", targetEmail, userName, actorEmail: activeEmail,
+        actorName: session.name, finalStatus, changes, approved
+      });
+    }
+    const dobChange = changes.find(c => c.field === "Date of Birth");
+    if (dobChange && Object.prototype.hasOwnProperty.call(userData, "dob") && userData.dob) {
+      backendServices.enqueueAsyncAppDetailNotification({ type: "birthdayCheck", email: targetEmail, dob: userData.dob });
+    }
+    backendServices.enqueueMaxSafeUsersCheckIfConfigured();
 
     return "Success - User updated successfully";
   });
@@ -3691,22 +4252,62 @@ if (changes.length > 0 && targetEmail) {
 /**
 * Approves a pending user account strictly after Admin or Manager session verification.
 */
+backendServices.sendAccountUpdateNotice = function sendAccountUpdateNotice(task) {
+  const { targetEmail, actorEmail, finalStatus, approved, changes } = task;
+  const account = backendServices.findUserRowByIdentifier(targetEmail);
+  const status = account ? account.row[account.cols.statusCol] : finalStatus;
+  const name = escapeHtml(task.userName || "Portal user");
+  const actor = escapeHtml(task.actorName || (actorEmail && backendServices.getUserNameByEmail(actorEmail)) || "Manager");
+  const subject = USER_LIFECYCLE_SUBJECT;
+  const address = getDynamicPortalUrl();
+  const button = backendServices.portalMailButton(address, "Open the portal");
+  const managers = backendServices.getNotificationManagers(targetEmail);
+  const formatChange = change => "<li><strong>" + escapeHtml(change.field) + ":</strong> " +
+    escapeHtml(change.oldVal) + " &rarr; " + escapeHtml(change.newVal) + "</li>";
+  if (approved) {
+    if (account && !backendServices.isActiveAccount(status)) return true;
+    const accessChange = changes.find(change => change.field === "Current Access");
+    const summary = changes.length ? "<ul>" + changes.map(formatChange).join("") + "</ul>" : "";
+    const cleared = task.clearedDataApps?.length ?
+      "<p>Records you owned in these apps were cleared: <strong>" + escapeHtml(task.clearedDataApps.join(", ")) + "</strong>.</p>" : "";
+    const body = "<p>Hello " + name + ",</p><p>" +
+      (accessChange ? "Your access change has been approved." : "Your access has been approved.") +
+      " Use your sign-in email and PIN to sign in.</p>" + summary + cleared + button;
+    return backendServices.sendMail(subject, targetEmail, body, null, managers.join(","), false, null, {
+      explicitRecipients: true, approvalLoginEmail: targetEmail, replyToAccount: targetEmail,
+      replyToManagers: managers, threadKey: targetEmail
+    });
+  }
+  if (!targetEmail) return false;
+  const isRejected = String(finalStatus || "").toLowerCase() === "rejected";
+  const updates = changes.map(formatChange).join("");
+  const msgBody = isRejected
+    ? "<p>Your account request has been declined (<strong>" + escapeHtml(changes[0]?.oldVal || "Pending") + " &rarr; Rejected</strong>).</p><p>If you have any questions or need assistance, please reach out to us via Contact Us using the button below.</p>" + button
+    : "<p>Your account details have been updated by <strong>" + actor + "</strong>:</p><ul>" + updates + "</ul>" + button;
+  return backendServices.sendMail(subject, targetEmail, msgBody, null, managers.join(","), false, null, {
+    explicitRecipients: true, replyToAccount: targetEmail, replyToManagers: managers, threadKey: targetEmail
+  });
+};
+
 function approveUserDirect(userEmail, authToken) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
-  if (!session) return "Error - Unauthorized: Admin or Manager session required.";
-  return approveUserDirectInternal(userEmail);
+  if (!session) return "Error - Unauthorized: Manager session required.";
+  if (session.roleLower === "manager" && !backendServices.getManagerTeamEmailsSet(session.email).has(extractCleanEmail(userEmail))) {
+    return "Error - You can only approve users assigned to your team.";
+  }
+  return backendServices.approveUserDirectInternal(userEmail, session);
 }
 
 /**
 * Activates a user account in Users sheet and sends confirmation emails (called after auth or signed link verification).
 */
-function approveUserDirectInternal(userEmail) {
+backendServices.approveUserDirectInternal = function approveUserDirectInternal(userEmail, session = null) {
   return withScriptLock(() => {
     const targetEmail = String(userEmail || "").trim().toLowerCase();
     if (!targetEmail) return "Error - Invalid user email";
 
-    const usersSheet = getUsersSheet();
-    const allUsers = decryptUsersMatrix(usersSheet.getDataRange().getValues());
+    const usersSheet = backendServices.getUsersSheet();
+    const allUsers = backendServices.decryptUsersMatrix(usersSheet.getDataRange().getValues());
     const cols = getUsersColumnIndices(allUsers[0] || []);
     const matchingIndex = allUsers.findIndex(
     (row, idx) => idx > 0 && String(row[cols.emailCol] || "").trim().toLowerCase() === targetEmail
@@ -3714,6 +4315,7 @@ function approveUserDirectInternal(userEmail) {
 
     if (matchingIndex === -1) return "Error - User not found in Users directory";
 
+    if (allUsers[matchingIndex][cols.sharedInternalEmailCol]) return "Error - Email address: Set a unique email before activating this account.";
     const rowNum = matchingIndex + 1;
     const userName = allUsers[matchingIndex][cols.nameCol] || "User";
     const userRole = String(allUsers[matchingIndex][cols.roleCol] || "").trim().toLowerCase();
@@ -3733,78 +4335,68 @@ function approveUserDirectInternal(userEmail) {
     }
 
     const curStatus = String(allUsers[matchingIndex][cols.statusCol] || "").trim().toLowerCase();
-    if (curStatus === "pending access approval" && cols.pendingModulesCol !== -1) {
-      const pendingMods = normalizePortalModules(allUsers[matchingIndex][cols.pendingModulesCol]).join(";");
-      if (pendingMods) {
-        usersSheet.getRange(rowNum, cols.moduleAccessCol + 1).setValue(encryptValue(sanitizeSheetInput(pendingMods)));
+    if (curStatus === "active") return "Success - User is already active.";
+    if (curStatus === "pending bill payment" && !isTruthyUserFlag(allUsers[matchingIndex][cols.internalEmployeeCol]) && backendServices.readBillAmount(allUsers[matchingIndex][cols.billPaidCol]).cents > 0) {
+      return "Error - Clear the outstanding bill before activating this account.";
+    }
+    if (!backendServices.getUserManagers(targetEmail).length) return "Error - Assign an active manager before approving this user.";
+    if (backendServices.isPendingModuleApproval(curStatus) && !session) return "Error - Sign in as a manager to approve an access change.";
+    if (backendServices.isPendingModuleApproval(curStatus) && session?.email === targetEmail) return "Error - Ask another manager to approve your access request.";
+    const changes = [];
+    let removedDataApps = [];
+    const approvalNotice = {
+      type: "accountUpdated", targetEmail, userName, actorEmail: session?.email || "",
+      actorName: session?.name || "Manager", finalStatus: "active", changes, approved: true
+    };
+    if (cols.pendingModulesCol !== -1 && allUsers[matchingIndex][cols.pendingModulesCol]) {
+      const oldAccess = allUsers[matchingIndex][cols.moduleAccessCol];
+      const pendingMods = backendServices.requestedAccess(oldAccess, allUsers[matchingIndex][cols.pendingModulesCol]).join(";");
+      const change = backendServices.describeAccessChange(oldAccess, pendingMods);
+      if (change.oldVal !== change.newVal) changes.push(change);
+      if (backendServices.isPendingModuleApproval(curStatus)) {
+        removedDataApps = backendServices.getRemovedDataApps(oldAccess, pendingMods);
       }
+      if (removedDataApps.length && !backendServices.enqueueAsyncAppDetailNotification({
+        ...approvalNotice, removedDataApps, accountId: String(allUsers[matchingIndex][cols.uuidCol] || "")
+      })) {
+        return "Error - Access removal could not be scheduled. The request is still pending. Please try again.";
+      }
+      usersSheet.getRange(rowNum, cols.moduleAccessCol + 1).setValue(backendServices.encodeCurrentAccess(pendingMods));
       usersSheet.getRange(rowNum, cols.pendingModulesCol + 1).setValue("");
+    } else if (allUsers[matchingIndex][cols.moduleAccessCol]) {
+      const grantedDesc = backendServices.describeCurrentAccess(allUsers[matchingIndex][cols.moduleAccessCol]);
+      if (grantedDesc) changes.push({ field: "Current Access", oldVal: "Pending Approval", newVal: grantedDesc });
     }
-    usersSheet.getRange(rowNum, cols.statusCol + 1).setValue(encryptValue("Active"));
-    _cache.allUsersSheetData = null;
+    usersSheet.getRange(rowNum, cols.statusCol + 1).setValue(backendServices.encryptValue("Active"));
+    executionCache.allUsersSheetData = null;
 
-    const portalUrl = getDynamicPortalUrl();
-    const welcomeBody = `
-      <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Welcome to ${escapeHtml(getDynamicAppName())}!</div>
-      <p>Dear <b>${escapeHtml(userName)}</b>,</p>
-      <p>Congratulations! Your account for <strong>${escapeHtml(getDynamicAppName())}</strong> has been approved and activated by the administrator.</p>
-      <p>You can now log in to access your portfolio, track transactions, manage chits, gold holdings, and assigned tasks securely.</p>
-      <div style="margin: 24px 0; text-align: center;">
-        <a href="${escapeHtml(portalUrl)}" style="background-color: #6366f1; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open ${escapeHtml(getDynamicAppName())}</a>
-      </div>
-      <p style="color: #64748b; font-size: 13px;">Direct URL: <a href="${escapeHtml(portalUrl)}" style="color: #6366f1;">${escapeHtml(portalUrl)}</a></p>
-      <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-    `;
-    const userMgrsList = getUserManagers(targetEmail);
-    const mgrCcStr = userMgrsList.join(",") || null;
-    const allMgrsStr = getAllActiveManagerEmails_().join(",") || null;
-    const userLifecycleSubject = "User Account Update";
-    sendMail(
-    userLifecycleSubject,
-    targetEmail,
-    welcomeBody,
-    null,
-    mgrCcStr,
-    false,
-    mgrCcStr || allMgrsStr,
-    { consentTargetEmail: targetEmail }
-    );
-
-    const adminApprovalBody = `
-      <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">User Account Approved</div>
-      <p>The following user account has been approved and activated in <strong>${escapeHtml(getDynamicAppName())}</strong>:</p>
-      <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 18px; margin: 16px 0; font-size: 13px; color: #334155; line-height: 1.8;">
-        <b>Name:</b> ${escapeHtml(userName)}<br>
-        <b>Email Address:</b> ${escapeHtml(targetEmail)}<br>
-        <b>Status:</b> Active<br>
-        <b>Approved On:</b> ${new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}
-      </div>
-      <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-    `;
-    const notifyTargets = userMgrsList.length > 0 ? userMgrsList : getAllActiveManagerEmails_();
-    if (notifyTargets.length > 0) {
-      const targetStr = notifyTargets.join(",");
-      sendMail(userLifecycleSubject, targetStr, adminApprovalBody, null, null, false, targetStr, { noManagerCc: true });
+    if (!removedDataApps.length) {
+      if (!backendServices.enqueueAsyncAppDetailNotification(approvalNotice)) {
+        backendServices.sendAccountUpdateNotice(approvalNotice);
+      }
     }
 
-    invalidateSummaryCache();
-    return `Success - User ${targetEmail} approved and activated`;
+    invalidateSummaryCache_();
+    return `Success - User ${targetEmail} approved and activated (confirmation email will arrive shortly)`;
   });
-}
+};
 
 /**
 * Rejects a user access or reopen request strictly after Admin or Manager session verification.
 */
 function rejectUserDirect(userEmail, authToken) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
-  if (!session) return "Error - Unauthorized: Admin or Manager session required.";
+  if (!session) return "Error - Unauthorized: Manager session required.";
+  if (session.roleLower === "manager" && !backendServices.getManagerTeamEmailsSet(session.email).has(extractCleanEmail(userEmail))) {
+    return "Error - You can only review users assigned to your team.";
+  }
   try {
     return withScriptLock(() => {
       const cleanEmail = String(userEmail || "").trim().toLowerCase();
       if (!cleanEmail) return "Error - Invalid user email";
 
-      const usersSheet = getUsersSheet();
-      const allUsers = decryptUsersMatrix(usersSheet.getDataRange().getValues());
+      const usersSheet = backendServices.getUsersSheet();
+      const allUsers = backendServices.decryptUsersMatrix(usersSheet.getDataRange().getValues());
       const cols = getUsersColumnIndices(allUsers[0] || []);
       const matchingIndex = allUsers.findIndex(
       (row, idx) => idx > 0 && String(row[cols.emailCol] || "").trim().toLowerCase() === cleanEmail
@@ -3819,31 +4411,24 @@ function rejectUserDirect(userEmail, authToken) {
         if (cols.pendingModulesCol !== -1) {
           usersSheet.getRange(rowNum, cols.pendingModulesCol + 1).setValue("");
         }
-        usersSheet.getRange(rowNum, cols.statusCol + 1).setValue(encryptValue("Active"));
-        _cache.allUsersSheetData = null;
-        invalidateSummaryCache();
-        const declineBody = `
-          <div style="font-size: 15px; font-weight: 600; color: #dc2626; margin-bottom: 12px;">Tab Access Request Declined</div>
-          <p>Dear <b>${escapeHtml(userName)}</b>,</p>
-          <p>Your requested tab access update in <strong>${escapeHtml(getDynamicAppTitle())}</strong> was not approved by the administrator. Your existing access remains active.</p>
-          <br><p>Thanks,<br><b>Team ${escapeHtml(getDynamicAppName())}</b></p>
-        `;
-        sendMailAsync_("Account Updated", cleanEmail, declineBody);
+        usersSheet.getRange(rowNum, cols.statusCol + 1).setValue(backendServices.encryptValue("Active"));
+        executionCache.allUsersSheetData = null;
+        invalidateSummaryCache_();
+        backendServices.enqueueAsyncAppDetailNotification({
+          type: "accountUpdated", targetEmail: cleanEmail, userName, actorEmail: session.email, actorName: session.name,
+          finalStatus: "active", changes: [{ field: "Tab access request", oldVal: "Pending", newVal: "Declined" }]
+        });
         return `Success - Tab access request for ${cleanEmail} declined; existing access kept Active`;
       }
-      usersSheet.getRange(rowNum, cols.statusCol + 1).setValue(encryptValue("Rejected"));
-      _cache.allUsersSheetData = null;
+      usersSheet.getRange(rowNum, cols.statusCol + 1).setValue(backendServices.encryptValue("Rejected"));
+      executionCache.allUsersSheetData = null;
 
-      const userBody = `
-        <div style="font-size: 15px; font-weight: 600; color: #dc2626; margin-bottom: 12px;">Account Request Update</div>
-        <p>Dear <b>${escapeHtml(userName)}</b>,</p>
-        <p>Your account access or reopen request for <strong>${escapeHtml(getDynamicAppTitle())}</strong> has been reviewed and was not approved by the administrator.</p>
-        <p>If you believe this decision was made in error, please contact the administrator.</p>
-        <br><p>Thanks,<br><b>Team ${escapeHtml(getDynamicAppName())}</b></p>
-      `;
-      sendMailAsync_("Account Request Status", cleanEmail, userBody);
+      backendServices.enqueueAsyncAppDetailNotification({
+        type: "accountUpdated", targetEmail: cleanEmail, userName, actorEmail: session.email, actorName: session.name,
+        finalStatus: "rejected", changes: [{ field: "Account request", oldVal: curStatus, newVal: "Rejected" }]
+      });
 
-      invalidateSummaryCache();
+      invalidateSummaryCache_();
       return `Success - User ${cleanEmail} request rejected`;
     });
   } catch (err) {
@@ -3861,50 +4446,31 @@ function requestAccountClosure(authToken) {
     const targetEmail = session.email;
 
     return withScriptLock(() => {
-      const usersSheet = getUsersSheet();
+      const usersSheet = backendServices.getUsersSheet();
       const allUsers = usersSheet.getDataRange().getValues();
       const cols = getUsersColumnIndices(allUsers[0] || []);
       const matchingIndex = allUsers.findIndex(
-      (row, idx) => idx > 0 && extractCleanEmail(decryptValue(String(row[cols.emailCol] || "")) || row[cols.emailCol]) === targetEmail.toLowerCase()
+      (row, idx) => idx > 0 && backendServices.readUserIdentityEmail(row, cols) === targetEmail.toLowerCase()
       );
 
       if (matchingIndex === -1) return "Error - User not found in Users directory.";
-
-      const rowNum = matchingIndex + 1;
-      const userName = decryptValue(String(allUsers[matchingIndex][cols.nameCol] || "")) || allUsers[matchingIndex][cols.nameCol] || "User";
-      usersSheet.getRange(rowNum, cols.statusCol + 1).setValue(encryptValue("Inactive"));
-      _cache.allUsersSheetData = null;
-
-      enqueueAsyncAppDetailNotification({
-        type: "purgeUserData",
-        targetEmail: targetEmail,
-        actorEmail: targetEmail,
-        reason: "Account Closed by User"
-      });
-
-      const userBody = `
-        <div style="font-size: 15px; font-weight: 600; color: #dc2626; margin-bottom: 12px;">Account Closure Notice</div>
-        <p>Dear <b>${escapeHtml(userName)}</b>,</p>
-        <p>As requested, your account for <strong>${escapeHtml(getDynamicAppTitle())}</strong> has been closed and set to <strong>Inactive</strong>.</p>
-        <p>All your personal data across Finance, Gold, Events, and Plan My Day is being permanently deleted immediately and will no longer be accessible.</p>
-        <br><p>Thanks,<br><b>Team ${escapeHtml(getDynamicAppName())}</b></p>
-      `;
-      sendMailAsync_("Account Closure Processed", targetEmail, userBody);
-
-      const userMgrs = getUserManagers(targetEmail);
-      const mgrTargets = (userMgrs.length > 0 ? userMgrs : getAllActiveManagerEmails_()).join(",");
-      if (mgrTargets) {
-        const adminBody = `
-          <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">User Account Closed</div>
-          <p>User <b>${escapeHtml(userName)}</b> has closed their account.</p>
-          <p>Their account status has been updated to <strong>Inactive</strong> and all associated data is being purged in the background.</p>
-          <br><p>Thanks,<br><b>Team ${escapeHtml(getDynamicAppName())}</b></p>
-        `;
-        sendMailAsync_("User Account Closed", mgrTargets, adminBody, null, false, mgrTargets, { noManagerCc: true });
+      if (allUsers[matchingIndex][cols.sharedInternalEmailCol] || backendServices.readSharedUserIdentity(allUsers[matchingIndex][cols.uuidCol])) {
+        return "Error - Use User Management to set a unique email before reopening this account.";
       }
 
-      revokeAuthSession(authToken);
-      invalidateSummaryCache();
+      const rowNum = matchingIndex + 1;
+      const oldStatus = allUsers[matchingIndex][cols.statusCol];
+      usersSheet.getRange(rowNum, cols.statusCol + 1).setValue(backendServices.encryptValue("Inactive"));
+      executionCache.allUsersSheetData = null;
+      if (!backendServices.enqueueAsyncAppDetailNotification({ type: "purgeUserData", targetEmail, actorEmail: targetEmail, reason: "Account Closed by User", selfClosure: true, closureManagers: backendServices.getNotificationManagers(targetEmail) })) {
+        usersSheet.getRange(rowNum, cols.statusCol + 1).setValue(oldStatus);
+        executionCache.allUsersSheetData = null;
+        return "Error - Could not schedule account closure. Please try again.";
+      }
+
+      backendServices.clearInactiveAccountFields(usersSheet, rowNum, cols, allUsers[0].length);
+      backendServices.revokeAuthSession(authToken);
+      invalidateSummaryCache_();
       return "Success - Your account has been closed and all associated data is being deleted. You will now be logged out.";
     });
   } catch (err) {
@@ -3916,11 +4482,17 @@ function requestAccountClosure(authToken) {
  * Asynchronously deletes all Finance, Gold, Ceremonial Events, and Tasks data for an inactive/closed user,
  * keeping only the Users directory row (Inactive). Sends a backup copy to groupEmail only if Manager View is enabled.
  */
-function purgeUserDataAsync_(targetEmail, actorEmail, reason) {
+backendServices.purgeUserDataAsync = function purgeUserDataAsync(targetEmail, actorEmail, reason, selfClosure = false, notifiedManagers = [], removedApps = null) {
   const cleanEmail = extractCleanEmail(targetEmail);
   if (!cleanEmail) return;
+  const purgeApp = app => !removedApps || removedApps.includes(app);
 
-  const userName = getUserNameByEmail(cleanEmail) || cleanEmail;
+  const userName = backendServices.getUserNameByEmail(cleanEmail) || cleanEmail;
+  const closureManagers = selfClosure ? notifiedManagers.filter(email => backendServices.getAllActiveManagerEmails().includes(email)) : [];
+  if (selfClosure) {
+    const user = backendServices.findUserRowByIdentifier(cleanEmail);
+    if (!user || String(user.row[user.cols.statusCol] || "").trim().toLowerCase() !== "inactive") return;
+  }
   const archive = {
     userName: userName,
     userEmail: cleanEmail,
@@ -3937,26 +4509,25 @@ function purgeUserDataAsync_(targetEmail, actorEmail, reason) {
   withScriptLock(() => {
     // 1. Finance: Parties, MonthlyLedger, ChitOverview
     try {
-      const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows;
+      const partiesRows = purgeApp("Finance") ? backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows : [];
       const purgedPartyIds = new Set();
       const remainingParties = [];
       partiesRows.forEach((p) => {
         const ownerClean = extractCleanEmail(p[2]);
         if (ownerClean === cleanEmail) {
-          purgedPartyIds.add(String(p[0] || ""));
+          if (p[0]) purgedPartyIds.add(String(p[0]));
+          const pc = backendServices.partyCols(p);
           archive.parties.push({
             partyId: p[0] || "", sheetName: p[1] || "", livingArea: p[3] || "",
             contact: p[4] || "", email: p[5] || "", interestType: p[6] || "",
-            isAuction: p[7] || "", status: p[9] || ""
+            isAuction: p[7] || "", status: p[pc.status] || ""
           });
         } else {
           remainingParties.push(p);
         }
       });
-      if (purgedPartyIds.size > 0) {
-        writeFinTabRows_(FIN_TABS.PARTIES, remainingParties);
-
-        const ledgerRows = readDecryptedFinTab_(FIN_TABS.LEDGER).rows;
+      if (archive.parties.length) {
+        const ledgerRows = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows;
         const remainingLedger = [];
         ledgerRows.forEach((l) => {
           if (purgedPartyIds.has(String(l[0] || ""))) {
@@ -3970,31 +4541,51 @@ function purgeUserDataAsync_(targetEmail, actorEmail, reason) {
             remainingLedger.push(l);
           }
         });
-        writeFinTabRows_(FIN_TABS.LEDGER, remainingLedger);
+        backendServices.writeFinTabRows(FIN_TABS.LEDGER, remainingLedger);
 
-        const chitRows = readDecryptedFinTab_(FIN_TABS.CHIT).rows;
-        const remainingChit = chitRows.filter((c) => !purgedPartyIds.has(String(c[0] || "")));
+        const chitRows = backendServices.readDecryptedFinTab(FIN_TABS.CHIT).rows;
+        const retainedNames = new Set(remainingParties.map(party => String(party[1] || "").trim().toLowerCase()));
+        const ownedNames = new Set(archive.parties.map(party => String(party.sheetName).trim().toLowerCase())
+          .filter(name => name && !retainedNames.has(name)));
+        const remainingChit = chitRows.filter(row => row[0] ? !purgedPartyIds.has(String(row[0]))
+          : !removedApps || !ownedNames.has(String(row[1] || "").trim().toLowerCase()));
         if (remainingChit.length !== chitRows.length) {
-          writeFinTabRows_(FIN_TABS.CHIT, remainingChit);
+          backendServices.writeFinTabRows(FIN_TABS.CHIT, remainingChit);
         }
+        if (removedApps) {
+          // Legacy non-auction rows may be shared by several owners with the same organiser.
+          const retainedOrganisers = new Set(remainingParties.map(party => backendServices.normalizeOrganiserName(party[1])));
+          const ownedOrganisers = new Set(partiesRows
+            .filter(party => extractCleanEmail(party[2]) === cleanEmail && /^false$/i.test(String(party[7])))
+            .map(party => backendServices.normalizeOrganiserName(party[1]))
+            .filter(name => name && !retainedOrganisers.has(name)));
+          if (ownedOrganisers.size) {
+            const rows = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION).rows;
+            const retained = rows.filter(row => !ownedOrganisers.has(backendServices.normalizeOrganiserName(row[0])));
+            if (retained.length !== rows.length) backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, retained);
+          }
+        }
+        backendServices.writeFinTabRows(FIN_TABS.PARTIES, remainingParties);
       }
-    } catch (eFin) {}
+    } catch (eFin) { if (selfClosure || removedApps) throw eFin; }
 
     // 2. Gold Transactions
     try {
-      const gSheet = getGoldSheet();
+      const gSheet = purgeApp("Gold") ? backendServices.getGoldSheet() : null;
       if (gSheet) {
         const gData = gSheet.getDataRange().getValues();
+        const goldColumns = backendServices.getGoldTransactionColumns(gData[0]);
         const rowsToDelete = [];
         for (let i = 1; i < gData.length; i++) {
-          const rowOwner = extractCleanEmail(decryptValue(String(gData[i][3] || "")) || gData[i][3]);
+          const rowOwner = extractCleanEmail(backendServices.decryptValue(String(gData[i][3] || "")) || gData[i][3]);
           if (rowOwner === cleanEmail) {
             archive.gold.push({
-              date: decryptValue(String(gData[i][1] || "")) || gData[i][1] || "",
-              type: decryptValue(String(gData[i][2] || "")) || gData[i][2] || "",
-              carat: decryptValue(String(gData[i][4] || "")) || gData[i][4] || "",
-              gram: decryptValue(String(gData[i][5] || "")) || gData[i][5] || "",
-              price: decryptValue(String(gData[i][6] || "")) || gData[i][6] || ""
+              date: backendServices.decryptValue(String(gData[i][1] || "")) || gData[i][1] || "",
+              type: backendServices.decryptValue(String(gData[i][2] || "")) || gData[i][2] || "",
+              description: goldColumns.description < 0 ? "" : backendServices.decryptValue(String(gData[i][goldColumns.description] || "")),
+              carat: backendServices.decryptValue(String(gData[i][goldColumns.carat] || "")) || gData[i][goldColumns.carat] || "",
+              gram: backendServices.decryptValue(String(gData[i][goldColumns.gram] || "")) || gData[i][goldColumns.gram] || "",
+              price: backendServices.decryptValue(String(gData[i][goldColumns.price] || "")) || gData[i][goldColumns.price] || ""
             });
             rowsToDelete.push(i + 1);
           }
@@ -4003,26 +4594,26 @@ function purgeUserDataAsync_(targetEmail, actorEmail, reason) {
           gSheet.deleteRow(rowsToDelete[r]);
         }
       }
-    } catch (eGold) {}
+    } catch (eGold) { if (selfClosure || removedApps) throw eGold; }
 
     // 3. Ceremonial / Events
     try {
-      const evSheet = getEventSheet();
+      const evSheet = purgeApp("Event") ? backendServices.getEventSheet(!removedApps) : null;
       if (evSheet) {
         const colMap = getEventColumnMap(evSheet);
         const evData = evSheet.getDataRange().getValues();
         const rowsToDelete = [];
         const emailIdx = colMap.emailCol >= 0 ? colMap.emailCol : 2;
         for (let i = 1; i < evData.length; i++) {
-          const rowEmail = extractCleanEmail(decryptValue(String(evData[i][emailIdx] || "")) || evData[i][emailIdx]);
+          const rowEmail = extractCleanEmail(backendServices.decryptValue(String(evData[i][emailIdx] || "")) || evData[i][emailIdx]);
           if (rowEmail === cleanEmail) {
             archive.events.push({
-              date: colMap.dateCol >= 0 ? (decryptValue(String(evData[i][colMap.dateCol] || "")) || evData[i][colMap.dateCol] || "") : "",
-              ceremony: colMap.ceremonyNameCol >= 0 ? (decryptValue(String(evData[i][colMap.ceremonyNameCol] || "")) || evData[i][colMap.ceremonyNameCol] || "") : "",
-              type: colMap.typeCol >= 0 ? (decryptValue(String(evData[i][colMap.typeCol] || "")) || evData[i][colMap.typeCol] || "") : "",
-              toWhom: colMap.toWhomCol >= 0 ? (decryptValue(String(evData[i][colMap.toWhomCol] || "")) || evData[i][colMap.toWhomCol] || "") : "",
-              desc: colMap.descCol >= 0 ? (decryptValue(String(evData[i][colMap.descCol] || "")) || evData[i][colMap.descCol] || "") : "",
-              amount: colMap.amountCol >= 0 ? (decryptValue(String(evData[i][colMap.amountCol] || "")) || evData[i][colMap.amountCol] || "") : ""
+              date: colMap.dateCol >= 0 ? (backendServices.decryptValue(String(evData[i][colMap.dateCol] || "")) || evData[i][colMap.dateCol] || "") : "",
+              ceremony: colMap.ceremonyNameCol >= 0 ? (backendServices.decryptValue(String(evData[i][colMap.ceremonyNameCol] || "")) || evData[i][colMap.ceremonyNameCol] || "") : "",
+              type: colMap.typeCol >= 0 ? (backendServices.decryptValue(String(evData[i][colMap.typeCol] || "")) || evData[i][colMap.typeCol] || "") : "",
+              toWhom: colMap.toWhomCol >= 0 ? (backendServices.decryptValue(String(evData[i][colMap.toWhomCol] || "")) || evData[i][colMap.toWhomCol] || "") : "",
+              desc: colMap.descCol >= 0 ? (backendServices.decryptValue(String(evData[i][colMap.descCol] || "")) || evData[i][colMap.descCol] || "") : "",
+              amount: colMap.amountCol >= 0 ? (backendServices.decryptValue(String(evData[i][colMap.amountCol] || "")) || evData[i][colMap.amountCol] || "") : ""
             });
             rowsToDelete.push(i + 1);
           }
@@ -4031,29 +4622,29 @@ function purgeUserDataAsync_(targetEmail, actorEmail, reason) {
           evSheet.deleteRow(rowsToDelete[r]);
         }
       }
-    } catch (eEv) {}
+    } catch (eEv) { if (selfClosure || removedApps) throw eEv; }
 
     // 4. Plan My Day Tasks
     try {
-      const tSheet = getTasksSheet();
+      const tSheet = purgeApp("Plan My Day") ? backendServices.getTasksSheet(!removedApps) : null;
       if (tSheet) {
         const tData = tSheet.getDataRange().getValues();
         const tCols = getTaskSheetColumnIndices(tData[0] || []);
         const rowsToDelete = [];
         for (let i = 1; i < tData.length; i++) {
-          const assignee = extractCleanEmail(decryptTaskField(tData[i][tCols.assigneeCol]));
-          if (assignee === cleanEmail) {
+          const ownerColumn = removedApps ? tCols.idxCreatedBy : tCols.idxAssignee;
+          if (extractCleanEmail(decryptTaskField_(tData[i][ownerColumn])) === cleanEmail) {
             archive.tasks.push({
-              taskId: tCols.idCol >= 0 ? String(tData[i][tCols.idCol] || "") : "",
-              desc: tCols.descCol >= 0 ? decryptTaskField(tData[i][tCols.descCol]) : "",
-              priority: tCols.priorityCol >= 0 ? decryptTaskField(tData[i][tCols.priorityCol]) : "",
-              status: tCols.statusCol >= 0 ? decryptTaskField(tData[i][tCols.statusCol]) : "",
-              dueDate: tCols.dueDateCol >= 0 ? decryptTaskField(tData[i][tCols.dueDateCol]) : "",
-              recurrence: tCols.recurrenceCol >= 0 ? decryptTaskField(tData[i][tCols.recurrenceCol]) : ""
+              taskId: tCols.idxTaskId >= 0 ? String(tData[i][tCols.idxTaskId] || "") : "",
+              desc: tCols.idxDesc >= 0 ? decryptTaskField_(tData[i][tCols.idxDesc]) : "",
+              priority: tCols.idxPriority >= 0 ? decryptTaskField_(tData[i][tCols.idxPriority]) : "",
+              status: tCols.idxStatus >= 0 ? decryptTaskField_(tData[i][tCols.idxStatus]) : "",
+              dueDate: tCols.idxDueDate >= 0 ? decryptTaskField_(tData[i][tCols.idxDueDate]) : "",
+              recurrence: tCols.idxRec >= 0 ? decryptTaskField_(tData[i][tCols.idxRec]) : ""
             });
-            if (tCols.calendarEventIdCol >= 0 && tData[i][tCols.calendarEventIdCol]) {
+            if (tCols.idxCal >= 0 && tData[i][tCols.idxCal]) {
               try {
-                const calEvt = CalendarApp.getDefaultCalendar().getEventById(String(tData[i][tCols.calendarEventIdCol]));
+                const calEvt = CalendarApp.getDefaultCalendar().getEventById(decryptTaskField_(tData[i][tCols.idxCal]));
                 if (calEvt) calEvt.deleteEvent();
               } catch (eCal) {}
             }
@@ -4064,33 +4655,67 @@ function purgeUserDataAsync_(targetEmail, actorEmail, reason) {
           tSheet.deleteRow(rowsToDelete[r]);
         }
       }
-    } catch (eTask) {}
+    } catch (eTask) { if (selfClosure || removedApps) throw eTask; }
 
-    invalidateFinCache_();
-    invalidateSummaryCache();
-    removeManagerFromAllUsers_(cleanEmail);
+    backendServices.invalidateFinCache();
+    invalidateSummaryCache_();
+    if (removedApps) return;
+    backendServices.removeManagerFromAllUsers(cleanEmail);
+    if (selfClosure) {
+      const user = backendServices.findUserRowByIdentifier(cleanEmail);
+      if (user?.rowIndex >= 0) backendServices.getUsersSheet().getRange(user.rowIndex + 1, user.cols.managersCol + 1).setValue("");
+      executionCache.allUsersSheetData = null;
+    }
   });
 
-  const userMgrs = getUserManagers(cleanEmail);
-  const mgrTargets = (userMgrs.length > 0 ? userMgrs : getAllActiveManagerEmails_()).join(",");
+  if (removedApps) return true;
+  if (selfClosure) {
+    const body = "<p>Hello " + escapeHtml(userName) + ",</p><p>Your account was closed and its Finance, Gold, Events, and Plan My Day data was cleared.</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
+    const copies = (closureManagers.length ? closureManagers : backendServices.getNotificationManagers(cleanEmail)).join(",");
+    return backendServices.sendMail("Account Closure Processed", cleanEmail, body, null, copies, false, null,
+      { explicitRecipients: true, replyToManagers: copies });
+  }
+  const userMgrs = backendServices.getUserManagers(cleanEmail);
+  const mgrTargets = (userMgrs.length > 0 ? userMgrs : backendServices.getAllActiveManagerEmails()).join(",");
   if (mgrTargets) {
     try {
       const tpl = HtmlService.createTemplateFromFile("UserDataPurgeArchiveMail");
       tpl.archive = archive;
       const htmlBody = tpl.evaluate().getContent();
-      sendMail(
+      backendServices.sendMail(
         `Deleted Data Archive (${userName}) - ${getDynamicAppTitle()}`,
         mgrTargets,
         htmlBody,
         null,
         null,
         false,
-        mgrTargets,
-        { noManagerCc: true }
+        mgrTargets
       );
     } catch (eMail) {}
   }
-}
+};
+
+backendServices.processAccountUpdateNotice = function processAccountUpdateNotice(task) {
+  if (!task.removedDataApps?.length) return backendServices.sendAccountUpdateNotice(task);
+
+  const notice = withScriptLock(() => {
+    const rows = backendServices.getAllUsersSheetData();
+    const cols = getUsersColumnIndices(rows[0] || []);
+    const account = rows.slice(1).find(row => task.accountId
+      ? String(row[cols.uuidCol] || "") === task.accountId
+      : extractCleanEmail(row[cols.emailCol]) === task.targetEmail);
+    if (!account) return null;
+    const targetEmail = extractCleanEmail(account[cols.emailCol]);
+    if (!backendServices.isValidMailbox(targetEmail)) return null;
+
+    const granted = new Set(normalizePortalModules(account[cols.moduleAccessCol]));
+    const clearedDataApps = PORTAL_MODULES_CANONICAL.filter(app => task.removedDataApps.includes(app) && !granted.has(app));
+    if (!clearedDataApps.length) return null;
+    backendServices.purgeUserDataAsync(targetEmail, task.actorEmail, "Approved access removal", false, [], clearedDataApps);
+    return { ...task, targetEmail, clearedDataApps };
+  });
+  return !notice || backendServices.sendAccountUpdateNotice(notice);
+};
 
 /**
 * Submits a reopen request for a closed account using a verified reopenToken or privileged session.
@@ -4101,47 +4726,34 @@ function requestReopenAccount(userEmail, reopenToken) {
     if (!cleanEmail) return "Error - Invalid email address.";
 
     const privSession = requireAuthSession(reopenToken, { requirePrivileged: true });
-    if (!privSession && !verifyActionToken("reopen_account", cleanEmail, reopenToken)) {
+    if (!privSession && !backendServices.verifyActionToken("reopen_account", cleanEmail, reopenToken)) {
       return "Error - Unauthorized or expired reopen request. Please sign in with your PIN to request reopening.";
     }
 
     return withScriptLock(() => {
-      const usersSheet = getUsersSheet();
-      const allUsers = usersSheet.getDataRange().getValues();
+      const usersSheet = backendServices.getUsersSheet();
+      const allUsers = backendServices.decryptUsersMatrix(usersSheet.getDataRange().getValues());
+      const cols = getUsersColumnIndices(allUsers[0] || []);
       const matchingIndex = allUsers.findIndex(
-      (row, idx) => idx > 0 && String(row[1] || "").trim().toLowerCase() === cleanEmail
+      (row, idx) => idx > 0 && extractCleanEmail(row[cols.emailCol]) === cleanEmail
       );
 
       if (matchingIndex === -1) return "Error - User not found in Users directory.";
 
       const rowNum = matchingIndex + 1;
-      const userName = allUsers[matchingIndex][0] || "User";
-      usersSheet.getRange(rowNum, 4).setValue(encryptValue("Reopen Requested"));
-      _cache.allUsersSheetData = null;
+      const userName = allUsers[matchingIndex][cols.nameCol] || "User";
+      usersSheet.getRange(rowNum, cols.statusCol + 1).setValue(backendServices.encryptValue("Reopen Requested"));
+      executionCache.allUsersSheetData = null;
 
-      const userBody = `
-        <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Account Reopen Request Received</div>
-        <p>Dear <b>${escapeHtml(userName)}</b>,</p>
-        <p>We have received your request to reopen your account for <strong>${escapeHtml(getDynamicAppTitle())}</strong>.</p>
-        <p>An administrator has been notified and will review your request shortly. You will receive an email once your account is reapproved.</p>
-        <br><p>Thanks,<br><b>Team ${escapeHtml(getDynamicAppName())}</b></p>
-      `;
-      sendMailAsync_("Account Reopen Request Received", cleanEmail, userBody);
-
-      const userMgrs = getUserManagers(cleanEmail);
-      const mgrTargets = (userMgrs.length > 0 ? userMgrs : getAllActiveManagerEmails_()).join(",");
-      if (mgrTargets) {
-        const adminBody = `
-          <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Action Required: User Requested Account Reopen</div>
-          <p>User <b>${escapeHtml(userName)}</b> has submitted a request to reopen their closed account.</p>
-          <p>Please log in to the User Management console to reapprove or reject their request.</p>
-          <br><p>Thanks,<br><b>Team ${escapeHtml(getDynamicAppName())}</b></p>
-        `;
-        sendMailAsync_("Action Required: Account Reopen Request", mgrTargets, adminBody, null, false, mgrTargets, { noManagerCc: true });
+      const managers = backendServices.getNotificationManagers(cleanEmail);
+      if (managers.length) {
+        const body = "<p><strong>" + escapeHtml(userName) + "</strong> requested to reopen their account. Please review the request in User Management.</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open User Management");
+        backendServices.sendMailAsync("Action Required: Account Reopen Request", managers.join(","), body, cleanEmail, false, null,
+          { explicitRecipients: true, managerRecipientsOnly: true, replyToAccount: cleanEmail });
       }
 
-      invalidateSummaryCache();
-      return "Success - Reopen request submitted successfully. You will receive an email once an administrator reapproves your account.";
+      invalidateSummaryCache_();
+      return "Success - Reopen request submitted successfully. You will receive an email once a manager reapproves your account.";
     });
   } catch (err) {
     return "Error - Failed to submit reopen request: " + (err.message || err);
@@ -4159,25 +4771,36 @@ function removeSelfAsManager(targetUserEmail, authToken) {
   if (!cleanTarget || !cleanMgr) return "Error - Invalid user or manager email.";
 
   return withScriptLock(() => {
-    const usersSheet = getUsersSheet();
-    const allUsers = decryptUsersMatrix(usersSheet.getDataRange().getValues());
+    const usersSheet = backendServices.getUsersSheet();
+    const allUsers = backendServices.decryptUsersMatrix(usersSheet.getDataRange().getValues());
     if (!allUsers || allUsers.length <= 1) return "Error - Users directory is empty.";
     const cols = getUsersColumnIndices(allUsers[0] || []);
     const mCol = cols.managersCol !== undefined ? cols.managersCol : cols.managerViewCol;
     const rowIdx = allUsers.findIndex((r, idx) => idx > 0 && (extractCleanEmail(r[cols.emailCol]) || String(r[cols.emailCol] || "").trim().toLowerCase()) === cleanTarget);
     if (rowIdx === -1) return "Error - User not found.";
 
-    const existing = parseUserManagers_(allUsers[rowIdx][mCol]);
+    const existing = backendServices.parseUserManagers(allUsers[rowIdx][mCol]);
     if (!existing.includes(cleanMgr)) return "Notice - You are not assigned as a manager for this user.";
     const remaining = existing.filter((em) => em !== cleanMgr);
     if (remaining.length === 0) {
       return "Error - Every user must have at least one manager assigned.";
     }
     const val = remaining.join(", ");
-    usersSheet.getRange(rowIdx + 1, mCol + 1).setValue(val ? encryptValue(val) : "");
-    _cache.allUsersSheetData = null;
-    invalidateSummaryCache();
+    usersSheet.getRange(rowIdx + 1, mCol + 1).setValue(val ? backendServices.encryptValue(val) : "");
+    executionCache.allUsersSheetData = null;
+    invalidateSummaryCache_();
     const targetName = String(allUsers[rowIdx][cols.nameCol] || cleanTarget).split("(")[0].trim();
+    const targetStatus = String(allUsers[rowIdx][cols.statusCol] || "Active").trim().toLowerCase();
+    backendServices.enqueueAsyncAppDetailNotification({
+      type: "accountUpdated",
+      targetEmail: cleanTarget,
+      userName: targetName,
+      actorEmail: cleanMgr,
+      actorName: session.name,
+      finalStatus: targetStatus,
+      changes: [{ field: "Managers", oldVal: existing.join(", ") || "-", newVal: val || "-" }],
+      approved: false
+    });
     return "Success - Removed you as manager for " + targetName + ".";
   });
 }
@@ -4185,6 +4808,257 @@ function removeSelfAsManager(targetUserEmail, authToken) {
 /**
 * Updates the authenticated user's own profile name, DOB, PIN, or Portal Modules (Col K).
 */
+backendServices.authorizedEmailChange = function authorizedEmailChange(authToken, oldEmail, newEmail, profile) {
+  const session = requireAuthSession(authToken);
+  if (!session) return { error: "Error - Sign in again to change an email address." };
+  const previous = String(oldEmail || "").trim().toLowerCase();
+  const next = String(newEmail || "").trim().toLowerCase();
+  if (!backendServices.isValidMailbox(previous) || !backendServices.isValidMailbox(next) || backendServices.isManagedEmailAlias(next)) {
+    return { error: "Error - Email address: Enter a different valid email address." };
+  }
+  const target = backendServices.findUserRowByIdentifier(previous);
+  if (!target || extractCleanEmail(target.row[target.cols.emailCol]) !== previous) return { error: "Error - Account not found." };
+  const role = String(target.row[target.cols.roleCol] || "User").trim().toLowerCase();
+  const permitted = session.email === previous || session.roleLower === "admin" ||
+    (session.roleLower === "manager" && role === "user" && canCallerAccessRecord(previous, session.email));
+  if (!permitted) return { error: "Error - You cannot change that account's email address." };
+  const managed = profile?.mode === "manage" && ["admin", "manager"].includes(session.roleLower);
+  const currentShared = extractCleanEmail(target.row[target.cols.sharedInternalEmailCol]);
+  if (next === (currentShared || previous)) return { error: "Error - Email address: Enter a different address." };
+  const changes = profile?.changes || {};
+  const rows = backendServices.getAllUsersSheetData();
+  const choice = backendServices.checkManagedEmail(rows, target.cols, next,
+    managed ? (changes.status ?? target.row[target.cols.statusCol]) : "",
+    managed ? (changes.internalEmployee ?? changes.internalemployee ?? target.row[target.cols.internalEmployeeCol]) : "",
+    target.rowIndex);
+  if (choice.error) return { error: choice.error };
+  return { session, previous, next, currentShared, shared: choice.shared,
+    rowIndex: target.rowIndex, cols: target.cols, purpose: "email_change:" + session.email + ":" + previous };
+};
+
+function requestUserEmailChange(oldEmail, newEmail, authToken, profile) {
+  const request = backendServices.authorizedEmailChange(authToken, oldEmail, newEmail, profile);
+  if (request.error) return request.error;
+  const rate = checkRateLimit_("email_change", request.session.email, 4, 900);
+  if (!rate.allowed) return "Error - Too many requests. Please try again later.";
+  const outcome = backendServices.issueAndStoreEmailOtp(request.next, "Portal user", "verify your new sign-in address", "Email Change Verification",
+    "Success - Verification code sent to the new address.", request.purpose, { replyToAccount: request.previous });
+  if (/^Success\b/i.test(outcome)) {
+    try { backendServices.notifyEmailVerificationRequested(request); }
+    catch (error) { console.error("Could not queue an email change security notice"); }
+  }
+  return outcome;
+}
+
+backendServices.notifyEmailVerificationRequested = function notifyEmailVerificationRequested(request) {
+  const managers = backendServices.getNotificationManagers(request.previous);
+  const previous = backendServices.isManagedEmailAlias(request.previous) ? "" : request.previous;
+  const to = previous || managers.join(",");
+  if (!to) return;
+  const cache = CacheService.getScriptCache();
+  const key = "email_verification_notice_" + computeSha256Hex(request.previous + "|" + request.next);
+  if (cache.get(key)) return;
+  const notice = { type: "emailChangeRequested", previous, managers };
+  const sent = backendServices.enqueueAsyncAppDetailNotification(notice) || backendServices.sendEmailChangeRequestedNotice(notice);
+  if (sent) cache.put(key, "1", Math.min(21600, getDynamicIntConfig("otpExpiryMinutes") * 60));
+};
+
+backendServices.sendEmailChangeRequestedNotice = function sendEmailChangeRequestedNotice(notice) {
+  const active = new Set(backendServices.getAllActiveManagerEmails());
+  const managers = notice.managers.filter(address => active.has(address)).join(",");
+  const to = notice.previous || managers;
+  if (!to) return true;
+  const body = "<p>A request was made to change this account's sign-in email. If you did not request it, contact your managers or use Contact Us in the app.</p>" +
+    backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
+  return backendServices.sendMail("Email Change Requested", to, body, null, notice.previous ? managers : null, false, null,
+    { explicitRecipients: true, replyToAccount: notice.previous, replyToManagers: managers });
+};
+
+function confirmUserEmailChange(oldEmail, newEmail, code, authToken, profile) {
+  return withScriptLock(() => {
+    executionCache.allUsersSheetData = null;
+    const request = backendServices.authorizedEmailChange(authToken, oldEmail, newEmail, profile);
+    if (request.error) return request.error;
+    const checked = backendServices.verifyEmailOtpCode(request.next, code, request.purpose, true);
+    if (!checked.ok) return checked.message;
+    const changes = profile?.changes;
+    let profileResult = "";
+    if (changes && typeof changes === "object" && !Array.isArray(changes) && Object.keys(changes).some(key => key !== "email")) {
+      const update = JSON.stringify({ ...changes, email: request.previous, sessionToken: authToken });
+      if (profile.mode === "account" && request.session.email === request.previous) profileResult = saveAccountDetails(update);
+      else if (profile.mode === "manage") profileResult = updateUser(update);
+      else return "Error - You cannot edit this profile.";
+      if (!/^Success\b/i.test(profileResult)) return profileResult;
+    }
+    const outcome = backendServices.applyManagedEmailChange(request, request.session.name || "Portal user");
+    if (/^Success\b/i.test(outcome)) checked.consume();
+    if (/^Success\b/i.test(outcome) && /pending access approval/i.test(profileResult)) {
+      return outcome + " Your access changes are pending manager approval.";
+    }
+    return outcome;
+  });
+}
+
+backendServices.applyManagedEmailChange = function applyManagedEmailChange(request, actor) {
+  if (request.shared) {
+    const sheet = backendServices.getUsersSheet();
+    const raw = sheet.getDataRange().getValues();
+    const cols = getUsersColumnIndices(raw[0]);
+    const oldRow = raw[request.rowIndex];
+    const row = backendServices.decryptUsersMatrix(raw)[request.rowIndex];
+    if (!row || extractCleanEmail(row[cols.emailCol]) !== request.previous ||
+        String(row[cols.statusCol]).trim().toLowerCase() !== "inactive" || !isTruthyUserFlag(row[cols.internalEmployeeCol])) {
+      return "Error - Email address: Save the user as an Inactive internal employee before sharing an address.";
+    }
+    if (!row[cols.uuidCol]) return "Error - This account is missing its user identifier.";
+    backendServices.writeSharedUserEmail(sheet, request.rowIndex + 1, cols, oldRow, request.next, row[cols.uuidCol], request.previous);
+    executionCache.allUsersSheetData = null;
+    invalidateSummaryCache_();
+    return "Success - Shared address saved. The account remains Inactive.";
+  }
+  return backendServices.migrateRegisteredEmail(request.previous, request.next, actor);
+};
+
+backendServices.writeSharedUserEmail = function writeSharedUserEmail(sheet, rowNumber, cols, original, address, salt, identityEmail) {
+  const entries = [
+    [cols.uuidCol, backendServices.encodeSharedUserIdentity(salt, identityEmail)],
+    [cols.emailCol, backendServices.encryptValue(address)]
+  ];
+  if (cols.sharedInternalEmailCol >= 0 && original[cols.sharedInternalEmailCol]) entries.push([cols.sharedInternalEmailCol, ""]);
+  const written = [];
+  try {
+    for (const [index, value] of entries) {
+      const range = sheet.getRange(rowNumber, index + 1);
+      range.setValue(value);
+      written.push([range, original[index] ?? ""]);
+    }
+  } catch (error) {
+    for (const [range, value] of written.reverse()) range.setValue(value);
+    throw error;
+  }
+};
+
+backendServices.migrateRegisteredEmail = function migrateRegisteredEmail(previous, next, actorName) {
+  const users = backendServices.getUsersSheet();
+  const matrix = users.getDataRange().getValues();
+  const cols = getUsersColumnIndices(matrix[0]);
+  const mailbox = value => extractCleanEmail(backendServices.decryptValue(value));
+  const oldRows = matrix.slice(1).filter(row => backendServices.readUserIdentityEmail(row, cols) === previous);
+  const newRows = matrix.slice(1).filter(row => backendServices.readUserIdentityEmail(row, cols) === next);
+  if (oldRows.length !== 1 || newRows.length !== 0) {
+    return "Error - The original account was not found or the new address is already registered.";
+  }
+  const changes = [];
+  const inspected = new Map();
+  const ownerRow = oldRows[0];
+  const sharedIdentity = backendServices.readSharedUserIdentity(ownerRow[cols.uuidCol]);
+  const saltHistoryKey = backendServices.legacyPinEmailKey(String(sharedIdentity?.salt || ownerRow[cols.uuidCol] || ""));
+  const addressPattern = new RegExp(previous.replace(/[.*+?^\u0024{}()|[\]\\]/g, "\\$&"), "ig");
+  function replacement(value) {
+    if (mailbox(value) !== previous) return value;
+    return backendServices.encryptValue(String(backendServices.decryptValue(value) || "").replace(addressPattern, next));
+  }
+  function columnUpdate(sheet, values, column, change = replacement) {
+    if (!sheet || column < 0 || values.length < 2) return;
+    if (!inspected.has(sheet)) inspected.set(sheet, new Set());
+    const columns = inspected.get(sheet);
+    if (columns.has(column)) return;
+    columns.add(column);
+    const entries = values.slice(1).map((row, index) => {
+      const before = row[column] ?? "";
+      return { rowNumber: index + 2, before, after: change(before, row) };
+    }).filter(entry => entry.before !== entry.after);
+    if (!entries.length) return;
+    const firstRow = entries[0].rowNumber;
+    const lastRow = entries[entries.length - 1].rowNumber;
+    const formulas = sheet.getRange(firstRow, column + 1, lastRow - firstRow + 1, 1).getFormulas?.() || [];
+    let batch = null;
+    for (const entry of entries) {
+      if (formulas[entry.rowNumber - firstRow]?.[0]) continue;
+      if (!batch || batch.startRow + batch.after.length !== entry.rowNumber) {
+        batch = { sheet, column, startRow: entry.rowNumber, before: [], after: [] };
+        changes.push(batch);
+      }
+      batch.before.push([entry.before]);
+      batch.after.push([entry.after]);
+    }
+  }
+  function updateIdentityColumns(sheet, resolve) {
+    if (!sheet) return;
+    const values = sheet.getDataRange().getValues();
+    for (const col of new Set(resolve(values[0] || [], sheet))) columnUpdate(sheet, values, col);
+  }
+  const emailColumns = headers => headers.flatMap((header, index) =>
+    /\b(?:e mail|email|mailbox)\b/i.test(backendServices.normalizeUserColumnHeader(header)) ? [index] : []);
+  const partiesSheet = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).sheet;
+  updateIdentityColumns(partiesSheet, headers => [2, ...emailColumns(headers)]);
+  const financeWorkbook = partiesSheet?.getParent?.();
+  [FIN_TABS.NON_AUCTION, FIN_TABS.LEDGER, FIN_TABS.CHIT].forEach(name => {
+    updateIdentityColumns(financeWorkbook?.getSheetByName(name), emailColumns);
+  });
+  updateIdentityColumns(backendServices.getGoldSheet(), headers => [3, ...emailColumns(headers)]);
+  updateIdentityColumns(backendServices.getEventSheet(), headers => [
+    2, ...emailColumns(headers), ...headers.flatMap((name, index) =>
+      /^(?:owner|user|created by)$/i.test(backendServices.normalizeUserColumnHeader(name)) ? [index] : [])
+  ]);
+  updateIdentityColumns(backendServices.getTasksSheet(), headers => {
+    const fields = getTaskSheetColumnIndices(headers);
+    return [fields.idxAssignee, fields.idxCreatedBy];
+  });
+  updateIdentityColumns(findSheetByNames(backendServices.getUsersWorkbook(), ["Feedback"]), emailColumns);
+  columnUpdate(users, matrix, cols.managersCol, value => {
+    const managers = backendServices.parseUserManagers(backendServices.decryptValue(value));
+    return managers.includes(previous) ? backendServices.encryptValue([...new Set(managers.map(manager => manager === previous ? next : manager))].join(", ")) : value;
+  });
+  columnUpdate(users, matrix, cols.nameCol, (value, row) => row === ownerRow ? replacement(value) : value);
+  columnUpdate(users, matrix, cols.emailCol, (value, row) => row === ownerRow ? backendServices.encryptValue(next) : value);
+  if (sharedIdentity) columnUpdate(users, matrix, cols.uuidCol, (value, row) => row === ownerRow ? sharedIdentity.salt : value);
+  columnUpdate(users, matrix, cols.sharedInternalEmailCol, (value, row) => row === ownerRow ? "" : value);
+  if (!changes.some(entry => entry.sheet === users && entry.column === cols.emailCol)) {
+    return "Error - The Users email cell could not be updated. No linked records were changed.";
+  }
+  const props = PropertiesService.getScriptProperties();
+  const applied = [];
+  try {
+    for (const entry of changes) {
+      const range = entry.sheet.getRange(entry.startRow, entry.column + 1, entry.after.length, 1);
+      range.setValues(entry.after);
+      applied.push({ range, before: entry.before });
+    }
+    if (saltHistoryKey && ownerRow[cols.pinCol]) {
+      const aliases = [...new Set([previous, ...backendServices.legacyPinEmails(props, saltHistoryKey)])].slice(0, 3);
+      props.setProperty(saltHistoryKey, backendServices.encryptValue(JSON.stringify(aliases)));
+    }
+    props.setProperty("email_moved_" + computeSha256Hex(previous), String(Date.now()));
+    props.deleteProperty(backendServices.failedLoginKey(previous));
+  } catch (err) {
+    for (const entry of applied.reverse()) {
+      try { entry.range.setValues(entry.before); } catch (rollbackError) { console.error("Could not roll back an email migration write"); }
+    }
+    backendServices.invalidateFinCache();
+    throw err;
+  }
+  executionCache.allUsersSheetData = null;
+  backendServices.invalidateFinCache();
+  const body = "<p>" + escapeHtml(actorName) + " updated your sign-in address.</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
+  const options = { explicitRecipients: true, replyToAccount: next };
+  if (!backendServices.isManagedEmailAlias(previous)) options.emailChange = { previous, next };
+  const cc = backendServices.getNotificationManagers(next).join(",");
+  if (!backendServices.sendMailAsync("User Email Changed", next, body, cc, false, null, options)) backendServices.sendMail("User Email Changed", next, body, null, cc, false, null, options);
+  return "Success - Email updated. Use the new address the next time you sign in.";
+};
+
+function getMyAccountModules(authToken) {
+  const session = requireAuthSession(authToken);
+  if (!session) return null;
+  const found = backendServices.findUserRowByIdentifier(session.email);
+  if (!found) return null;
+  const pending = backendServices.isPendingModuleApproval(found.row[found.cols.statusCol]);
+  const activeModules = formatPortalModules(found.row[found.cols.moduleAccessCol]);
+  const requestedModules = pending ? backendServices.requestedAccess(found.row[found.cols.moduleAccessCol], found.row[found.cols.pendingModulesCol]).join(";") : activeModules;
+  return { activeModules, requestedModules, pending };
+}
+
 function saveAccountDetails(data) {
   const userData = JSON.parse(data);
   const session = requireAuthSession(userData);
@@ -4198,13 +5072,14 @@ function saveAccountDetails(data) {
 
   return withScriptLock(() => {
     const targetEmail = session.email;
-    const usersSheet = getUsersSheet();
-    const allUsers = decryptUsersMatrix(usersSheet.getDataRange().getValues());
+    const usersSheet = backendServices.getUsersSheet();
+    const allUsers = backendServices.decryptUsersMatrix(usersSheet.getDataRange().getValues());
     const cols = getUsersColumnIndices(allUsers[0] || []);
     const matchingIndex =
     allUsers.findIndex((row, idx) => idx > 0 && extractCleanEmail(row[cols.emailCol]) === targetEmail) + 1;
 
     if (matchingIndex === 0) return "Error - User not found";
+    const existingRow = allUsers[matchingIndex - 1] || [];
 
     if (checkAndBlockMaliciousInput(userData, "saveAccountDetails", targetEmail)) {
       return "Error - Security alert triggered. Request blocked.";
@@ -4214,7 +5089,8 @@ function saveAccountDetails(data) {
     : (userData.hasOwnProperty("moduleAccess") ? userData.moduleAccess : (userData.hasOwnProperty("accessTo") ? userData.accessTo : undefined));
     let normalizedModulesStr = null;
     if (modInput !== undefined) {
-      const modsArr = normalizePortalModules(modInput);
+      const modsArr = backendServices.normalizeSelectableAccess(modInput);
+      if (modsArr === null) return "Error - One or more email subscriptions are no longer available.";
       normalizedModulesStr = modsArr.join(";");
     }
 
@@ -4222,7 +5098,7 @@ function saveAccountDetails(data) {
     if (userData.hasOwnProperty("name") || userData.hasOwnProperty("loggedusername")) {
       const newName = sanitizeSheetInput(String(userData.name || userData.loggedusername || "").trim());
       if (newName && !/^\d+$/.test(newName) && newName.length >= 2) {
-        usersSheet.getRange(sheetRow, cols.nameCol + 1).setValue(encryptValue(newName));
+        usersSheet.getRange(sheetRow, cols.nameCol + 1).setValue(backendServices.encryptValue(newName));
       }
     }
     if (userData.hasOwnProperty("dob") || userData.hasOwnProperty("loggeduserdob")) {
@@ -4230,43 +5106,45 @@ function saveAccountDetails(data) {
       if (newDob && isFutureDateStringIST(newDob)) {
         return "Error - Date of Birth cannot be a future date.";
       }
-      usersSheet.getRange(sheetRow, cols.dobCol + 1).setValue(encryptValue(newDob));
+      usersSheet.getRange(sheetRow, cols.dobCol + 1).setValue(newDob ? backendServices.encryptValue(newDob) : "");
     }
     let accessApprovalRequested = false;
     if (normalizedModulesStr !== null) {
-      const existingRow = allUsers[matchingIndex - 1] || [];
-      const existingModsStr = normalizePortalModules(existingRow[cols.moduleAccessCol]).join(";");
-      const userRoleLower = String(existingRow[cols.roleCol] || "User").trim().toLowerCase();
-      const isPrivilegedRole = (userRoleLower === "admin" || userRoleLower === "manager");
-      if (normalizedModulesStr !== existingModsStr) {
-        if (!isPrivilegedRole) {
-          usersSheet.getRange(sheetRow, cols.pendingModulesCol + 1).setValue(normalizedModulesStr ? encryptValue(sanitizeSheetInput(normalizedModulesStr)) : "");
-          usersSheet.getRange(sheetRow, cols.statusCol + 1).setValue(encryptValue("Pending Access Approval"));
-          accessApprovalRequested = true;
-
-          try {
-            const requesterName = String(existingRow[cols.nameCol] || "User").split("(")[0].trim();
-            const reqModsLabel = normalizedModulesStr ? normalizedModulesStr.replace(/;/g, ", ") : "None";
-            const mgrs = getUserManagers(targetEmail);
-            const targetMgrs = mgrs.length > 0 ? mgrs : getAllActiveManagerEmails_();
-            const dueStr = Utilities.formatDate(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), "Asia/Kolkata", "yyyy-MM-dd");
-            const desc = `Review & approve tab access change (${reqModsLabel}) for ${requesterName}`;
-            targetMgrs.forEach((m) => {
-              createSystemTask_(m, desc, dueStr, targetEmail, `approve tab access change`);
-            });
-          } catch (mailErr) {}
-        } else {
-          usersSheet.getRange(sheetRow, cols.moduleAccessCol + 1).setValue(normalizedModulesStr ? encryptValue(sanitizeSheetInput(normalizedModulesStr)) : "");
-        }
+      if (String(existingRow[cols.roleCol] || "").trim().toLowerCase() === "manager" && !normalizePortalModules(normalizedModulesStr).includes("Plan My Day")) {
+        return "Error - Manager must retain Plan My Day access.";
+      }
+      const existingModsStr = formatPortalModules(existingRow[cols.moduleAccessCol]);
+      if (backendServices.isPendingModuleApproval(existingRow[cols.statusCol]) && normalizedModulesStr === existingModsStr) {
+        usersSheet.getRange(sheetRow, cols.pendingModulesCol + 1).setValue("");
+        usersSheet.getRange(sheetRow, cols.statusCol + 1).setValue(backendServices.encryptValue("Active"));
+      } else if (normalizedModulesStr !== existingModsStr) {
+        usersSheet.getRange(sheetRow, cols.pendingModulesCol + 1).setValue(backendServices.encodeAccessRequest(existingModsStr, normalizedModulesStr));
+        usersSheet.getRange(sheetRow, cols.statusCol + 1).setValue(backendServices.encryptValue("Pending Access Approval"));
+        accessApprovalRequested = true;
+        try {
+          const requesterName = String(existingRow[cols.nameCol] || "User").split("(")[0].trim();
+          const due = formatDateIST(new Date(Date.now() + 2 * 86400000), "yyyy-MM-dd");
+          const description = "Review access change for " + requesterName;
+          backendServices.getNotificationManagers(targetEmail).filter(manager => manager !== targetEmail).forEach(manager => {
+            backendServices.createSystemTask(manager, description, due, targetEmail, description);
+          });
+        } catch (mailErr) {}
       }
     }
-    _cache.allUsersSheetData = null;
-    invalidateSummaryCache();
+    executionCache.allUsersSheetData = null;
+    invalidateSummaryCache_();
 
     if (userData.hasOwnProperty("dob") || userData.hasOwnProperty("loggeduserdob")) {
       const updatedDobVal = userData.dob || userData.loggeduserdob || "";
-      triggerBirthdayWishIfDobIsToday_(updatedDobVal, targetEmail);
+      const oldDobNorm = formatDateToYYYYMMDD(existingRow[cols.dobCol]);
+      const newDobNorm = formatDateToYYYYMMDD(updatedDobVal);
+      if (newDobNorm && newDobNorm !== oldDobNorm) {
+        if (!backendServices.enqueueAsyncAppDetailNotification({ type: "birthdayCheck", email: targetEmail, dob: updatedDobVal })) {
+          backendServices.triggerBirthdayWishIfDobIsToday(updatedDobVal, targetEmail);
+        }
+      }
     }
+    backendServices.enqueueMaxSafeUsersCheckIfConfigured();
 
     return accessApprovalRequested
       ? "Success - Profile updated. Your requested access change is Pending Access Approval from a Manager."
@@ -4275,113 +5153,106 @@ function saveAccountDetails(data) {
 }
 
 /**
-* Generates a rate-limited 6-digit OTP, emails it, and stores its SHA-256 hash for 10-minute verification. Verifies a 6-digit email OTP against Forgot Password History and marks it Used on success.
+* Generates a rate-limited 6-digit OTP, emails it, and stores its SHA-256 hash for 10-minute verification. Verifies a 6-digit email OTP against the OTP sheet and marks it Used on success.
 */
-function verifyEmailOtpCode(targetEmail, rawOtp) {
+backendServices.otpHash = function otpHash(email, otp, purpose) {
+  return purpose + ":" + computeHmacSha256Hex(JSON.stringify([purpose, email, otp]), backendServices.getHmacSecret());
+};
+
+backendServices.otpCacheKey = function otpCacheKey(email, purpose) {
+  return "active_otp_v2_" + computeSha256Hex(purpose + "|" + email).slice(0, 32);
+};
+
+backendServices.verifyEmailOtpCode = function verifyEmailOtpCode(targetEmail, rawOtp, purpose, deferConsumption = false) {
   const cleanEmail = String(targetEmail || "").trim().toLowerCase();
   const cleanOtp = String(rawOtp || "").trim();
   if (!cleanEmail || !/^\d{6}$/.test(cleanOtp)) {
     return { ok: false, message: "Error - Please enter a valid 6-digit OTP." };
   }
-  const otpRate = checkRateLimit("otp_verify", cleanEmail, 5, 600);
+  const otpRate = checkRateLimit_("otp_verify", cleanEmail, 5, 600);
   if (!otpRate.allowed) {
     return { ok: false, message: "Error - Too many failed OTP attempts. Please request a new OTP later." };
   }
-  const forgotSheet = getUsersWorkbook().getSheetByName("Forgot Password History");
+  const forgotSheet = backendServices.getUsersWorkbook().getSheetByName("OTP History");
   if (!forgotSheet || forgotSheet.getLastRow() < 2) {
     return { ok: false, message: "Error - Invalid or expired OTP. Please request a new OTP." };
   }
   const historyVals = forgotSheet.getDataRange().getValues();
-  const expectedOtpSha = computeSha256Hex(cleanOtp + "|" + cleanEmail);
-  const otpExpiryMs = getDynamicIntConfig("otpExpiryMinutes", 10, 1) * 60 * 1000;
+  const expectedOtpSha = backendServices.otpHash(cleanEmail, cleanOtp, purpose);
+  const otpExpiryMs = getDynamicIntConfig("otpExpiryMinutes") * 60 * 1000;
   for (let r = 1; r < historyVals.length; r++) {
-    const hEmail = String(decryptValue(String(historyVals[r][0] || "")) || historyVals[r][0] || "").trim().toLowerCase();
+    const hEmail = String(backendServices.decryptValue(String(historyVals[r][0] || "")) || historyVals[r][0] || "").trim().toLowerCase();
     const hHash = String(historyVals[r][1] || "").trim();
-    const hStatus = String(decryptValue(String(historyVals[r][3] || "")) || historyVals[r][3] || "").trim();
+    const hStatus = String(backendServices.decryptValue(String(historyVals[r][3] || "")) || historyVals[r][3] || "").trim();
     if (hEmail === cleanEmail && hStatus === "Requested") {
       const rawHTime = historyVals[r][2];
-      const decHTime = (rawHTime instanceof Date) ? rawHTime : decryptValue(String(rawHTime || "")).trim();
+      const decHTime = (rawHTime instanceof Date) ? rawHTime : backendServices.decryptValue(String(rawHTime || "")).trim();
       const hDate = decHTime instanceof Date ? decHTime : (decHTime ? new Date(decHTime) : null);
       if (hDate && !isNaN(hDate.getTime()) && (Date.now() - hDate.getTime()) > otpExpiryMs) {
-        forgotSheet.getRange(r + 1, 4).setValue(encryptValue("Expired"));
+        forgotSheet.getRange(r + 1, 4).setValue(backendServices.encryptValue("Expired"));
         continue;
       }
-      if (constantTimeEquals(hHash, expectedOtpSha) || constantTimeEquals(hHash, encryptValue(cleanOtp))) {
-        forgotSheet.getRange(r + 1, 4).setValue(encryptValue("Used"));
-        clearRateLimit("otp_verify", cleanEmail);
-        try { CacheService.getScriptCache().remove("active_otp_" + computeSha256Hex(cleanEmail).slice(0, 32)); } catch (cErr) {}
+      if (hDate && !isNaN(hDate.getTime()) && constantTimeEquals(hHash, expectedOtpSha)) {
+        const consume = () => {
+          forgotSheet.getRange(r + 1, 4).setValue(backendServices.encryptValue("Used"));
+          clearRateLimit_("otp_verify", cleanEmail);
+        };
+        if (deferConsumption) { clearRateLimit_("otp_verify", cleanEmail); return { ok: true, consume }; }
+        consume();
         return { ok: true };
       }
     }
   }
   return { ok: false, message: "Error - Invalid or expired OTP. Please request a new OTP." };
-}
+};
 
 /**
 * Generates or resends an unexpired 6-digit OTP to targetEmail, storing its SHA-256 hash.
 */
-function issueAndStoreEmailOtp(targetEmail, targetName, purposeText, emailSubject, successMsg) {
+backendServices.issueAndStoreEmailOtp = function issueAndStoreEmailOtp(targetEmail, targetName, purposeText, emailSubject, successMsg, purpose, mailMeta) {
   const cleanEmail = String(targetEmail || "").trim().toLowerCase();
-  const otpCacheKey = "active_otp_" + computeSha256Hex(cleanEmail).slice(0, 32);
-  const otpExpiryMinutes = getDynamicIntConfig("otpExpiryMinutes", 10, 1);
+  const otpExpiryMinutes = getDynamicIntConfig("otpExpiryMinutes");
   const otpExpiryMs = otpExpiryMinutes * 60 * 1000;
 
-  let existingValidOtp = "";
-  let shouldReuseRow = false;
-
   const lockResult = withScriptLock(() => {
-    let forgotSheet = getUsersWorkbook().getSheetByName("Forgot Password History");
+    let forgotSheet = backendServices.getUsersWorkbook().getSheetByName("OTP History");
     if (!forgotSheet) {
-      forgotSheet = getUsersWorkbook().insertSheet("Forgot Password History");
+      forgotSheet = backendServices.getUsersWorkbook().insertSheet("OTP History");
       forgotSheet.getRange(1, 1, 1, 4).setValues([["Email", "OTP Hash", "Timestamp", "Status"]]);
       forgotSheet.getRange(1, 1, 1, 4).setFontWeight("bold").setBackground("#f1f5f9");
     }
 
-    let cachedOtp = "";
-    try {
-      const encCached = CacheService.getScriptCache().get(otpCacheKey);
-      if (encCached) cachedOtp = String(decryptValue(encCached) || "").trim();
-    } catch (cErr) {}
-
     const histVals = forgotSheet.getDataRange().getValues();
-    const expectedCachedSha = cachedOtp ? computeSha256Hex(cachedOtp + "|" + cleanEmail) : "";
     for (let r = 1; r < histVals.length; r++) {
-      const hEmail = String(decryptValue(String(histVals[r][0] || "")) || histVals[r][0] || "").trim().toLowerCase();
-      const hStatus = String(decryptValue(String(histVals[r][3] || "")) || histVals[r][3] || "").trim();
+      const hEmail = String(backendServices.decryptValue(String(histVals[r][0] || "")) || histVals[r][0] || "").trim().toLowerCase();
+      const hStatus = String(backendServices.decryptValue(String(histVals[r][3] || "")) || histVals[r][3] || "").trim();
+      const storedHash = String(histVals[r][1] || "").trim();
       if (hEmail === cleanEmail && hStatus === "Requested") {
         const rawHTime = histVals[r][2];
-        const decHTime = (rawHTime instanceof Date) ? rawHTime : decryptValue(String(rawHTime || "")).trim();
+        const decHTime = (rawHTime instanceof Date) ? rawHTime : backendServices.decryptValue(String(rawHTime || "")).trim();
         const hDate = decHTime instanceof Date ? decHTime : (decHTime ? new Date(decHTime) : null);
         const isUnexpired = hDate && !isNaN(hDate.getTime()) && (Date.now() - hDate.getTime()) <= otpExpiryMs;
-        if (!shouldReuseRow && isUnexpired && cachedOtp && constantTimeEquals(String(histVals[r][1] || "").trim(), expectedCachedSha)) {
-          existingValidOtp = cachedOtp;
-          shouldReuseRow = true;
-        } else if (!isUnexpired || !shouldReuseRow) {
-          forgotSheet.getRange(r + 1, 4, 1, 1).setValue(encryptValue("Expired"));
+        if (!isUnexpired || storedHash.startsWith(purpose + ":")) {
+          forgotSheet.getRange(r + 1, 4, 1, 1).setValue(backendServices.encryptValue("Expired"));
         }
       }
     }
 
-    const otpToSend = shouldReuseRow ? existingValidOtp : Math.floor(100000 + Math.random() * 900000).toString();
-    if (!shouldReuseRow) {
-      const otpSha = computeSha256Hex(otpToSend + "|" + cleanEmail);
-      forgotSheet.insertRowBefore(2);
-      forgotSheet.getRange(2, 1, 1, 4).setValues([[encryptValue(cleanEmail), otpSha, encryptValue(new Date().toISOString()), encryptValue("Requested")]]);
-      try {
-        CacheService.getScriptCache().put(otpCacheKey, encryptValue(otpToSend), Math.min(21600, otpExpiryMinutes * 60));
-      } catch (cPutErr) {}
-    }
+    const otpToSend = String(100000 + parseInt(Utilities.getUuid().replace(/-/g, "").slice(-8), 16) % 900000);
+    const otpSha = backendServices.otpHash(cleanEmail, otpToSend, purpose);
+    forgotSheet.insertRowBefore(2);
+    forgotSheet.getRange(2, 1, 1, 4).setValues([[backendServices.encryptValue(cleanEmail), otpSha, backendServices.encryptValue(new Date().toISOString()), backendServices.encryptValue("Requested")]]);
     return otpToSend;
   });
 
   const OTP = lockResult;
-  const greetingName = targetName ? `Hello ${escapeHtml(targetName)},` : "Hello,";
+  const greetingName = targetName ? `Dear ${escapeHtml(targetName)},` : "Dear,";
   const HTML_BODY = `
       <p style="margin-top:0; font-size:15px; color:#1e293b; font-weight:600;">${greetingName}</p>
       <p style="font-size:14px; color:#475569; line-height:1.6;">
         You have requested a one-time verification code (OTP) to ${purposeText} for ${escapeHtml(getDynamicAppName())}.
       </p>
-      <div style="background:#f8fafc; border:1.5px dashed #6366f1; border-radius:10px; padding:20px; text-align:center; margin:22px 0;">
+      <div style="background:#f8fafc; border:1.5px dashed #7953a5; border-radius:10px; padding:20px; text-align:center; margin:22px 0;">
         <div style="font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:1.5px; color:#64748b; margin-bottom:8px;">Your 6-Digit Verification Code</div>
         <div style="font-size:32px; font-weight:800; letter-spacing:8px; color:#4338ca; line-height:1;">${OTP}</div>
         <div style="font-size:11.5px; color:#94a3b8; margin-top:8px;">Valid for ${otpExpiryMinutes} minutes &bull; Please do not share this code with anyone</div>
@@ -4391,41 +5262,46 @@ function issueAndStoreEmailOtp(targetEmail, targetName, purposeText, emailSubjec
       </p>
   `;
 
-  const sent = sendMail(emailSubject, cleanEmail, HTML_BODY, null, null, false, null, { noManagerCc: true });
+  const sent = backendServices.sendMail(emailSubject, cleanEmail, HTML_BODY, null, null, false, null, { ...mailMeta, directRecipient: true });
   if (!sent) return "Error - Unable to send OTP email. Please try again.";
   return successMsg;
-}
+};
 
 /**
 * Sends a rate-limited 6-digit email verification OTP for public Sign Up.
 */
 function sendSignUpOtp(email, name) {
-  const cleanEmail = extractCleanEmail(email);
-  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    return "Error - Please enter a valid email address first.";
-  }
-  const otpRate = checkRateLimit("signup_otp", cleanEmail, 3, 600);
+  const signupError = backendServices.getPublicSignupError(backendServices.getAppDetailsConfig());
+  if (signupError) return signupError;
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  if (!backendServices.isValidMailbox(cleanEmail) || backendServices.isManagedEmailAlias(cleanEmail)) return "Error - Please enter a valid email address first.";
+  const otpRate = checkRateLimit_("signup_otp", cleanEmail, 3, 600);
   if (!otpRate.allowed) {
     return "Error - Too many OTP requests. Please wait 10 minutes before requesting another code.";
   }
 
-  const allUsersFull = getAllUsersSheetData();
+  const allUsersFull = backendServices.getAllUsersSheetData();
   const cols = getUsersColumnIndices(allUsersFull[0] || []);
+  if (allUsersFull.slice(1).some(row => extractCleanEmail(row[cols.sharedInternalEmailCol]) === cleanEmail)) {
+    return "Error - An account with this email already exists. Please log in using the Log In option below.";
+  }
   const existingRow = allUsersFull.slice(1).find((r) => extractCleanEmail(r[cols.emailCol]) === cleanEmail);
   if (existingRow) {
+    if (existingRow[cols.sharedInternalEmailCol]) return "Error - An account with this email already exists. Use Contact Us for help.";
     const existingStatus = String(existingRow[cols.statusCol] || "").toLowerCase().trim();
     if (existingStatus !== "closed" && existingStatus !== "reopen requested" && existingStatus !== "inactive" && existingStatus !== "rejected") {
-      return "Error - An account with this email already exists. Please log in using the Log In option below.";
+      return "Error - An account with this email already exists. Please sign in using the Sign in option below.";
     }
   }
 
   const cleanName = sanitizeSheetInput(String(name || "").split("(")[0].trim());
-  return issueAndStoreEmailOtp(
+  return backendServices.issueAndStoreEmailOtp(
     cleanEmail,
     cleanName,
     "verify your email address and complete your registration",
     "Email Verification OTP",
-    "Success - A 6-digit verification OTP has been sent to " + cleanEmail + "."
+    "Success - A 6-digit verification OTP has been sent to your email.",
+    "signup"
   );
 }
 
@@ -4433,61 +5309,39 @@ function sendSignUpOtp(email, name) {
 * Generates a rate-limited 6-digit OTP, emails it, and stores its SHA-256 hash for 10-minute verification.
 */
 function handleForgotPIN(userIdentifier) {
-  const cleanId = String(userIdentifier || "").trim().toLowerCase();
-  const rlKey = cleanId || getActiveOrLoggedInEmail() || "anon";
-  const otpRate = checkRateLimit("forgot_pin", rlKey, 3, 600);
-  if (!otpRate.allowed) {
-    return "Error - Too many OTP requests. Please wait 10 minutes before requesting another code.";
-  }
+  const email = String(userIdentifier || "").trim().toLowerCase();
+  if (!backendServices.isValidMailbox(email)) return "Error - Enter your registered email address.";
 
-  const allUsersFull = getAllUsersSheetData();
-  const uColsForgot = getUsersColumnIndices(allUsersFull[0] || []);
-  const allUsers = allUsersFull.slice(1);
-  let targetEmail = "";
-  let targetName = "";
+  const allUsers = backendServices.getAllUsersSheetData();
+  const cols = getUsersColumnIndices(allUsers[0] || []);
+  const target = allUsers.slice(1).find(row => extractCleanEmail(row[cols.emailCol]) === email);
+  if (!target || !backendServices.isActiveAccount(target[cols.statusCol])) return backendServices.inactivePinResetMessage();
 
-  if (cleanId) {
-    const cleanIdEmail = extractCleanEmail(cleanId);
-    const matchedUser = allUsers.find((r) => {
-      const rowEmail = String(r[uColsForgot.emailCol] || "").trim().toLowerCase();
-      const rowName = String(r[uColsForgot.nameCol] || "").trim().toLowerCase();
-      const pureRowEmail = extractCleanEmail(rowEmail);
-      const pureName = rowName.split("(")[0].trim();
-      return (
-      rowEmail === cleanId ||
-      pureRowEmail === cleanId ||
-      (cleanIdEmail && pureRowEmail === cleanIdEmail) ||
-      rowName === cleanId ||
-      pureName === cleanId ||
-      rowEmail.split("@")[0].toLowerCase() === cleanId
-      );
-    });
+  const rate = checkRateLimit_("forgot_pin", email, 3, 600);
+  if (!rate.allowed) return "Error - Too many OTP requests. Please wait 10 minutes before requesting another code.";
 
-    if (matchedUser) {
-      targetEmail = String(matchedUser[uColsForgot.emailCol] || "").trim().toLowerCase();
-      targetName = String(matchedUser[uColsForgot.nameCol] || "").split("(")[0].trim();
-    } else {
-      return "Error - Username or Email not found in Users directory.";
-    }
-  } else {
-    targetEmail = getLoggedInUserEmail();
-    if (!targetEmail) {
-      return "Error - Please enter your Username or Email first.";
-    }
-    const matchedUser = allUsers.find((r) => extractCleanEmail(r[1]) === extractCleanEmail(targetEmail));
-    if (matchedUser) {
-      targetName = String(matchedUser[0] || "").split("(")[0].trim();
-    }
-  }
-
-  return issueAndStoreEmailOtp(
-    targetEmail,
-    targetName,
+  const name = String(target[cols.nameCol] || "").split("(")[0].trim();
+  return backendServices.issueAndStoreEmailOtp(
+    email,
+    name,
     "update or reset your security PIN",
-    "PIN Reset OTP",
-    "Success - Password reset OTP has been sent to your registered email."
+    PIN_RESET_SUBJECT,
+    "Success - Password reset OTP has been sent to your registered email.",
+    "pin_reset"
   );
 }
+
+backendServices.isPendingModuleApproval = function isPendingModuleApproval(status) {
+  return String(status || "").trim().toLowerCase() === "pending access approval";
+};
+
+backendServices.isActiveAccount = function isActiveAccount(status) {
+  return String(status ?? "").trim().toLowerCase() === "active";
+};
+
+backendServices.inactivePinResetMessage = function inactivePinResetMessage() {
+  return "Error - PIN reset is available to active accounts. Use Contact Us for help.";
+};
 
 // --- 1.3 HOME, DASHBOARD, MARKET RATES & SUPPORT ---
 
@@ -4495,14 +5349,14 @@ function handleForgotPIN(userIdentifier) {
 * Returns cached live Gold prices from ScriptCache and UserCache without caching empty arrays.
 */
 function getCachedGoldLivePrice() {
-  if (_cache.liveGoldPrice) return _cache.liveGoldPrice;
+  if (executionCache.liveGoldPrice) return executionCache.liveGoldPrice;
   const sc = CacheService.getScriptCache();
   const uc = CacheService.getUserCache();
   try {
     const cached = sc.get("liveGoldPrice") || uc.get("liveGoldPrice");
     if (cached && cached !== "[]") {
       const parsed = JSON.parse(cached);
-      if (Array.isArray(parsed) && parsed.length > 1) return (_cache.liveGoldPrice = cached);
+      if (Array.isArray(parsed) && parsed.length > 1) return (executionCache.liveGoldPrice = cached);
     }
   } catch (e) {}
 
@@ -4516,7 +5370,7 @@ function getCachedGoldLivePrice() {
 
   const fresh = JSON.stringify(values);
   if (Array.isArray(values) && values.length > 1) {
-    _cache.liveGoldPrice = fresh;
+    executionCache.liveGoldPrice = fresh;
     try {
       if (fresh && fresh.length < 95000) {
         sc.put("liveGoldPrice", fresh, 300);
@@ -4528,17 +5382,17 @@ function getCachedGoldLivePrice() {
 }
 
 /**
-* Returns cached live Silver prices from ScriptCache and UserCache with defaults.
+* Returns cached live Silver prices. Empty data stays empty.
 */
 function getCachedSilverLivePrice() {
-  if (_cache.liveSilverPrice) return _cache.liveSilverPrice;
+  if (executionCache.liveSilverPrice) return executionCache.liveSilverPrice;
   const sc = CacheService.getScriptCache();
   const uc = CacheService.getUserCache();
   try {
     const cached = sc.get("liveSilverPrice") || uc.get("liveSilverPrice");
     if (cached && cached !== "[]") {
       const parsed = JSON.parse(cached);
-      if (Array.isArray(parsed) && parsed.length > 1) return (_cache.liveSilverPrice = cached);
+      if (Array.isArray(parsed) && parsed.length > 1) return (executionCache.liveSilverPrice = cached);
     }
   } catch (e) {}
 
@@ -4552,20 +5406,9 @@ function getCachedSilverLivePrice() {
     }
   } catch (e) {}
 
-  if (!values || values.length === 0) {
-    values = [
-      ["Gram", "Today", "Yesterday", "Change"],
-      ["1", "₹184.90", "₹185", "- ₹0.10"],
-      ["8", "₹1,479.20", "₹1,480", "- ₹0.80"],
-      ["10", "₹1,849", "₹1,850", "- ₹1"],
-      ["100", "₹18,490", "₹18,500", "- ₹10"],
-      ["1000", "₹1,84,900", "₹1,85,000", "- ₹100"]
-    ];
-  }
-
   const fresh = JSON.stringify(values);
   if (hasSheetData) {
-    _cache.liveSilverPrice = fresh;
+    executionCache.liveSilverPrice = fresh;
     try {
       if (fresh && fresh.length < 95000) {
         sc.put("liveSilverPrice", fresh, 300);
@@ -4584,20 +5427,31 @@ function getInterestSummary(authToken) {
   if (!session) return JSON.stringify([]);
   const targetEmail = session.email;
   const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
-  const cacheKey = !isPrivileged ? `interestSummary_${targetEmail}` : "interestSummary";
-  return getOrComputeSummary(cacheKey, () => computeInterestSummary(targetEmail));
+  const cacheKey = `interestSummary_${session.roleLower}_${targetEmail}`;
+  return getOrComputeSummary_(cacheKey, () => backendServices.computeInterestSummary(targetEmail));
 }
 
 /**
 * Returns current month financial data scoped to the authenticated user's permissions.
 */
-function getCurrentMonthData(authToken) {
+function getCurrentMonthData(authToken, refresh = false) {
   const session = requireAuthSession(authToken);
-  if (!session) return JSON.stringify([]);
-  const targetEmail = session.email;
-  const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
-  const cacheKey = !isPrivileged ? `currentMonthData_${targetEmail}` : "currentMonthData";
-  return getOrComputeSummary(cacheKey, () => computeCurrentMonthData(targetEmail));
+  if (!session) return JSON.stringify({ error: "Your session has expired. Sign in again." });
+
+  const month = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyyMM");
+  const scope = session.roleLower === "admin" ? "admin" : session.roleLower + "|" + session.email;
+  const key = "current_month_" + computeSha256Hex([getSummaryCacheEpoch(), month, scope].join("|"));
+  const ready = refresh === true ? null : backendServices.getScriptCacheJson(key);
+  if (ready) return JSON.stringify(ready);
+  try {
+    const overview = backendServices.computeCurrentMonthData(session.email, session.roleLower, month);
+    backendServices.putScriptCacheJson(key, overview, SUMMARY_CACHE_TTL_SECONDS);
+    return JSON.stringify(overview);
+  } catch (error) {
+    console.error("Could not refresh the current month overview");
+    return JSON.stringify({ error: "Unable to load the current month overview." });
+  }
+
 }
 
 /**
@@ -4608,26 +5462,31 @@ function getChitSummary(authToken) {
   if (!session) return JSON.stringify({ matrix: [], owners: [], totals: {} });
   const targetEmail = session.email;
   const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
-  const cacheKey = !isPrivileged ? `chitSummary_${targetEmail}` : "chitSummary";
-  return getOrComputeSummary(cacheKey, () => computeChitSummary(targetEmail));
+  const cacheKey = `chitSummary_${session.roleLower}_${targetEmail}`;
+  return getOrComputeSummary_(cacheKey, () => backendServices.computeChitSummary(targetEmail));
 }
 
 /**
 * Returns consolidated dashboard summary metrics scoped to the authenticated user.
 */
+function getSummaryCacheEpochRpc(authToken) {
+  if (!requireAuthSession(authToken)) return "";
+  return getSummaryCacheEpoch();
+}
+
 function getDashboardSummary(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({});
   const targetEmail = session.email;
   const cacheKey = `dashboardSummary_${targetEmail}`;
-  return getOrComputeSummary(cacheKey, () => {
-    const summary = computeDashboardSummary(targetEmail);
+  return getOrComputeSummary_(cacheKey, () => {
+    const summary = backendServices.computeDashboardSummary(targetEmail);
     try {
       const parsed = typeof summary === "string" ? JSON.parse(summary) : Object.assign({}, summary);
-      const ceremonialSummary = JSON.parse(computeEventSummary(targetEmail));
+      const ceremonialSummary = JSON.parse(backendServices.computeEventSummary(targetEmail));
       parsed.totalCeremonyReceived = Number(ceremonialSummary.totalCeremonyReceived) || 0;
       parsed.totalCeremonyPaid = Number(ceremonialSummary.totalCeremonyPaid) || 0;
-      const tasksSummary = JSON.parse(computeTasksSummaryForEmail(targetEmail));
+      const tasksSummary = JSON.parse(backendServices.computeTasksSummaryForEmail(targetEmail));
       parsed.openTaskCount = Number(tasksSummary.openCount) || 0;
       parsed.overdueTaskCount = Number(tasksSummary.overdueCount) || 0;
       return JSON.stringify(parsed);
@@ -4640,11 +5499,11 @@ function getDashboardSummary(authToken) {
 /**
 * Helper for independent Finance/Chits tile endpoints using cached dashboard summary.
 */
-function getDashboardFinanceChitsCached_(targetEmail) {
+backendServices.getDashboardFinanceChitsCached = function getDashboardFinanceChitsCached(targetEmail) {
   const cacheKey = `dashboardSummary_${targetEmail}`;
-  const raw = getOrComputeSummary(cacheKey, () => computeDashboardSummary(targetEmail));
+  const raw = getOrComputeSummary_(cacheKey, () => backendServices.computeDashboardSummary(targetEmail));
   return typeof raw === "string" ? JSON.parse(raw) : (raw || {});
-}
+};
 
 /**
 * Independent Home tile endpoints so an error in one tile never affects others.
@@ -4653,7 +5512,7 @@ function getHomePrincipalTile(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ error: "Unauthorized" });
   try {
-    const d = getDashboardFinanceChitsCached_(session.email);
+    const d = backendServices.getDashboardFinanceChitsCached(session.email);
     return JSON.stringify({ totalPrincipal: Number(d.totalPrincipal) || 0 });
   } catch (e) {
     return JSON.stringify({ error: e.message || "Failed" });
@@ -4667,7 +5526,7 @@ function getHomeInterestCollectedTile(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ error: "Unauthorized" });
   try {
-    const d = getDashboardFinanceChitsCached_(session.email);
+    const d = backendServices.getDashboardFinanceChitsCached(session.email);
     return JSON.stringify({ totalInterestCollected: Number(d.totalInterestCollected) || 0 });
   } catch (e) {
     return JSON.stringify({ error: e.message || "Failed" });
@@ -4681,7 +5540,7 @@ function getHomePendingInterestTile(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ error: "Unauthorized" });
   try {
-    const d = getDashboardFinanceChitsCached_(session.email);
+    const d = backendServices.getDashboardFinanceChitsCached(session.email);
     const pendingCount = Array.isArray(d.pendingSheets) ? d.pendingSheets.length : (Number(d.pendingCount) || 0);
     return JSON.stringify({
       totalPendingInterestAmount: Number(d.totalPendingInterestAmount) || 0,
@@ -4699,7 +5558,7 @@ function getHomeActiveChitsTile(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ error: "Unauthorized" });
   try {
-    const d = getDashboardFinanceChitsCached_(session.email);
+    const d = backendServices.getDashboardFinanceChitsCached(session.email);
     return JSON.stringify({ activeChitCount: Number(d.activeChitCount) || 0 });
   } catch (e) {
     return JSON.stringify({ error: e.message || "Failed" });
@@ -4713,7 +5572,7 @@ function getHomeChitDueTile(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ error: "Unauthorized" });
   try {
-    const d = getDashboardFinanceChitsCached_(session.email);
+    const d = backendServices.getDashboardFinanceChitsCached(session.email);
     const list = Array.isArray(d.chitDueSheets) ? d.chitDueSheets : [];
     return JSON.stringify({
       totalChitDueAmount: Number(d.totalChitDueAmount) || 0,
@@ -4732,7 +5591,7 @@ function getHomeChitsEndingTile(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ error: "Unauthorized" });
   try {
-    const d = getDashboardFinanceChitsCached_(session.email);
+    const d = backendServices.getDashboardFinanceChitsCached(session.email);
     return JSON.stringify({
       chitsEndingSooner: Number(d.chitsEndingSooner) || 0,
       chitsEndingThisYear: Number(d.chitsEndingThisYear) || 0
@@ -4751,27 +5610,28 @@ function getHomeGoldHoldingsTile(authToken) {
   try {
     const targetEmail = session.email;
     const cacheKey = `homeGoldTile_${targetEmail}`;
-    return getOrComputeSummary(cacheKey, () => {
+    return getOrComputeSummary_(cacheKey, () => {
       let totalGoldGrams = 0;
       let totalGoldValue = 0;
-      const gSheet = getGoldSheet();
+      const gSheet = backendServices.getGoldSheet();
       const goldValues = gSheet ? gSheet.getDataRange().getValues() : [];
+      const goldColumns = backendServices.getGoldTransactionColumns(goldValues[0]);
       goldValues.forEach((row, i) => {
-        const decId = decryptValue(String(row[0] || ""));
+        const decId = backendServices.decryptValue(String(row[0] || ""));
         if (i === 0 || !decId) return;
-        const rowOwnerRaw = String(decryptValue(String(row[3] || "")) || row[3] || "").trim();
+        const rowOwnerRaw = String(backendServices.decryptValue(String(row[3] || "")) || row[3] || "").trim();
         const emailMatch = rowOwnerRaw.match(/\(([^)]+@[^)]+)\)/);
         let rowOwnerEmail = (emailMatch ? emailMatch[1] : (rowOwnerRaw.includes("@") ? rowOwnerRaw : "")).toLowerCase().trim();
         if (!rowOwnerEmail && rowOwnerRaw) {
-          const matchedOwner = findUserRowByIdentifier(rowOwnerRaw);
+          const matchedOwner = backendServices.findUserRowByIdentifier(rowOwnerRaw);
           if (matchedOwner && matchedOwner.row) {
             rowOwnerEmail = extractCleanEmail(matchedOwner.row[matchedOwner.cols.emailCol]) || "";
           }
         }
         if (!canCallerAccessRecord(rowOwnerEmail || rowOwnerRaw, targetEmail)) return;
-        const type = String(decryptValue(String(row[2] || "")) || row[2] || "").trim();
-        const gram = Number(String(decryptValue(String(row[5] || "")) || row[5] || "0").replace(/[^0-9.-]+/g, "")) || 0;
-        const price = Number(String(decryptValue(String(row[6] || "")) || row[6] || "0").replace(/[^0-9.-]+/g, "")) || 0;
+        const type = String(backendServices.decryptValue(String(row[2] || "")) || row[2] || "").trim();
+        const gram = backendServices.readGoldTransactionNumber(row, goldColumns.gram);
+        const price = backendServices.readGoldTransactionNumber(row, goldColumns.price);
         if (type === "Buy") {
           totalGoldGrams += gram;
           totalGoldValue += price;
@@ -4794,7 +5654,7 @@ function getHomeEventReceivedTile(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ error: "Unauthorized" });
   try {
-    const ceremonialSummary = JSON.parse(computeEventSummary(session.email));
+    const ceremonialSummary = JSON.parse(backendServices.computeEventSummary(session.email));
     return JSON.stringify({ totalCeremonyReceived: Number(ceremonialSummary.totalCeremonyReceived) || 0 });
   } catch (e) {
     return JSON.stringify({ error: e.message || "Failed" });
@@ -4808,7 +5668,7 @@ function getHomeEventPaidTile(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ error: "Unauthorized" });
   try {
-    const ceremonialSummary = JSON.parse(computeEventSummary(session.email));
+    const ceremonialSummary = JSON.parse(backendServices.computeEventSummary(session.email));
     return JSON.stringify({ totalCeremonyPaid: Number(ceremonialSummary.totalCeremonyPaid) || 0 });
   } catch (e) {
     return JSON.stringify({ error: e.message || "Failed" });
@@ -4822,7 +5682,7 @@ function getHomeOpenTasksTile(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ error: "Unauthorized" });
   try {
-    const tasksSummary = JSON.parse(computeTasksSummaryForEmail(session.email));
+    const tasksSummary = JSON.parse(backendServices.computeTasksSummaryForEmail(session.email));
     return JSON.stringify({ openTaskCount: Number(tasksSummary.openCount) || 0 });
   } catch (e) {
     return JSON.stringify({ error: e.message || "Failed" });
@@ -4836,7 +5696,7 @@ function getHomeOverdueTasksTile(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ error: "Unauthorized" });
   try {
-    const tasksSummary = JSON.parse(computeTasksSummaryForEmail(session.email));
+    const tasksSummary = JSON.parse(backendServices.computeTasksSummaryForEmail(session.email));
     return JSON.stringify({ overdueTaskCount: Number(tasksSummary.overdueCount) || 0 });
   } catch (e) {
     return JSON.stringify({ error: e.message || "Failed" });
@@ -4846,22 +5706,32 @@ function getHomeOverdueTasksTile(authToken) {
 /**
 * Computes aggregated principal, interest, chit, and gold metrics scoped to targetEmail.
 */
-function computeDashboardSummary(clientEmail) {
+backendServices.isClosedFinanceParty = function isClosedFinanceParty(party) {
+  if (!party) return false;
+  const pc = backendServices.partyCols(party);
+  if (String(party[pc.status] || "").trim().toLowerCase() === "closed" || /^closed\s/i.test(String(party[1] || "").trim())) {
+    return true;
+  }
+  const hasChitMeta = backendServices.partyHasChitDetails(party);
+  return !hasChitMeta && String(party[pc.closureApproved] || "").toUpperCase() === "TRUE";
+};
+
+backendServices.computeDashboardSummary = function computeDashboardSummary(clientEmail) {
   const targetEmail = extractCleanEmail(
   String(
   clientEmail ||
-  getLoggedInUserEmail() ||
+  backendServices.getLoggedInUserEmail() ||
   PropertiesService.getUserProperties().getProperty("activeUserEmail") ||
   ""
   ).trim()
   );
-  const isPrivileged = isPrivilegedUserRole(targetEmail);
+  const isPrivileged = backendServices.isPrivilegedUserRole(targetEmail);
   const isUser = !isPrivileged;
   const now = new Date();
   const currentMonthIdx = now.getMonth();
   const targetRow = currentMonthIdx + 3;
   const monthsLeftInYear = 11 - currentMonthIdx;
-  const usersSheetValues = getAllUserNameEmailPairs();
+  const usersSheetValues = backendServices.getAllUserNameEmailPairs();
 
   let totalCurrentBalance = 0;
   let totalInterestCollected = 0;
@@ -4883,10 +5753,10 @@ function computeDashboardSummary(clientEmail) {
   ];
   const currentMonthName = monthNames[currentMonthIdx];
 
-  readDecryptedFinTab_(FIN_TABS.PARTIES).rows
-  .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
+  backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows
+  .filter((p) => !backendServices.isClosedFinanceParty(p))
   .forEach((p) => {
-    const { grid: block } = buildVirtualPartyGrid_(p);
+    const { grid: block } = backendServices.buildVirtualPartyGrid(p);
     const row1 = block[0];
 
     const ownerEmail = row1[1];
@@ -4917,8 +5787,10 @@ function computeDashboardSummary(clientEmail) {
 
     if (chitTermThisMonth) {
       activeChitCount++;
-      if (20 - chitTermThisMonth <= monthsLeftInYear) chitsEndingThisYear++;
-      if (20 - chitTermThisMonth <= 3) chitsEndingSooner++;
+      const pc = backendServices.partyCols(p);
+      const totalTerms = Math.max(1, Number(pc.totalChitTerms >= 0 ? p[pc.totalChitTerms] : 20) || 20);
+      if (totalTerms - chitTermThisMonth <= monthsLeftInYear) chitsEndingThisYear++;
+      if (totalTerms - chitTermThisMonth <= 3) chitsEndingSooner++;
     }
 
     if (hasEntryThisMonth) {
@@ -4955,16 +5827,18 @@ function computeDashboardSummary(clientEmail) {
         chitDue: chitDueAmt
       });
     }
+    const hasInterestThisMonth = cleanNum(targetRowValues[2]) > 0;
     const isCol7NonEmpty =
+    hasInterestThisMonth &&
     col7Raw !== "" &&
     col7Raw !== null &&
     col7Raw !== undefined &&
-    String(col7Raw).trim() !== "" &&
-    String(col7Raw).trim() !== "0" &&
-    col7Num > 0;
+    String(col7Raw).trim() !== "";
 
     if (isCol7NonEmpty) {
-      const interest = col7Num;
+      const hasChitInRow = cleanNum(targetRowValues[7]) > 0 || cleanNum(targetRowValues[8]) > 0 || cleanNum(targetRowValues[9]) > 0;
+      const chitDueAmt = cleanNum(targetRowValues[9]);
+      const interest = hasChitInRow ? (chitDueAmt - Math.abs(col7Num)) : col7Num;
       totalInterestCollected += interest;
       if (byOwner[ownerName]) {
         byOwner[ownerName].interestCollected += interest;
@@ -4976,19 +5850,20 @@ function computeDashboardSummary(clientEmail) {
         ownerEmail: ownerEmail,
         interestType: interestType,
         interestAmount: interest,
-        principal: cleanNum(targetRowValues[2]),
+        principal: (targetRowValues[2] !== "" && targetRowValues[2] !== null && targetRowValues[2] !== undefined) ? cleanNum(targetRowValues[2]) : "",
         rate: targetRowValues[3],
         balance: cleanNum(targetRowValues[10]),
         rowData: targetRowValues,
       });
-    } else {
+    } else if (String(interestType || "").trim() !== "" || cleanNum(targetRowValues[2]) > 0 || cleanNum(targetRowValues[4]) > 0) {
 
       let latestRow = null;
       let latestPrinc = cleanNum(targetRowValues[2]);
+      const isYearly = String(interestType || "").trim().toLowerCase() === "yearly";
 
       if (latestPrinc > 0) {
         latestRow = targetRowValues;
-      } else {
+      } else if (isYearly) {
 
         for (let r = targetRowIndex - 1; r >= 2; r--) {
           const cellPrinc = cleanNum(block[r][2]);
@@ -5008,7 +5883,6 @@ function computeDashboardSummary(clientEmail) {
         latestRow = targetRowValues;
       }
 
-      const isYearly = String(interestType || "").trim().toLowerCase() === "yearly";
       let isDueThisMonth = true;
       if (isYearly) {
         let txDateObj = null;
@@ -5083,26 +5957,27 @@ function computeDashboardSummary(clientEmail) {
   let totalGoldValue = 0;
   let goldValues = [];
   try {
-    const gSheet = getGoldSheet();
+    const gSheet = backendServices.getGoldSheet();
     if (gSheet) goldValues = gSheet.getDataRange().getValues();
   } catch (eGold) {}
+  const goldColumns = backendServices.getGoldTransactionColumns(goldValues[0]);
   goldValues.forEach((row, i) => {
-    const decId = decryptValue(String(row[0] || ""));
+    const decId = backendServices.decryptValue(String(row[0] || ""));
     if (i === 0 || !decId) return;
-    const rowOwnerRaw = String(decryptValue(String(row[3] || "")) || row[3] || "").trim();
+    const rowOwnerRaw = String(backendServices.decryptValue(String(row[3] || "")) || row[3] || "").trim();
     const emailMatch = rowOwnerRaw.match(/\(([^)]+@[^)]+)\)/);
     let rowOwnerEmail = (emailMatch ? emailMatch[1] : (rowOwnerRaw.includes("@") ? rowOwnerRaw : "")).toLowerCase().trim();
     if (!rowOwnerEmail && rowOwnerRaw) {
-      const matchedOwner = findUserRowByIdentifier(rowOwnerRaw);
+      const matchedOwner = backendServices.findUserRowByIdentifier(rowOwnerRaw);
       if (matchedOwner && matchedOwner.row) {
         rowOwnerEmail = extractCleanEmail(matchedOwner.row[matchedOwner.cols.emailCol]) || "";
       }
     }
     if (!canCallerAccessRecord(rowOwnerEmail || rowOwnerRaw, targetEmail)) return;
 
-    const type = String(decryptValue(String(row[2] || "")) || row[2] || "").trim();
-    const gram = Number(String(decryptValue(String(row[5] || "")) || row[5] || "0").replace(/[^0-9.-]+/g, "")) || 0;
-    const price = Number(String(decryptValue(String(row[6] || "")) || row[6] || "0").replace(/[^0-9.-]+/g, "")) || 0;
+    const type = String(backendServices.decryptValue(String(row[2] || "")) || row[2] || "").trim();
+    const gram = backendServices.readGoldTransactionNumber(row, goldColumns.gram);
+    const price = backendServices.readGoldTransactionNumber(row, goldColumns.price);
 
     if (type === "Buy") {
       totalGoldGrams += gram;
@@ -5154,34 +6029,43 @@ function computeDashboardSummary(clientEmail) {
     chitDueSheets,
     interestCollectedSheets,
     byOwner,
+    ledgerHeaders: backendServices.getFinanceMonthGridHeaders(),
   });
-}
+};
 
 /**
 * Computes active and pending monthly interest breakdown scoped to targetEmail.
 */
-function computeInterestSummary(clientEmail) {
+backendServices.computeInterestSummary = function computeInterestSummary(clientEmail) {
   const interestDetails = {};
-  const usersSheetValues = getAllUserNameEmailPairs();
+  const usersSheetValues = backendServices.getAllUserNameEmailPairs();
   const targetEmail = extractCleanEmail(
   String(
   clientEmail ||
-  getLoggedInUserEmail() ||
+  backendServices.getLoggedInUserEmail() ||
   PropertiesService.getUserProperties().getProperty("activeUserEmail") ||
   ""
   ).trim()
   );
-  const isPrivileged = isPrivilegedUserRole(targetEmail);
+  const isPrivileged = backendServices.isPrivilegedUserRole(targetEmail);
   const isUser = !isPrivileged;
   const now = new Date();
   const targetRow = now.getMonth() + 3;
 
-  readDecryptedFinTab_(FIN_TABS.PARTIES).rows
-  .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
+  const targetMonthName = monthNames[date.getMonth()];
+  backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows
+  .filter((p) => !backendServices.isClosedFinanceParty(p))
   .forEach((p) => {
-    const { grid: block } = buildVirtualPartyGrid_(p);
-    const row1 = block[0];
-    const targetRowValues = block[targetRow - 1];
+    const { grid: block } = backendServices.buildVirtualPartyGrid(p);
+    const row1 = block[0] || [];
+    let targetRowValues = block[targetRow - 1];
+    for (let r = 2; r < block.length; r++) {
+      if (String(block[r][0] || "").trim().toLowerCase() === targetMonthName) {
+        targetRowValues = block[r];
+        break;
+      }
+    }
+    if (!targetRowValues) return;
     const row15 = block[14];
 
     if (!targetRowValues[1]) return;
@@ -5226,77 +6110,75 @@ function computeInterestSummary(clientEmail) {
   });
 
   return JSON.stringify(interestDetails);
-}
+};
 
 /**
 * Computes current-month transaction summary rows scoped to targetEmail.
 */
-function computeCurrentMonthData(clientEmail) {
-  const returnData = [];
-  let lastOwnerEmail = null;
-  const targetEmail = extractCleanEmail(
-  String(
-  clientEmail ||
-  getLoggedInUserEmail() ||
-  PropertiesService.getUserProperties().getProperty("activeUserEmail") ||
-  ""
-  ).trim()
-  );
-  const isPrivileged = isPrivilegedUserRole(targetEmail);
-  const isUser = !isPrivileged;
-  const now = new Date();
-  const usersMap = new Map(
-  getAllUserNameEmailPairs().map((r) => [r[1], r[0]])
-  );
-
-  const candidateParties = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.filter((p) => {
-    if (String(p[9] || "").toLowerCase() === "closed") return false;
-    if (isUser && targetEmail) {
-      const sheetOwner = extractCleanEmail(p[2] || "");
-      if (sheetOwner !== targetEmail) return false;
-    }
-    return true;
+backendServices.getScopedCurrentMonthParties = function getScopedCurrentMonthParties(clientEmail, role) {
+  const targetEmail = extractCleanEmail(clientEmail);
+  const managerScope = role === "manager" ? backendServices.getManagerTeamEmailsSet(targetEmail) : null;
+  return backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter(party => {
+    if (!String(party[1] || "").trim() || backendServices.isClosedFinanceParty(party)) return false;
+    if (role === "admin") return true;
+    const owner = extractCleanEmail(party[2]);
+    return Boolean(targetEmail) && (owner === targetEmail || Boolean(managerScope?.has(owner)));
   });
+};
 
-  const sortedParties = candidateParties.sort((a, b) => {
+backendServices.computeCurrentMonthData = function computeCurrentMonthData(clientEmail, role, month) {
+  const data = [];
+  const parties = backendServices.getScopedCurrentMonthParties(clientEmail, role);
+  if (!parties.length) return { data, error: null };
+  const monthIndex = Number(month.slice(4)) - 1;
+  const ledgerScope = role === "admin" ? null : new Set(parties.map(party => String(party[0] || "")));
+  const visibleRows = [];
+  parties.sort((a, b) => {
     const vA = String(a[2] || "");
     const vB = String(b[2] || "");
     return vA < vB ? -1 : vA > vB ? 1 : 0;
   });
 
-  sortedParties.forEach((p) => {
-    const ownerEmail = p[2];
-    const cleanOwnerEmail = extractCleanEmail(ownerEmail);
-    if (isUser && cleanOwnerEmail !== targetEmail) return;
-
-    const { grid } = buildVirtualPartyGrid_(p);
-    const currentMonthRow = grid[now.getMonth() + 2].slice();
-
-    if (returnData.length === 0) {
-      const headers = grid[1].slice();
-      headers[0] = "Organiser(Owner)";
-      headers.push("Action");
-      returnData.push(headers);
-    } else if (lastOwnerEmail !== null && lastOwnerEmail !== ownerEmail) {
-      returnData.push(new Array(12).fill(""));
+  const rowMeta = [];
+  for (const party of parties) {
+    const months = backendServices.getPartyLedgerRows(party[0], undefined, ledgerScope);
+    if (!months[monthIndex]) continue;
+    // The current balance depends on preceding rows and on the next principal.
+    const { rows, prevBalIsFormula } = backendServices.recalcPartyLedger(party, months.slice(0, monthIndex + 2));
+    const cells = backendServices.toFinanceMonthGridRow(rows[monthIndex]);
+    if (cells.slice(1).some(value => value !== "" && value !== null && value !== undefined)) {
+      const prevMonthCurBal = monthIndex > 0 ? backendServices.finNumOrBlank(rows[monthIndex - 1] && rows[monthIndex - 1][12]) : "";
+      const hasPrevBalFormula = Boolean(prevBalIsFormula && prevBalIsFormula[monthIndex]);
+      visibleRows.push({ party, cells, prevMonthCurBal, hasPrevBalFormula });
     }
-
-    const ownerName = usersMap.get(ownerEmail) || ownerEmail;
-    currentMonthRow[0] = `${p[1]}(${ownerName})`;
-    currentMonthRow.push("Edit");
-
-    returnData.push(currentMonthRow);
+  }
+  if (!visibleRows.length) return { data, rowMeta, error: null };
+  const usersMap = new Map(backendServices.getAllUserNameEmailPairs().map(([name, email]) => [extractCleanEmail(email), name]));
+  const headers = ["Organiser(Owner)", ...backendServices.getFinanceMonthGridHeaders().slice(1), "Action"];
+  data.push(headers);
+  rowMeta.push(null);
+  let lastOwnerEmail = null;
+  visibleRows.forEach(({ party, cells, prevMonthCurBal, hasPrevBalFormula }) => {
+    const ownerEmail = party[2];
+    if (lastOwnerEmail !== null && lastOwnerEmail !== ownerEmail) {
+      data.push(new Array(headers.length).fill(""));
+      rowMeta.push(null);
+    }
+    cells[0] = `${party[1]}(${usersMap.get(extractCleanEmail(ownerEmail)) || ownerEmail})`;
+    cells.push("Edit");
+    data.push(cells);
+    rowMeta.push({ prevMonthCurBal, hasPrevBalFormula });
     lastOwnerEmail = ownerEmail;
   });
 
-  return JSON.stringify({ data: returnData, error: null });
-}
+  return { data, rowMeta, error: null };
+};
 
 /**
 * Computes auction chit overview matrix data scoped to targetEmail.
 */
-function computeChitSummary(clientEmail) {
-  const ov = buildChitOverviewMatrix_();
+backendServices.computeChitSummary = function computeChitSummary(clientEmail) {
+  const ov = backendServices.buildChitOverviewMatrix();
   const values = ov.values;
   const backgrounds = ov.backgrounds;
   if (!values || values.length === 0 || values[0].length === 0) return "[]";
@@ -5304,14 +6186,14 @@ function computeChitSummary(clientEmail) {
   const targetEmail = extractCleanEmail(
   String(
   clientEmail ||
-  getLoggedInUserEmail() ||
+  backendServices.getLoggedInUserEmail() ||
   PropertiesService.getUserProperties().getProperty("activeUserEmail") ||
   ""
   ).trim()
   );
-  const isPrivileged = isPrivilegedUserRole(targetEmail);
+  const isPrivileged = backendServices.isPrivilegedUserRole(targetEmail);
   const isUser = !isPrivileged;
-  const userPairs = getAllUserNameEmailPairs();
+  const userPairs = backendServices.getAllUserNameEmailPairs();
   const usersMap = new Map();
   const nameToEmailMap = {};
   userPairs.forEach(([name, email]) => {
@@ -5371,13 +6253,14 @@ function computeChitSummary(clientEmail) {
         sheetCol: col + 1,
         sheetRow: i + 1,
         isCurrentMonth: (backgrounds[i][col] || "").toLowerCase() === "#ee82ee",
+        inSheet: Boolean(ov.inSheet && ov.inSheet[i] && ov.inSheet[i][col]),
       });
     }
     data.push(row);
   }
 
   return JSON.stringify(data);
-}
+};
 
 /**
 * Sends authenticated user feedback text to the management group email.
@@ -5386,44 +6269,73 @@ function sendFeedbackEmail(text, authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return "Error - Unauthorized: Valid session required.";
   const userEmail = session.email;
-  const userName = session.name || getUserNameByEmail(userEmail);
-  const mgrs = getUserManagers(userEmail);
-  const targetMgrs = mgrs.length > 0 ? mgrs : getAllActiveManagerEmails_();
+  const userName = session.name || backendServices.getUserNameByEmail(userEmail);
+  const mgrs = backendServices.getUserManagers(userEmail);
+  const targetMgrs = mgrs.length > 0 ? mgrs : backendServices.getAllActiveManagerEmails();
   const body = `Feedback received from <b>${escapeHtml(userName)}</b>:<br><br><b>App Version:</b> ${escapeHtml(getDynamicAppVersion())}<br><br>${escapeHtml(text)}<br><br><b><i>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</i></b>`;
   if (targetMgrs.length > 0) {
-    sendMailAsync_("Feedback", targetMgrs.join(","), body, userEmail, false, targetMgrs.join(","), { noManagerCc: true });
+    backendServices.sendMailAsync("Feedback", targetMgrs.join(","), body, userEmail, false, null, { replyToAccount: userEmail });
   }
   return "Success - Thank you for your feedback!";
 }
 
-/**
-* Creates a Plan My Day task for Contact Us support requests (assigned to user's managers, or all managers outside login).
-*/
-function sendContactEmail(text, clientName, clientEmail, clientPhone) {
-  let userEmail = String(clientEmail || "").trim();
-  if (!userEmail) userEmail = getActiveOrLoggedInEmail();
-  const rl = checkRateLimit("contact_email", userEmail || "anon", 5, 600);
-  if (!rl.allowed) return "Too many support requests sent. Please wait a few minutes before trying again.";
+/** Accepts a support request from the signed-in user or the public contact form. */
+function sendContactEmail(text, clientName, clientEmail, clientPhone, authToken) {
+  const session = requireAuthSession(authToken);
+  const userEmail = session?.email || "";
+  const submittedEmail = String(clientEmail || "").trim().toLowerCase();
+  const senderName = String(clientName || "").trim();
+  const message = String(text || "").trim();
+  const phone = String(clientPhone || "").trim();
+  if (!message || message.length > 4000 || senderName.length > 120 || phone.length > 40) {
+    return "Error - Enter a support message of up to 4,000 characters.";
+  }
+  if (!userEmail && (!senderName || !backendServices.isValidMailbox(submittedEmail))) {
+    return "Error - Enter your name and a valid email address.";
+  }
   if (isSuspiciousInputPayload(text) || isSuspiciousInputPayload(clientName) || isSuspiciousInputPayload(clientEmail) || isSuspiciousInputPayload(clientPhone)) {
     return "Error - Invalid or disallowed characters detected in your message.";
   }
 
-  let userName = String(clientName || "").trim();
-  if (!userName && userEmail) userName = getUserNameByEmail(userEmail);
-  if (!userName) userName = "User";
+  const rl = checkRateLimit_("contact_email", userEmail || "anon", 5, 600);
+  const addressAllowed = userEmail || checkRateLimit_("public_contact_address", submittedEmail, 3, 600).allowed;
+  if (!rl.allowed || !addressAllowed) return "Too many support requests sent. Please wait a few minutes before trying again.";
 
-  const loggedEmail = getActiveOrLoggedInEmail() || extractCleanEmail(userEmail);
-  const userMgrs = loggedEmail ? getUserManagers(loggedEmail) : [];
-  const targetMgrs = userMgrs.length > 0 ? userMgrs : getAllActiveManagerEmails_();
+  const userName = session?.name || (userEmail && backendServices.getUserNameByEmail(userEmail)) || senderName || "User";
+  const userMgrs = backendServices.getUserManagers(userEmail || submittedEmail);
+  const targetMgrs = userMgrs.length > 0 ? userMgrs : backendServices.getAllActiveManagerEmails();
+  if (!targetMgrs.length) return "Error - Contact Us is temporarily unavailable.";
   const dueStr = Utilities.formatDate(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), "Asia/Kolkata", "yyyy-MM-dd");
-  const taskDesc = `Contact Us request from ${userName}: ${String(text || "").trim()}`;
-  targetMgrs.forEach((mgrEmail) => {
-    createSystemTask_(mgrEmail, taskDesc, dueStr, loggedEmail || "System");
-  });
+  const taskDesc = `Contact Us request from ${userName}: ${message}`;
+  if (!userEmail) {
+    const queued = backendServices.enqueueAsyncAppDetailNotification({
+      type: "publicContact", managers: targetMgrs, email: submittedEmail, name: userName, message, phone, dueDate: dueStr
+    });
+    if (!queued) return "Error - Unable to send your message. Please try again.";
+  } else {
+    targetMgrs.forEach(mgrEmail => backendServices.createSystemTask(mgrEmail, taskDesc, dueStr, userEmail));
+  }
   return "Thank you for reaching out. Your request has been logged for review.";
 }
 
-// FORGOT PASSWORD HISTORY MANAGEMENT & OTP EXPIRY (10-MINUTE VALIDITY).
+backendServices.processPublicContact = function processPublicContact(task) {
+  const assigned = backendServices.getUserManagers(task.email);
+  const managers = assigned.length ? assigned : backendServices.getAllActiveManagerEmails();
+  if (!managers.length) return false;
+  const recipients = managers.join(",");
+  const description = `Contact Us request from ${task.name}: ${task.message}`;
+  withScriptLock(() => {
+    for (const manager of managers) backendServices.createSystemTask(manager, description, task.dueDate, "System", null, false);
+  });
+  const phone = task.phone ? "<p>Callback number: " + escapeHtml(task.phone) + "</p>" : "";
+  const body = "<p>A Contact Us request was submitted by <strong>" + escapeHtml(task.name) +
+    "</strong>.</p><p>" + escapeHtml(task.message).replace(/\r?\n/g, "<br>") + "</p>" + phone;
+  return backendServices.sendMail("Contact Us", recipients, body, null, task.email, null, null, {
+    explicitRecipients: true, managerRecipientsOnly: true, replyToAccount: task.email, threadKey: task.email, unverifiedContent: true
+  });
+};
+
+// OTP SHEET MANAGEMENT & EXPIRY (10-MINUTE VALIDITY).
 
 /**
 * Records authenticated user feedback into the Feedback sheet and emails the management group.
@@ -5433,7 +6345,7 @@ function submitFeedback(rating, category, comments, authToken) {
     const session = requireAuthSession(authToken);
     if (!session) return "Error - Unauthorized: Valid session required.";
     const callerEmail = session.email;
-    const callerName = session.name || getUserNameByEmail(callerEmail);
+    const callerName = session.name || backendServices.getUserNameByEmail(callerEmail);
     const nowStr = formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss");
     const numRating = Math.min(5, Math.max(1, Number(rating) || 5));
     const catStr = sanitizeSheetInput(String(category || "General").trim());
@@ -5449,8 +6361,8 @@ function submitFeedback(rating, category, comments, authToken) {
     const ratingLabel = emojiMap[numRating] || (numRating + "/5");
 
     const feedbackMailBody = `
-      <div style="font-family: 'Plus Jakarta Sans', Arial, sans-serif; padding: 20px; color: #1e293b; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px;">
-        <h3 style="color: #0f172a; margin-top: 0; border-bottom: 2px solid #6366f1; padding-bottom: 8px;">New User Feedback Submitted</h3>
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
+        <h3 style="color: #0f172a; margin-top: 0; border-bottom: 2px solid #7953a5; padding-bottom: 8px;">New User Feedback Submitted</h3>
         <p style="font-size: 14px; margin-bottom: 8px;"><strong>Submitted By:</strong> ${escapeHtml(callerName || "User")}</p>
         <p style="font-size: 14px; margin-bottom: 8px;"><strong>Submission Time:</strong> ${nowStr}</p>
         <p style="font-size: 14px; margin-bottom: 8px;"><strong>Rating:</strong> <span style="font-size: 15px; font-weight: 700; color: #0284c7;">${ratingLabel}</span></p>
@@ -5467,17 +6379,17 @@ function submitFeedback(rating, category, comments, authToken) {
     `;
 
     try {
-      const mgrs = getUserManagers(callerEmail);
-      const targetMgrs = mgrs.length > 0 ? mgrs : getAllActiveManagerEmails_();
+      const mgrs = backendServices.getUserManagers(callerEmail);
+      const targetMgrs = mgrs.length > 0 ? mgrs : backendServices.getAllActiveManagerEmails();
       if (targetMgrs.length > 0) {
-        sendMailAsync_(
+        backendServices.sendMailAsync(
           "Feedback",
           targetMgrs.join(","),
           feedbackMailBody,
           callerEmail,
           false,
-          targetMgrs.join(","),
-          { noManagerCc: true }
+          null,
+          { replyToAccount: callerEmail }
         );
       }
     } catch (mailErr) {
@@ -5494,19 +6406,19 @@ function submitFeedback(rating, category, comments, authToken) {
 /**
 * Resolves { to, cc, replyTo } for profit/settlement emails from owner active status & manager-view consent.
 */
-function resolveProfitMailRecipients_(ownerEmail) {
-  const allMgrs = getAllActiveManagerEmails_();
+backendServices.resolveProfitMailRecipients = function resolveProfitMailRecipients(ownerEmail) {
+  const allMgrs = backendServices.getAllActiveManagerEmails();
   const cleanOwner = extractCleanEmail(ownerEmail) || String(ownerEmail || "").trim().toLowerCase();
-  const found = cleanOwner ? findUserRowByIdentifier(cleanOwner) : null;
+  const found = cleanOwner ? backendServices.findUserRowByIdentifier(cleanOwner) : null;
   const statusVal = found && found.row ? String(found.row[found.cols.statusCol] || "").trim().toLowerCase() : "";
   const isActive = statusVal === "active";
-  const userMgrs = getUserManagers(cleanOwner);
+  const userMgrs = backendServices.getUserManagers(cleanOwner);
   const effectiveMgrs = userMgrs.length > 0 ? userMgrs : allMgrs;
 
   if (isActive && cleanOwner) {
     return {
       to: cleanOwner,
-      cc: userMgrs.length > 0 ? userMgrs.join(",") : null,
+      cc: effectiveMgrs.length > 0 ? effectiveMgrs.join(",") : null,
       replyTo: effectiveMgrs.join(",") || cleanOwner
     };
   }
@@ -5515,23 +6427,23 @@ function resolveProfitMailRecipients_(ownerEmail) {
     cc: null,
     replyTo: effectiveMgrs.join(",")
   };
-}
+};
 
 /**
 * Executes normalizeOrganiserName_.
 */
-function normalizeOrganiserName_(sheetOrOrgName) {
+backendServices.normalizeOrganiserName = function normalizeOrganiserName(sheetOrOrgName) {
   return String(sheetOrOrgName || "")
     .split("-")[0]
     .replace(/\b(omit|closed)\b/gi, "")
     .trim()
     .toLowerCase();
-}
+};
 
 /**
 * Reads a chunked JSON payload from ScriptCache.
 */
-function getScriptCacheJson_(key) {
+backendServices.getScriptCacheJson = function getScriptCacheJson(key) {
   try {
     const cache = CacheService.getScriptCache();
     const raw = cache.get(key);
@@ -5552,21 +6464,21 @@ function getScriptCacheJson_(key) {
   } catch (e) {
     return null;
   }
-}
+};
 
 /**
-* Writes a JSON payload to ScriptCache, chunking automatically when >85KB.
+* Writes JSON in chunks that fit the ScriptCache per-value limit.
 */
-function putScriptCacheJson_(key, obj, ttlSeconds) {
+backendServices.putScriptCacheJson = function putScriptCacheJson(key, obj, ttlSeconds) {
   try {
     const cache = CacheService.getScriptCache();
     const json = JSON.stringify(obj);
     const ttl = ttlSeconds || 21600;
-    if (json.length <= 85000) {
+    const chunkSize = 24000;
+    if (json.length <= chunkSize) {
       cache.put(key, json, ttl);
-      return;
+      return true;
     }
-    const chunkSize = 85000;
     const count = Math.ceil(json.length / chunkSize);
     const batch = {};
     batch[key + "_n"] = String(count);
@@ -5574,48 +6486,51 @@ function putScriptCacheJson_(key, obj, ttlSeconds) {
       batch[key + "_" + i] = json.substring(i * chunkSize, (i + 1) * chunkSize);
     }
     cache.putAll(batch, ttl);
-  } catch (e) {}
-}
+    return true;
+  } catch (e) {
+    return false;
+  }
+};
 
 /**
 * Executes readDecryptedFinTab_.
 */
-function readDecryptedFinTab_(tabName) {
-  if (!_cache.finTabs) _cache.finTabs = {};
-  if (_cache.finTabs[tabName]) return _cache.finTabs[tabName];
+backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledgerScope) {
+  if (!executionCache.finTabs) executionCache.finTabs = {};
+  if (executionCache.finTabs[tabName]) return executionCache.finTabs[tabName];
 
-  let epoch = _cache.summaryEpoch || "";
+  let epoch = executionCache.summaryEpoch || "";
   if (!epoch) {
     try {
       epoch = CacheService.getScriptCache().get("summary_cache_epoch") || "0";
-      _cache.summaryEpoch = epoch;
+      executionCache.summaryEpoch = epoch;
     } catch (e) {
       epoch = "0";
     }
   }
   const cacheKey = "finTab_" + epoch + "_" + tabName;
-  const cached = getScriptCacheJson_(cacheKey);
+  const cached = backendServices.getScriptCacheJson(cacheKey);
   if (cached && Array.isArray(cached.rows)) {
     const cachedRes = {
       headers: cached.headers || FIN_HEADERS[tabName] || [],
       rows: cached.rows,
       get sheet() {
-        return getSpreadsheet().getSheetByName(tabName);
+        return backendServices.getSpreadsheet().getSheetByName(tabName);
       }
     };
-    _cache.finTabs[tabName] = cachedRes;
+    executionCache.finTabs[tabName] = cachedRes;
     return cachedRes;
   }
 
-  const ss = getSpreadsheet();
+  const ss = backendServices.getSpreadsheet();
   let sheet = ss.getSheetByName(tabName);
   if (!sheet) {
     sheet = ss.insertSheet(tabName);
     const hdr = FIN_HEADERS[tabName] || [];
     if (hdr.length > 0) sheet.getRange(1, 1, 1, hdr.length).setValues([hdr]);
     const emptyRes = { sheet: sheet, headers: hdr, rows: [] };
-    _cache.finTabs[tabName] = emptyRes;
-    putScriptCacheJson_(cacheKey, { headers: hdr, rows: [] }, 21600);
+    executionCache.finTabs[tabName] = emptyRes;
+    backendServices.putScriptCacheJson(cacheKey, { headers: hdr, rows: [] }, 21600);
     return emptyRes;
   }
 
@@ -5623,35 +6538,43 @@ function readDecryptedFinTab_(tabName) {
   if (!raw || raw.length === 0) {
     const hdr = FIN_HEADERS[tabName] || [];
     const emptyRes = { sheet: sheet, headers: hdr, rows: [] };
-    _cache.finTabs[tabName] = emptyRes;
-    putScriptCacheJson_(cacheKey, { headers: hdr, rows: [] }, 21600);
+    executionCache.finTabs[tabName] = emptyRes;
+    backendServices.putScriptCacheJson(cacheKey, { headers: hdr, rows: [] }, 21600);
     return emptyRes;
   }
 
   const headers = raw[0];
-  const rows = raw.slice(1).map((r) =>
-    r.map((c) => {
-      if (c === "" || c === null || c === undefined) return "";
-      return decryptValue(c);
-    })
-  );
+  const rows = [];
+  for (const row of raw.slice(1)) {
+    const partyId = backendServices.decryptValue(row[0]);
+    if (ledgerScope && !ledgerScope.has(String(partyId || ""))) continue;
+    rows.push(row.map((cell, index) => index === 0 ? partyId : backendServices.decryptValue(cell)));
+  }
   const res = { sheet: sheet, headers: headers, rows: rows };
-  _cache.finTabs[tabName] = res;
-  putScriptCacheJson_(cacheKey, { headers: headers, rows: rows }, 21600);
+  if (ledgerScope) return res;
+  executionCache.finTabs[tabName] = res;
+  backendServices.putScriptCacheJson(cacheKey, { headers: headers, rows: rows }, 21600);
   return res;
-}
+};
 
 /**
 * Executes writeFinTabRows_.
 */
-function writeFinTabRows_(tabName, plainRows) {
-  const { sheet, headers } = readDecryptedFinTab_(tabName);
-  const hdr = headers && headers.length ? headers : (FIN_HEADERS[tabName] || []);
+backendServices.writeFinTabRows = function writeFinTabRows(tabName, plainRows) {
+  const { sheet, headers } = backendServices.readDecryptedFinTab(tabName);
+  let hdr = (headers && headers.length ? headers : (FIN_HEADERS[tabName] || [])).slice();
+  const maxRowLen = plainRows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), hdr.length);
+  if (maxRowLen > hdr.length && (tabName === FIN_TABS.CHIT || tabName === FIN_TABS.NON_AUCTION)) {
+    const prefixCols = tabName === FIN_TABS.CHIT ? 3 : (String(hdr[0] || "").trim().toLowerCase().replace(/\s+/g, "") === "nonauctionid" ? 3 : 2);
+    while (hdr.length < maxRowLen) {
+      hdr.push("Term " + (hdr.length - prefixCols + 1));
+    }
+  }
   const encRows = plainRows.map((r) => {
     const padded = new Array(hdr.length).fill("");
     for (let c = 0; c < hdr.length; c++) {
       const v = r[c];
-      padded[c] = (v === null || v === undefined || v === "") ? "" : encryptValue(String(v));
+      padded[c] = (v === null || v === undefined || v === "") ? "" : backendServices.encryptValue(String(v));
     }
     return padded;
   });
@@ -5662,33 +6585,38 @@ function writeFinTabRows_(tabName, plainRows) {
   if (prevLastRow > allValues.length) {
     sheet.getRange(allValues.length + 1, 1, prevLastRow - allValues.length, Math.max(sheet.getLastColumn(), hdr.length)).clearContent();
   }
-  invalidateFinCache_();
-}
+  backendServices.invalidateFinCache();
+};
 
 /**
 * Executes finNumOrBlank_.
 */
-function finNumOrBlank_(v) {
+backendServices.finNumOrBlank = function finNumOrBlank(v) {
   if (v === "" || v === null || v === undefined) return "";
   const n = Number(v);
   return isNaN(n) ? "" : n;
-}
+};
 
 /**
 * Executes getPartyLedgerRows_.
 */
-function getPartyLedgerRows_(partyId, targetYear) {
-  const ledgerTab = readDecryptedFinTab_(FIN_TABS.LEDGER);
-  if (!ledgerTab._byParty) {
+backendServices.getPartyLedgerRows = function getPartyLedgerRows(partyId, targetYear, ledgerScope) {
+  if (ledgerScope && !executionCache.scopedLedgerTabs) executionCache.scopedLedgerTabs = new WeakMap();
+  let ledgerTab = ledgerScope && executionCache.scopedLedgerTabs.get(ledgerScope);
+  if (!ledgerTab) {
+    ledgerTab = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER, ledgerScope);
+    if (ledgerScope) executionCache.scopedLedgerTabs.set(ledgerScope, ledgerTab);
+  }
+  if (!ledgerTab.byParty) {
     const map = {};
     ledgerTab.rows.forEach((r) => {
       const pid = String(r[0] || "");
       if (!map[pid]) map[pid] = [];
       map[pid].push(r);
     });
-    ledgerTab._byParty = map;
+    ledgerTab.byParty = map;
   }
-  const allForParty = ledgerTab._byParty[String(partyId || "")] || [];
+  const allForParty = ledgerTab.byParty[String(partyId || "")] || [];
   if (allForParty.length === 0) return [];
   const yrStr = targetYear ? String(targetYear) : "";
   let yrRows = yrStr ? allForParty.filter((r) => String(r[1] || "") === yrStr) : [];
@@ -5709,12 +6637,12 @@ function getPartyLedgerRows_(partyId, targetYear) {
     }
     return [partyId, yrStr || String((typeof date !== "undefined" ? date : new Date()).getFullYear()), mName, "", "", "", "", "", "", "", "", "", "", "FALSE"];
   });
-}
+};
 
 /**
 * Executes recalcPartyLedger_.
 */
-function recalcPartyLedger_(partyRow, monthRows) {
+backendServices.recalcPartyLedger = function recalcPartyLedger(partyRow, monthRows) {
   const closedDateStr = String(partyRow[10] || "").trim();
   const closedDateObj = closedDateStr ? new Date(closedDateStr) : null;
   const validClosedDate = closedDateObj && !isNaN(closedDateObj.getTime()) ? closedDateObj : null;
@@ -5724,12 +6652,12 @@ function recalcPartyLedger_(partyRow, monthRows) {
   for (let i = 0; i < monthRows.length; i++) {
     const r = monthRows[i];
     const txStr = String(r[3] || "").trim();
-    const principal = finNumOrBlank_(r[4]);
-    const rate = finNumOrBlank_(r[5]);
+    const principal = backendServices.finNumOrBlank(r[4]);
+    const rate = backendServices.finNumOrBlank(r[5]);
 
     let expInt = "";
     if (principal !== "" && rate !== "") {
-      const nextPrincipalBlank = (i === monthRows.length - 1) || (finNumOrBlank_(monthRows[i + 1][4]) === "");
+      const nextPrincipalBlank = (i === monthRows.length - 1) || (backendServices.finNumOrBlank(monthRows[i + 1][4]) === "");
       const txObj = txStr ? new Date(txStr) : null;
       const validTx = txObj && !isNaN(txObj.getTime()) ? txObj : null;
       if (validClosedDate && nextPrincipalBlank) {
@@ -5742,21 +6670,21 @@ function recalcPartyLedger_(partyRow, monthRows) {
     }
     r[6] = expInt === "" ? "" : expInt;
 
-    const isManual = String(r[13] || "").toUpperCase() === "TRUE";
-    const isPrevEmpty = i > 0 && !monthRows[i - 1][3] && finNumOrBlank_(monthRows[i - 1][4]) === "";
+    const isManual = String(r[8] || "").toUpperCase() === "TRUE";
+    const isPrevEmpty = i > 0 && !monthRows[i - 1][3] && backendServices.finNumOrBlank(monthRows[i - 1][4]) === "";
     if (i > 0 && !isManual && !isPrevEmpty) {
-      const prevCur = finNumOrBlank_(monthRows[i - 1][12]);
+      const prevCur = backendServices.finNumOrBlank(monthRows[i - 1][13]);
       r[7] = prevCur !== "" ? prevCur : "";
       prevBalIsFormula.push(true);
     } else {
-      r[7] = finNumOrBlank_(r[7]);
+      r[7] = backendServices.finNumOrBlank(r[7]);
       prevBalIsFormula.push(false);
     }
 
-    const amtRec = finNumOrBlank_(r[8]);
-    const chitAmt = finNumOrBlank_(r[11]);
+    const amtRec = backendServices.finNumOrBlank(r[9]);
+    const chitAmt = backendServices.finNumOrBlank(r[12]);
     if (amtRec === "" && chitAmt === "") {
-      r[12] = "";
+      r[13] = "";
     } else {
       const g = Number(amtRec || 0);
       const j = Number(chitAmt || 0);
@@ -5764,19 +6692,40 @@ function recalcPartyLedger_(partyRow, monthRows) {
       const e = Number(expInt || 0);
       const f = Number(r[7] || 0);
       const bal = (c > 0 && g >= c) ? (c + e + f - (g + j)) : (e + f - (g + j));
-      r[12] = Math.round(bal * 100) / 100;
+      r[13] = Math.round(bal * 100) / 100;
     }
   }
 
   return { rows: monthRows, prevBalIsFormula: prevBalIsFormula };
-}
+};
 
 /**
 * Executes buildVirtualPartyGrid_.
 */
-function buildVirtualPartyGrid_(partyRow, monthRowsOpt) {
-  const rawMonths = monthRowsOpt || getPartyLedgerRows_(partyRow[0]);
-  const { rows, prevBalIsFormula } = recalcPartyLedger_(partyRow, rawMonths);
+const FINANCE_MONTH_GRID_HEADERS = [
+  "Month", "Transaction Date", "Principal", "Interest", "Actual Interest Amount",
+  "Previous Month Balance", "Amount Received", "Chit Term", "Chit Type", "Chit Amount", "Current Balance"
+];
+
+backendServices.getFinanceMonthGridHeaders = function getFinanceMonthGridHeaders() {
+  try {
+    const tab = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER);
+    const hdr = Array.isArray(tab && tab.headers) ? tab.headers : [];
+    if (hdr.length >= 14) {
+      return [...hdr.slice(2, 8), ...hdr.slice(9, 14)].map((h, i) => String(h || FINANCE_MONTH_GRID_HEADERS[i] || "").trim());
+    }
+  } catch (e) {}
+  return FINANCE_MONTH_GRID_HEADERS.slice();
+};
+
+backendServices.toFinanceMonthGridRow = function toFinanceMonthGridRow(row) {
+  const amounts = [row[4], row[5], row[6], row[7], row[9], row[10], row[11], row[12], row[13]].map(backendServices.finNumOrBlank);
+  return [row[2] || "", row[3] || "", ...amounts];
+};
+
+backendServices.buildVirtualPartyGrid = function buildVirtualPartyGrid(partyRow, monthRowsOpt) {
+  const rawMonths = monthRowsOpt || backendServices.getPartyLedgerRows(partyRow[0]);
+  const { rows, prevBalIsFormula } = backendServices.recalcPartyLedger(partyRow, rawMonths);
   const today = typeof date !== "undefined" ? date : new Date();
   const currMonthIdx = today.getMonth();
   const yearLabel = (rawMonths[0] && rawMonths[0][1]) ? String(rawMonths[0][1]) : String(today.getFullYear());
@@ -5787,134 +6736,229 @@ function buildVirtualPartyGrid_(partyRow, monthRowsOpt) {
   let sumExp = 0, sumRec = 0, sumChit = 0, lastCurBal = "";
   const grid = [
     ["Owner", partyRow[2] || "", displayHeader, "", "", "", "", "Interest amount will be paid", "", partyRow[6] || "", ""],
-    ["Month", "Transaction Date", "Principal", "Interest", "Actual Interest Amount", "Previous Month Balance", "Amount Received", "Chit Term", "Chit Type", "Chit Amount", "Current Balance"]
+    backendServices.getFinanceMonthGridHeaders()
   ];
 
   rows.forEach((r) => {
-    const exp = finNumOrBlank_(r[6]);
-    const rec = finNumOrBlank_(r[8]);
-    const chit = finNumOrBlank_(r[11]);
-    const cur = finNumOrBlank_(r[12]);
+    const cells = backendServices.toFinanceMonthGridRow(r);
+    const exp = cells[4], rec = cells[6], chit = cells[9], cur = cells[10];
     if (exp !== "") sumExp += Number(exp);
     if (rec !== "") sumRec += Number(rec);
     if (chit !== "") sumChit += Number(chit);
     if (cur !== "") lastCurBal = cur;
 
-    grid.push([
-      r[2] || "",
-      r[3] || "",
-      finNumOrBlank_(r[4]),
-      finNumOrBlank_(r[5]),
-      exp,
-      finNumOrBlank_(r[7]),
-      rec,
-      finNumOrBlank_(r[9]),
-      finNumOrBlank_(r[10]),
-      chit,
-      cur
-    ]);
+    grid.push(cells);
   });
 
   const curRow = rows[currMonthIdx] || [];
-  const curPrinc = finNumOrBlank_(curRow[4]);
-  const curRate = finNumOrBlank_(curRow[5]);
+  const curPrinc = backendServices.finNumOrBlank(curRow[4]);
+  const curRate = backendServices.finNumOrBlank(curRow[5]);
   const proratedToday = (curPrinc !== "" && curRate !== "")
     ? Math.round((today.getDate() * ((Number(curPrinc) * (Number(curRate) / 100)) / 30)) * 1e6) / 1e6
     : "";
-  const curExp = finNumOrBlank_(curRow[6]);
-  const curPrev = finNumOrBlank_(curRow[7]);
+  const curExp = backendServices.finNumOrBlank(curRow[6]);
+  const curPrev = backendServices.finNumOrBlank(curRow[7]);
   const monthEndDue = (curExp !== "" || curPrev !== "") ? Math.round((Number(curExp || 0) + Number(curPrev || 0)) * 100) / 100 : "";
 
+  const pc = backendServices.partyCols(partyRow);
   const isAucStr = String(partyRow[7] || "").toUpperCase();
   const isAucVal = isAucStr === "TRUE" ? true : (isAucStr === "FALSE" ? false : "");
-  const commVal = finNumOrBlank_(partyRow[8]);
+  const totalTermsVal = pc.totalChitTerms >= 0 ? (backendServices.finNumOrBlank(partyRow[pc.totalChitTerms]) || "") : "";
+  const commVal = backendServices.finNumOrBlank(partyRow[pc.commissionPct]);
+  const descVal = pc.description >= 0 ? String(partyRow[pc.description] || "") : "";
 
   grid.push(["Year Calculation", "", "", "", Math.round(sumExp * 100) / 100, "", Math.round(sumRec * 100) / 100, "", "", Math.round(sumChit * 100) / 100, lastCurBal]);
   grid.push(["Amount Outstanding This Month (as of Today)", "", "", proratedToday, "", "", "", "", "", isAucVal, ""]);
-  grid.push(["Amount Due at Month-End", "", "", monthEndDue, "", "", "Commission Percentage", "", commVal, "", ""]);
-  grid.push(["", "", "", partyRow[10] || "", String(partyRow[11] || "").toUpperCase() === "TRUE", "", "Contact Number", "", partyRow[4] || "", "", ""]);
-  grid.push(["", "", "", String(partyRow[9] || "").toLowerCase() === "closed", "", "", partyRow[2] || "", "", partyRow[5] || "", livingAreaStr, "", JSON.stringify(prevBalIsFormula)]);
+  grid.push(["Amount Due at Month-End", "", "", monthEndDue, "", "", "Commission Percentage", "", commVal, totalTermsVal, descVal]);
+  grid.push(["", "", "", partyRow[pc.closedDate] || "", String(partyRow[pc.closureApproved] || "").toUpperCase() === "TRUE", "", "Contact Number", "", partyRow[4] || "", "", ""]);
+  grid.push(["", "", "", backendServices.isClosedFinanceParty(partyRow), "", "", partyRow[2] || "", "", partyRow[5] || "", livingAreaStr, "", JSON.stringify(prevBalIsFormula)]);
 
   return { grid: grid, prevBalIsFormula: prevBalIsFormula, calcRows: rows };
-}
+};
 
 /**
 * Executes buildChitOverviewMatrix_.
 */
-function buildChitOverviewMatrix_() {
-  const chitTab = readDecryptedFinTab_(FIN_TABS.CHIT);
-  const partiesTab = readDecryptedFinTab_(FIN_TABS.PARTIES);
-  const ledgerTab = readDecryptedFinTab_(FIN_TABS.LEDGER);
+backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
+  const chitTab = backendServices.readDecryptedFinTab(FIN_TABS.CHIT);
+  const partiesTab = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES);
+  const ledgerTab = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER);
   const currMonthName = monthNames[(typeof date !== "undefined" ? date : new Date()).getMonth()].toLowerCase();
 
-  const chitRows = chitTab.rows.filter((r) => String(r[1] || "").trim() !== "");
+  const activePartiesRows = partiesTab.rows.filter((p) => !backendServices.isClosedFinanceParty(p));
+  const sortedChitEntries = chitTab.rows
+    .filter((r) => String(r[1] || "").trim() !== "")
+    .map((cr) => {
+      const partyId = String(cr[0] || "");
+      const org = String(cr[1] || "");
+      const party = partiesTab.rows.find((p) => (partyId && String(p[0] || "") === partyId) || String(p[1] || "").trim().toLowerCase() === org.trim().toLowerCase());
+      const owner = party ? String(party[2] || "") : "";
+      return { cr, partyId, org, party, owner };
+    })
+    .filter(({ party }) => !party || !backendServices.isClosedFinanceParty(party))
+    .sort((a, b) => {
+      const orgCmp = a.org.trim().toLowerCase().localeCompare(b.org.trim().toLowerCase());
+      return orgCmp !== 0 ? orgCmp : a.owner.trim().toLowerCase().localeCompare(b.owner.trim().toLowerCase());
+    });
+  const chitRows = sortedChitEntries.map((e) => e.cr);
   const numChits = chitRows.length;
+  const lastFilledTerm = (row, offset) => {
+    let last = 0;
+    for (let idx = offset; idx < row.length; idx++) {
+      if (row[idx] !== "" && row[idx] !== null && row[idx] !== undefined) last = idx - offset + 1;
+    }
+    return last;
+  };
+  const maxTerms = Math.max(
+    20,
+    ...chitRows.map((cr) => lastFilledTerm(cr, 3)),
+    ...activePartiesRows.map((p) => {
+      const pc = backendServices.partyCols(p);
+      return pc.totalChitTerms >= 0 ? (Number(p[pc.totalChitTerms]) || 0) : 0;
+    })
+  );
 
   const rowLabels = [
     "Organiser", "Chit Value", "Commission Percentage", "Is this Auction Chit?",
     "Owner Contact Number", "Owner Email", "Owner",
-    ...Array.from({ length: 20 }, (_, i) => String(i + 1)),
+    ...Array.from({ length: maxTerms }, (_, i) => String(i + 1)),
     "Total Chit Amount Paid", "Commission Amount", "Profit"
   ];
 
   const values = rowLabels.map((lbl) => [lbl]);
   const backgrounds = rowLabels.map(() => ["#ffffff"]);
+  const inSheet = rowLabels.map(() => [false]);
+  const ledgerByParty = new Map();
+  ledgerTab.rows.forEach((lr) => {
+    const pid = String(lr[0] || "");
+    if (!pid) return;
+    if (!ledgerByParty.has(pid)) ledgerByParty.set(pid, []);
+    ledgerByParty.get(pid).push(lr);
+  });
 
-  chitRows.forEach((cr) => {
-    const partyId = String(cr[0] || "");
-    const org = String(cr[1] || "");
-    const val = finNumOrBlank_(cr[2]) || 0;
-    const party = partiesTab.rows.find((p) => (partyId && String(p[0] || "") === partyId) || String(p[1] || "").trim().toLowerCase() === org.trim().toLowerCase());
-    const commPct = party ? (finNumOrBlank_(party[8]) || 0) : 0;
+  const existingChitPartyIds = new Set(sortedChitEntries.map((e) => e.partyId).filter(Boolean));
+  const existingChitOrgs = new Set(sortedChitEntries.map((e) => e.org.trim().toLowerCase()).filter(Boolean));
+  activePartiesRows.forEach((p) => {
+    const pid = String(p[0] || "");
+    const org = String(p[1] || "");
+    if ((pid && existingChitPartyIds.has(pid)) || (org && existingChitOrgs.has(org.trim().toLowerCase()))) return;
+    const pLedger = pid ? (ledgerByParty.get(pid) || []) : [];
+    const hasLedgerChit = pLedger.some((lr) => (Number(lr[10]) || 0) > 0 || (Number(lr[11]) || 0) > 0);
+    if (!hasLedgerChit && !backendServices.partyHasChitDetails(p, pLedger)) return;
+    let synthChitVal = 0;
+    const synthRow = [pid, org, 0];
+    pLedger.forEach((lr) => {
+      const t = Number(lr[10]) || 0;
+      const cv = Number(lr[11]) || 0;
+      if (cv > 0) synthChitVal = cv;
+      if (t >= 1 && t <= 120 && lr[7] !== "" && lr[7] !== null && lr[7] !== undefined && !isNaN(Number(lr[7]))) {
+        synthRow[3 + (t - 1)] = Math.abs(Number(lr[7]));
+      }
+    });
+    if (!synthChitVal && !hasLedgerChit) return;
+    synthRow[2] = synthChitVal;
+    sortedChitEntries.push({ cr: synthRow, partyId: pid, org, party: p, owner: String(p[2] || "") });
+  });
+  sortedChitEntries.sort((a, b) => {
+    const orgCmp = a.org.trim().toLowerCase().localeCompare(b.org.trim().toLowerCase());
+    return orgCmp !== 0 ? orgCmp : a.owner.trim().toLowerCase().localeCompare(b.owner.trim().toLowerCase());
+  });
+
+  sortedChitEntries.forEach(({ cr, partyId, org, party, owner }) => {
+    const val = backendServices.finNumOrBlank(cr[2]) || 0;
+    const commPct = party ? (backendServices.finNumOrBlank(party[backendServices.partyCols(party).commissionPct]) || 0) : 0;
     const isAuc = party ? (String(party[7] || "").toUpperCase() === "TRUE") : false;
     const contact = party ? String(party[4] || "") : "";
     const email = party ? String(party[5] || "").toLowerCase() : "";
-    const owner = party ? String(party[2] || "") : "";
 
     let currTermNum = -1;
-    if (partyId) {
-      const mRow = ledgerTab.rows.find((lr) => String(lr[0]) === partyId && String(lr[2] || "").toLowerCase() === currMonthName);
-      if (mRow) {
-        const t = finNumOrBlank_(mRow[9]);
-        if (t !== "" && t >= 1 && t <= 20) currTermNum = Number(t);
-      }
+    const visibleTerms = new Set();
+    if (partyId && ledgerByParty.has(partyId)) {
+      ledgerByParty.get(partyId).forEach((lr) => {
+        const t = backendServices.finNumOrBlank(lr[10]);
+        if (t !== "" && t >= 1 && t <= 120) {
+          visibleTerms.add(Number(t));
+          if (String(lr[2] || "").toLowerCase() === currMonthName && Number(t) <= maxTerms) {
+            currTermNum = Number(t);
+          }
+        }
+      });
     }
 
-    values[0].push(org); backgrounds[0].push("#ffffff");
-    values[1].push(val); backgrounds[1].push("#ffffff");
-    values[2].push(commPct); backgrounds[2].push("#ffffff");
-    values[3].push(isAuc); backgrounds[3].push("#ffffff");
-    values[4].push(contact); backgrounds[4].push("#ffffff");
-    values[5].push(email); backgrounds[5].push("#ffffff");
-    values[6].push(owner); backgrounds[6].push("#ffffff");
+    values[0].push(org); backgrounds[0].push("#ffffff"); inSheet[0].push(false);
+    values[1].push(val); backgrounds[1].push("#ffffff"); inSheet[1].push(false);
+    values[2].push(commPct); backgrounds[2].push("#ffffff"); inSheet[2].push(false);
+    values[3].push(isAuc); backgrounds[3].push("#ffffff"); inSheet[3].push(false);
+    values[4].push(contact); backgrounds[4].push("#ffffff"); inSheet[4].push(false);
+    values[5].push(email); backgrounds[5].push("#ffffff"); inSheet[5].push(false);
+    values[6].push(owner); backgrounds[6].push("#ffffff"); inSheet[6].push(false);
 
     let sumPaid = 0;
-    for (let t = 0; t < 20; t++) {
-      const amt = finNumOrBlank_(cr[3 + t]);
+    for (let t = 0; t < maxTerms; t++) {
+      const amt = backendServices.finNumOrBlank(cr[3 + t]);
       if (amt !== "") sumPaid += Number(amt);
       values[7 + t].push(amt === "" ? "" : Number(amt));
       backgrounds[7 + t].push((currTermNum === t + 1) ? "#ee82ee" : "#ffffff");
+      inSheet[7 + t].push(visibleTerms.has(t + 1));
     }
 
     const commAmt = Math.round((val * (commPct / 100)) * 100) / 100;
     const profit = Math.round((val - sumPaid - commAmt) * 100) / 100;
-    values[27].push(Math.round(sumPaid * 100) / 100); backgrounds[27].push("#ffffff");
-    values[28].push(commAmt); backgrounds[28].push("#ffffff");
-    values[29].push(profit); backgrounds[29].push("#ffffff");
+    values[7 + maxTerms].push(Math.round(sumPaid * 100) / 100); backgrounds[7 + maxTerms].push("#ffffff"); inSheet[7 + maxTerms].push(false);
+    values[8 + maxTerms].push(commAmt); backgrounds[8 + maxTerms].push("#ffffff"); inSheet[8 + maxTerms].push(false);
+    values[9 + maxTerms].push(profit); backgrounds[9 + maxTerms].push("#ffffff"); inSheet[9 + maxTerms].push(false);
   });
 
-  return { values: values, backgrounds: backgrounds, chitRows: chitRows };
-}
+  return { values: values, backgrounds: backgrounds, chitRows: chitRows, inSheet: inSheet };
+};
 
 /**
 * Executes buildNonAuctionMatrix_.
 */
-function buildNonAuctionMatrix_() {
-  const nonAucTab = readDecryptedFinTab_(FIN_TABS.NON_AUCTION);
-  const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows;
-  const ledgerRows = readDecryptedFinTab_(FIN_TABS.LEDGER).rows;
-  const activeCols = nonAucTab.rows.filter((r) => String(r[0] || "").trim() !== "");
-  const userPairs = getAllUserNameEmailPairs();
+backendServices.getNonAuctionMetaMap = function getNonAuctionMetaMap() {
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty("nonauc_chit_meta_v1");
+    if (!raw) return {};
+    const dec = backendServices.decryptValue(raw) || raw;
+    const parsed = JSON.parse(dec);
+    return (parsed && typeof parsed === "object") ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+};
+
+backendServices.saveNonAuctionMetaEntry = function saveNonAuctionMetaEntry(naId, entry, oldNaId) {
+  if (!naId) return;
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const map = backendServices.getNonAuctionMetaMap();
+    if (oldNaId && oldNaId !== naId && map[oldNaId]) {
+      map[naId] = { ...map[oldNaId], ...(entry || {}) };
+      delete map[oldNaId];
+    } else {
+      map[naId] = { ...(map[naId] || {}), ...(entry || {}) };
+    }
+    props.setProperty("nonauc_chit_meta_v1", backendServices.encryptValue(JSON.stringify(map)));
+  } catch (e) {}
+};
+
+backendServices.buildNonAuctionMatrix = function buildNonAuctionMatrix() {
+  const nonAucMetaMap = backendServices.getNonAuctionMetaMap();
+  const nonAucTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
+  const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
+  const ledgerRows = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows;
+  const activeCols = nonAucTab.rows.filter((r) => {
+    const nc = backendServices.nonAucCols(r, nonAucTab.headers);
+    return String(r[nc.organiser] || "").trim() !== "";
+  }).sort((a, b) => {
+    const nca = backendServices.nonAucCols(a, nonAucTab.headers);
+    const ncb = backendServices.nonAucCols(b, nonAucTab.headers);
+    const orgCmp = String(a[nca.organiser] || "").trim().toLowerCase().localeCompare(String(b[ncb.organiser] || "").trim().toLowerCase());
+    if (orgCmp !== 0) return orgCmp;
+    const valCmp = (Number(a[nca.chitValue]) || 0) - (Number(b[ncb.chitValue]) || 0);
+    return valCmp !== 0 ? valCmp : String(nca.id >= 0 ? a[nca.id] : "").localeCompare(String(ncb.id >= 0 ? b[ncb.id] : ""));
+  });
+  const userPairs = backendServices.getAllUserNameEmailPairs();
   const emailToNameMap = {};
   userPairs.forEach((u) => {
     const uName = u[0] ? String(u[0]).split("(")[0].trim() : "";
@@ -5922,10 +6966,29 @@ function buildNonAuctionMatrix_() {
     if (uEmail && uName) emailToNameMap[uEmail] = uName;
   });
 
+  const lastFilledNaTerm = (row, offset) => {
+    let last = 0;
+    for (let idx = offset; idx < row.length; idx++) {
+      if (row[idx] !== "" && row[idx] !== null && row[idx] !== undefined) last = idx - offset + 1;
+    }
+    return last;
+  };
+  const maxTerms = Math.max(
+    20,
+    ...activeCols.map((cr) => {
+      const nc = backendServices.nonAucCols(cr, nonAucTab.headers);
+      return lastFilledNaTerm(cr, nc.termOffset);
+    }),
+    ...partiesRows.map((p) => {
+      const pc = backendServices.partyCols(p);
+      return pc.totalChitTerms >= 0 ? (Number(p[pc.totalChitTerms]) || 0) : 0;
+    })
+  );
+
   const rowLabels = [
-    "Organiser", "Chit Value", "Commission Percentage", "Contact Number", "Email",
+    "Organiser", "Chit ID", "Chit Value", "Commission Percentage", "Total Chit Terms", "Contact Number", "Email",
     "Chits Count",
-    ...Array.from({ length: 20 }, (_, i) => String(i + 1)),
+    ...Array.from({ length: maxTerms }, (_, i) => String(i + 1)),
     "Total Chit Amount to be Paid", "Commission Amount", "Profit"
   ];
   const matrix = rowLabels.map((lbl) => [lbl]);
@@ -5935,23 +6998,31 @@ function buildNonAuctionMatrix_() {
   ledgerRows.forEach((lr) => {
     const pid = String(lr[0] || "");
     if (!pid) return;
-    const hasChit = (lr[9] !== "" && lr[9] !== null && lr[9] !== undefined) || (lr[10] !== "" && lr[10] !== null && lr[10] !== undefined);
+    const hasChit = (lr[10] !== "" && lr[10] !== null && lr[10] !== undefined) || (lr[11] !== "" && lr[11] !== null && lr[11] !== undefined);
     if (hasChit) partyHasChitLedger.add(pid);
-    if (!partyChitValueMap.has(pid) && lr[10] !== "" && !isNaN(Number(lr[10]))) {
-      partyChitValueMap.set(pid, Number(lr[10]));
+    if (!partyChitValueMap.has(pid) && lr[11] !== "" && !isNaN(Number(lr[11]))) {
+      partyChitValueMap.set(pid, Number(lr[11]));
     }
   });
 
   activeCols.forEach((cr) => {
-    const orgName = String(cr[0] || "").trim();
-    const targetOrg = normalizeOrganiserName_(orgName);
-    const val = finNumOrBlank_(cr[1]) || 0;
-    const sameOrgColCount = activeCols.filter((c) => normalizeOrganiserName_(c[0]) === targetOrg).length;
-    const matchingParties = partiesRows.filter((p) => normalizeOrganiserName_(p[1]) === targetOrg);
+    const nc = backendServices.nonAucCols(cr, nonAucTab.headers);
+    const naId = nc.id >= 0 ? String(cr[nc.id] || "").trim() : "";
+    const orgName = String(cr[nc.organiser] || "").trim();
+    const targetOrg = backendServices.normalizeOrganiserName(orgName);
+    const val = backendServices.finNumOrBlank(cr[nc.chitValue]) || 0;
+    const sameOrgColCount = activeCols.filter((c) => {
+      const cnc = backendServices.nonAucCols(c, nonAucTab.headers);
+      return backendServices.normalizeOrganiserName(c[cnc.organiser]) === targetOrg;
+    }).length;
+    const matchingParties = partiesRows.filter((p) => backendServices.normalizeOrganiserName(p[1]) === targetOrg);
     const nonAucParties = matchingParties.filter((p) => {
       if (String(p[7] || "").toUpperCase() !== "FALSE") return false;
       const pid = String(p[0] || "");
       if (!partyHasChitLedger.has(pid)) return false;
+      const ppc = backendServices.partyCols(p);
+      const pNaId = ppc.nonAuctionId >= 0 ? String(p[ppc.nonAuctionId] || "").trim() : "";
+      if (naId && pNaId) return pNaId === naId;
       if (sameOrgColCount > 1 && val > 0) {
         const pVal = partyChitValueMap.get(pid);
         return pVal === undefined || Number(pVal) === Number(val);
@@ -5961,9 +7032,23 @@ function buildNonAuctionMatrix_() {
     const nonAucParty = nonAucParties[0];
     const piiParty = nonAucParty || matchingParties[0];
 
-    const commPct = nonAucParty ? (finNumOrBlank_(nonAucParty[8]) || 0) : 0;
-    const contact = piiParty ? String(piiParty[4] || "") : "";
-    const email = piiParty ? String(piiParty[5] || "").toLowerCase() : "";
+    const pc = nonAucParty ? backendServices.partyCols(nonAucParty) : { totalChitTerms: -1, commissionPct: 8 };
+    const storedMeta = naId && nonAucMetaMap[naId] ? nonAucMetaMap[naId] : null;
+    const commPct = nonAucParty
+      ? (backendServices.finNumOrBlank(nonAucParty[pc.commissionPct]) || 0)
+      : (storedMeta && storedMeta.commissionPercentage !== undefined && storedMeta.commissionPercentage !== "" ? Number(storedMeta.commissionPercentage) || 0 : 0);
+    const idParts = naId ? naId.split("_") : [];
+    const idTerms = idParts.length >= 4 ? (Number(idParts[idParts.length - 3]) || 0) : 0;
+    const totalTermsVal = (nonAucParty && pc.totalChitTerms >= 0 && nonAucParty[pc.totalChitTerms] !== "")
+      ? (Number(nonAucParty[pc.totalChitTerms]) || idTerms || lastFilledNaTerm(cr, nc.termOffset) || 20)
+      : (idTerms || lastFilledNaTerm(cr, nc.termOffset) || 20);
+    const displayId = naId || `${orgName.replace(/\s+/g, "")}_${totalTermsVal}_${val}_1`;
+    const contact = (piiParty && String(piiParty[4] || "").trim())
+      ? String(piiParty[4] || "")
+      : (storedMeta && storedMeta.contactNumber ? String(storedMeta.contactNumber) : "");
+    const email = (piiParty && String(piiParty[5] || "").trim())
+      ? String(piiParty[5] || "").toLowerCase()
+      : (storedMeta && storedMeta.email ? String(storedMeta.email).toLowerCase() : "");
 
     const ownerCountMap = {};
     nonAucParties.forEach((p) => {
@@ -5975,27 +7060,29 @@ function buildNonAuctionMatrix_() {
     const countStr = Object.keys(ownerCountMap).sort().map((o) => `${o}(${ownerCountMap[o]})`).join(", ");
 
     matrix[0].push(orgName);
-    matrix[1].push(val);
-    matrix[2].push(commPct);
-    matrix[3].push(contact);
-    matrix[4].push(email);
-    matrix[5].push(countStr || "");
+    matrix[1].push(displayId);
+    matrix[2].push(val);
+    matrix[3].push(commPct);
+    matrix[4].push(totalTermsVal);
+    matrix[5].push(contact);
+    matrix[6].push(email);
+    matrix[7].push(countStr || "");
 
     let sumPaid = 0;
-    for (let t = 0; t < 20; t++) {
-      const amt = finNumOrBlank_(cr[2 + t]);
+    for (let t = 0; t < maxTerms; t++) {
+      const amt = backendServices.finNumOrBlank(cr[nc.termOffset + t]);
       if (amt !== "") sumPaid += Number(amt);
-      matrix[6 + t].push(amt === "" ? "" : Number(amt));
+      matrix[8 + t].push(amt === "" ? "" : Number(amt));
     }
     const commAmt = Math.round((val * (commPct / 100)) * 100) / 100;
     const profit = Math.round((val - sumPaid - commAmt) * 100) / 100;
-    matrix[26].push(Math.round(sumPaid * 100) / 100);
-    matrix[27].push(commAmt);
-    matrix[28].push(profit);
+    matrix[8 + maxTerms].push(Math.round(sumPaid * 100) / 100);
+    matrix[9 + maxTerms].push(commAmt);
+    matrix[10 + maxTerms].push(profit);
   });
 
   return matrix;
-}
+};
 
 /**
 * Returns deduplicated finance organiser contact suggestions permitted for the authenticated user.
@@ -6007,7 +7094,7 @@ function getFinanceContactSuggestions(authToken) {
   const isManager = session.roleLower === "manager" || session.roleLower === "admin";
 
   const contactsMap = {};
-  const parties = readDecryptedFinTab_(FIN_TABS.PARTIES).rows;
+  const parties = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows;
 
   parties.forEach((p) => {
     const sName = String(p[1] || "").trim();
@@ -6044,8 +7131,8 @@ function getFinanceContactSuggestions(authToken) {
 /**
 * Aggregates monthly interest and chit records for a given owner for reporting.
 */
-function getDataForReport(owner, targetMonthIndex = null) {
-  let parties = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.filter((p) => String(p[9] || "").toLowerCase() !== "closed");
+backendServices.getDataForReport = function getDataForReport(owner, targetMonthIndex = null) {
+  let parties = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
   if (owner !== null) {
     parties = parties.filter((p) => String(p[2] || "").toLowerCase().includes(owner));
   }
@@ -6068,7 +7155,7 @@ function getDataForReport(owner, targetMonthIndex = null) {
   const currMonthName = monthNames[effectiveMonthIdx].toLowerCase();
 
   parties.forEach((p) => {
-    const { grid } = buildVirtualPartyGrid_(p);
+    const { grid } = backendServices.buildVirtualPartyGrid(p);
     const dataRange = grid.slice(2, 15);
     const row = dataRange.find(
     (r) => String(r[0] || "").toLowerCase() === currMonthName,
@@ -6124,31 +7211,31 @@ function getDataForReport(owner, targetMonthIndex = null) {
     totalChitAmount: totals.totalChitAmount,
     totalInterestCurrentBalance: totals.totalInterestCurrentBalance,
   };
-}
+};
 
 /**
 * Collects current-month chit metadata across all active finance sheets.
 */
-function getAllChitSheetDetails(targetMonthIndex = null) {
+backendServices.getAllChitSheetDetails = function getAllChitSheetDetails(targetMonthIndex = null) {
   const chitSheetDetails = [];
   const effectiveMonthIdx = (targetMonthIndex !== null && targetMonthIndex !== undefined && !isNaN(Number(targetMonthIndex)))
   ? Number(targetMonthIndex)
   : new Date().getMonth();
   const currMonthName = monthNames[effectiveMonthIdx].toLowerCase();
 
-  const parties = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.filter((p) => String(p[9] || "").toLowerCase() !== "closed");
+  const parties = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
   parties.forEach((p) => {
-    const mRows = getPartyLedgerRows_(p[0]);
+    const mRows = backendServices.getPartyLedgerRows(p[0]);
     const row = mRows.find((r) => String(r[2] || "").toLowerCase() === currMonthName);
-    if (row && row[9] !== "") {
+    if (row && (row[10] !== "" || (Number(row[11]) || 0) > 0)) {
       const isAucStr = String(p[7] || "").toUpperCase();
       chitSheetDetails.push({
         partyId: p[0],
         name: p[1],
         whosChitIsThis: p[2] || "",
-        chitValue: Number(row[10]) || 0,
+        chitValue: Number(row[11]) || 0,
         auctionChit: isAucStr === "TRUE" ? true : (isAucStr === "FALSE" ? false : ""),
-        commissionPercentage: p[8] !== "" ? Number(p[8]) : "",
+        commissionPercentage: p[backendServices.partyCols(p).commissionPct] !== "" ? Number(p[backendServices.partyCols(p).commissionPct]) : "",
         contactNumber: String(p[4] || "").replace(/^'/, "").trim(),
         email: String(p[5] || "").trim().toLowerCase(),
       });
@@ -6158,17 +7245,17 @@ function getAllChitSheetDetails(targetMonthIndex = null) {
   return chitSheetDetails.sort((a, b) =>
   a.name.toUpperCase().localeCompare(b.name.toUpperCase()),
   );
-}
+};
 
 /**
 * Sends final interest and profit settlement email when a finance sheet closes.
 */
-function sendInterestProfitMail(partyNameOrId) {
-  const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.map((r) => r.slice());
+backendServices.sendInterestProfitMail = function sendInterestProfitMail(partyNameOrId) {
+  const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
   const pIdx = partiesRows.findIndex((p) => String(p[0]) === String(partyNameOrId) || String(p[1] || "").toLowerCase() === String(partyNameOrId || "").toLowerCase());
   if (pIdx === -1) return String(partyNameOrId || "");
   const party = partiesRows[pIdx];
-  const { grid } = buildVirtualPartyGrid_(party);
+  const { grid } = backendServices.buildVirtualPartyGrid(party);
   const monthRows = grid.slice(2, 14);
   const lastNonEmptyRow = monthRows.map((r) => r[1]).reduceRight((i, val, idx) => (i === -1 && val ? idx : i), -1);
   let rangeData;
@@ -6199,49 +7286,21 @@ function sendInterestProfitMail(partyNameOrId) {
     : `<span style='color: green'><b>Profit Amount: `;
     htmlBody += `${profitOrLoss}</b></span><br><br><b>Imaginary Scenarios (Daywise):</b><br>`;
 
-    htmlBody += `<table style="width: 100%; border-collapse: collapse; font-family: Arial, sans-serif; font-size: 14px; margin-top: 10px;">
+    htmlBody += `<table style="width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; font-size: 14px; margin-top: 10px;">
       <thead><tr style="background-color: #f2f2f2;"><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Title</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Result</th></tr></thead>
       <tbody>
         <tr><td style="padding: 10px; border: 1px solid #ddd;">Total Days</td><td style="padding: 10px; border: 1px solid #ddd;">${totalDays}</td></tr>
         <tr><td style="padding: 10px; border: 1px solid #ddd;">Total Actual Interest Amount</td><td style="padding: 10px; border: 1px solid #ddd;">${interestAmount}</td></tr>
       </tbody></table><br><strong>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</strong>`;
 
-    const email = party[2] || (getAllActiveManagerEmails_()[0] || "");
-    const recip = resolveProfitMailRecipients_(email);
-    const threads = GmailApp.search(
-    `subject:"Interest Earnings Report" to:${recip.to} from:me in:sent`,
-    );
-
-    if (threads.length > 0) {
-      replyMail(threads[0].getMessages(), recip.to, htmlBody, null, recip.cc, { consentTargetEmail: email, forceReplyToGroup: true }, recip.cc ? null : false, recip.replyTo);
-    } else {
-      sendMail(
-      "Interest Earnings Report",
-      recip.to,
-      htmlBody,
-      null,
-      recip.cc,
-      recip.cc ? null : false,
-      recip.replyTo,
-      { consentTargetEmail: email, forceReplyToGroup: true },
-      );
-    }
+    const email = party[2] || (backendServices.getAllActiveManagerEmails()[0] || "");
+    const recip = backendServices.resolveProfitMailRecipients(email);
+    if (recip.to) backendServices.sendMail("Interest Earnings Report", recip.to, htmlBody, null, recip.cc, false, null,
+      { explicitRecipients: true, replyToAccount: party[2], threadKey: party[0] });
   }
 
-  const nextRow = lastNonEmptyRow !== -1 ? monthRows[lastNonEmptyRow + 1] : null;
-  if (
-  !rangeData ||
-  !rangeData[6] ||
-  (Number(rangeData[6]) >= 20 && (!nextRow || !nextRow[8]))
-  ) {
-    party[9] = "Closed";
-    if (!String(party[1]).toLowerCase().startsWith("closed ")) {
-      party[1] = "Closed " + party[1];
-    }
-  }
-  writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
   return party[1];
-}
+};
 
 /**
 * Retrieves the catalog of available finance sheets matching active filters for the authenticated user.
@@ -6254,7 +7313,7 @@ function getSheetNames(filterObj) {
   const filterSummary = `${filterData.isChitChecked ? 1 : 0}_${filterData.isInterestChecked ? 1 : 0}_${filterData.isClosedChecked ? 1 : 0}_${filterData.isMyTransactionsChecked ? 1 : 0}_${filterData.sheetName || ""}_${filterData.includeInitialData ? 1 : 0}`;
   const cacheKey = "v" + getSummaryCacheEpoch() + "_sheetNames_" + callerEmail + "_" + computeSha256Hex(filterSummary).slice(0, 24);
   try {
-    const cached = CacheService.getScriptCache().get(cacheKey) || CacheService.getUserCache().get(cacheKey);
+    const cached = filterData.refresh === true ? null : CacheService.getScriptCache().get(cacheKey) || CacheService.getUserCache().get(cacheKey);
     if (cached) return cached;
   } catch (e) {}
   const formatter = new Intl.NumberFormat("en-IN", {
@@ -6264,7 +7323,7 @@ function getSheetNames(filterObj) {
     maximumFractionDigits: 2,
   });
 
-  const usersData = getAllUserNameEmailPairs();
+  const usersData = backendServices.getAllUserNameEmailPairs();
   const userMap = Object.fromEntries(usersData.map(([name, email]) => [email, name]));
   const nameToEmailMap = {};
   const emailToNameMap = {};
@@ -6293,11 +7352,11 @@ function getSheetNames(filterObj) {
   const data = [];
   const noTypeFilters = !isChitChecked && !isInterestChecked && !isClosedChecked && !isMyTransactionsChecked;
 
-  readDecryptedFinTab_(FIN_TABS.PARTIES).rows.forEach((p) => {
+  backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.forEach((p) => {
     const name = String(p[1] || "").trim();
     if (!name) return;
     const owner = String(p[2] || "").trim();
-    const isClosed = String(p[9] || "").toLowerCase() === "closed" || name.toLowerCase().includes("closed");
+    const isClosed = backendServices.isClosedFinanceParty(p);
 
     const b1Raw = owner.toLowerCase();
     const b1CleanEmail = extractCleanEmail(owner) || "";
@@ -6316,7 +7375,7 @@ function getSheetNames(filterObj) {
     if (!isClosedChecked && isClosed) return;
     if (isMyTransactionsChecked && !isOwnerMatch) return;
 
-    const mRows = getPartyLedgerRows_(p[0]);
+    const mRows = backendServices.getPartyLedgerRows(p[0]);
     if (!noTypeFilters && (isInterestChecked || isChitChecked)) {
       const rangeData = isClosed ? mRows : [mRows[currMonth]];
       const interestHasValue = isClosed ? rangeData.some((row) => row && row[4] !== "") : Boolean(rangeData[0] && rangeData[0][4] !== "");
@@ -6336,10 +7395,11 @@ function getSheetNames(filterObj) {
 
   let payloadObj = data;
   if (filterData.includeInitialData && data.length > 0) {
-    const firstSheetName = data[0].sheetName;
+    const requested = String(filterData.sheetName || "").trim().toLowerCase();
+    const firstSheetName = (data.find(item => item.sheetName.toLowerCase() === requested) || data[0]).sheetName;
     let initialSheetData = null;
     try {
-      const rawFirst = getSheetData(firstSheetName, filterData.sessionToken);
+      const rawFirst = getSheetData(firstSheetName, filterData.sessionToken, filterData.refresh === true);
       initialSheetData = typeof rawFirst === "string" ? JSON.parse(rawFirst) : rawFirst;
     } catch (eInit) {}
     payloadObj = {
@@ -6359,7 +7419,7 @@ function getSheetNames(filterObj) {
 /**
 * Returns authorized sheet data for finance, gold, or live bullion endpoints.
 */
-function getSheetData(sheetName, authToken) {
+function getSheetData(sheetName, authToken, refresh = false) {
   const lower = String(sheetName || "").trim().toLowerCase();
 
   if (lower === "live gold" || lower === "live gold price") {
@@ -6372,11 +7432,12 @@ function getSheetData(sheetName, authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return "[]";
   const targetEmail = session.email;
-  const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
+  const isAdmin = session.roleLower === "admin";
+  const isPrivileged = isAdmin || session.roleLower === "manager";
   const isUser = !isPrivileged;
 
   const buildUserMaps = () => {
-    const userPairs = getAllUserNameEmailPairs();
+    const userPairs = backendServices.getAllUserNameEmailPairs();
     const userMap = {};
     const nameToEmailMap = {};
     userPairs.forEach(([name, email]) => {
@@ -6392,28 +7453,30 @@ function getSheetData(sheetName, authToken) {
   };
 
   if (lower === "gold" || lower === "gold transactions") {
-    return getOrComputeSummary("goldData_" + targetEmail, () => {
+    return getOrComputeSummary_("goldData_v3_" + targetEmail, () => {
       const { userMap, nameToEmailMap } = buildUserMaps();
-      let goldSheet = getGoldSheet();
+      let goldSheet = backendServices.getGoldSheet();
       let goldValues = goldSheet ? goldSheet.getDataRange().getValues() : [];
       if (!goldValues || goldValues.length <= 1) {
-        _cache.goldSheet = null;
-        _cache.goldCandidateWorkbooks = null;
-        goldSheet = getGoldSheet();
+        executionCache.goldSheet = null;
+        executionCache.goldCandidateWorkbooks = null;
+        goldSheet = backendServices.getGoldSheet();
         goldValues = goldSheet ? goldSheet.getDataRange().getValues() : [];
       }
       const liveData = JSON.parse(getCachedGoldLivePrice() || "[]");
+      const goldColumns = backendServices.getGoldTransactionColumns(goldValues[0]);
+      const transactionFields = [0, 1, 2, 3, goldColumns.carat, goldColumns.gram, goldColumns.price, goldColumns.description];
 
       const filtered = goldValues.reduce((result, rawRow, i) => {
         if (i === 0) {
-          result.push([...rawRow, "Row#"]);
+          result.push(transactionFields.map((index, field) => field === 7 ? "Description" : rawRow[index]));
           return result;
         }
 
         const row = rawRow.map((cell, cIdx) => {
           if (cell instanceof Date) return cIdx === 1 ? formatDateIST(cell, "MM/dd/yyyy") : cell;
           const s = String(cell !== undefined && cell !== null ? cell : "").trim();
-          return s.startsWith("ENC_") ? decryptValue(s) : cell;
+          return s.startsWith("ENC_") ? backendServices.decryptValue(s) : cell;
         });
 
         const rowOwnerRaw = String(row[3] || "").trim();
@@ -6422,7 +7485,7 @@ function getSheetData(sheetName, authToken) {
         let resolvedName = userMap[rowOwnerEmail] || userMap[rowOwnerRaw.toLowerCase()] || rowOwnerRaw;
         let resolvedEmail = rowOwnerEmail || nameToEmailMap[String(resolvedName || "").toLowerCase()] || "";
         if (!resolvedEmail && rowOwnerRaw) {
-          const matchedOwner = findUserRowByIdentifier(rowOwnerRaw);
+          const matchedOwner = backendServices.findUserRowByIdentifier(rowOwnerRaw);
           if (matchedOwner && matchedOwner.row) {
             resolvedName = String(matchedOwner.row[matchedOwner.cols.nameCol] || resolvedName).split("(")[0].trim();
             resolvedEmail = extractCleanEmail(matchedOwner.row[matchedOwner.cols.emailCol]) || resolvedEmail;
@@ -6434,7 +7497,7 @@ function getSheetData(sheetName, authToken) {
         }
 
         row[3] = resolvedEmail ? `${resolvedName} (${resolvedEmail})` : resolvedName;
-        result.push([...row, i + 1]);
+        result.push(transactionFields.map(index => row[index] ?? ""));
 
         return result;
       }, []);
@@ -6450,28 +7513,28 @@ function getSheetData(sheetName, authToken) {
       }
 
       return JSON.stringify({ transactions: filtered, livePriceData: liveData });
-    });
+    }, refresh === true);
   }
 
   if (lower.includes("auction")) {
-    return getOrComputeSummary("auction_v3_" + lower + "_" + targetEmail, () => {
+    return getOrComputeSummary_("auction_v3_" + lower + "_" + targetEmail, () => {
       if (lower.includes("non-auction")) {
-        const naMatrix = buildNonAuctionMatrix_();
-        if (!isUser || !targetEmail || !naMatrix || naMatrix.length === 0) {
+        const naMatrix = backendServices.buildNonAuctionMatrix();
+        if (isAdmin || !targetEmail || !naMatrix || naMatrix.length === 0) {
           return JSON.stringify(naMatrix);
         }
-        const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows;
+        const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
         const keepCols = [0];
         for (let col = 1; col < naMatrix[0].length; col++) {
-          const targetOrg = normalizeOrganiserName_(naMatrix[0][col]);
-          const hasAccess = partiesRows.some((p) => normalizeOrganiserName_(p[1]) === targetOrg && String(p[7] || "").toUpperCase() === "FALSE" && canCallerAccessRecord(p[2], targetEmail));
+          const targetOrg = backendServices.normalizeOrganiserName(naMatrix[0][col]);
+          const hasAccess = partiesRows.some((p) => backendServices.normalizeOrganiserName(p[1]) === targetOrg && String(p[7] || "").toUpperCase() === "FALSE" && canCallerAccessRecord(p[2], targetEmail));
           if (hasAccess) keepCols.push(col);
         }
         return JSON.stringify(naMatrix.map((row) => keepCols.map((c) => row[c])));
       }
-      const { nameToEmailMap } = isUser ? buildUserMaps() : { nameToEmailMap: {} };
-      const data = buildChitOverviewMatrix_().values;
-      if (!isUser || !targetEmail || !data || data.length === 0) {
+      const { nameToEmailMap } = !isAdmin ? buildUserMaps() : { nameToEmailMap: {} };
+      const data = backendServices.buildChitOverviewMatrix().values;
+      if (isAdmin || !targetEmail || !data || data.length === 0) {
         return JSON.stringify(data);
       }
       const keepCols = [0];
@@ -6491,8 +7554,8 @@ function getSheetData(sheetName, authToken) {
     return "[]";
   }
 
-  return getOrComputeSummary("sheetData_" + lower + "_" + targetEmail, () => {
-    const party = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.find((p) => String(p[1] || "").trim().toLowerCase() === lower);
+  return getOrComputeSummary_("sheetData_" + lower + "_" + targetEmail, () => {
+    const party = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.find((p) => String(p[1] || "").trim().toLowerCase() === lower);
     if (!party) return "[]";
 
     const sheetOwnerRaw = String(party[2] || "").trim().toLowerCase();
@@ -6500,13 +7563,13 @@ function getSheetData(sheetName, authToken) {
       return "[]";
     }
 
-    const { grid } = buildVirtualPartyGrid_(party);
+    const { grid } = backendServices.buildVirtualPartyGrid(party);
     const { userMap } = buildUserMaps();
     grid[18][6] = grid[0][1];
     grid[0][1] = userMap[grid[0][1]] || grid[0][1];
 
     return JSON.stringify(grid);
-  });
+  }, refresh === true);
 }
 
 /**
@@ -6518,30 +7581,53 @@ function editSheetPersonalDetails(data, name, authToken) {
   if (!session) return "Error - Unauthorized: Valid session required.";
   const cleanName = String(name || "").trim();
   if (!cleanName || SYSTEM_SHEET_NAMES.includes(cleanName.toLowerCase())) {
-    return "Error - Invalid or protected sheet.";
+    return "Error - Invalid or protected record.";
   }
 
   return withScriptLock(() => {
-    const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.map((r) => r.slice());
+    const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
     const party = partiesRows.find((p) => String(p[1] || "").trim().toLowerCase() === cleanName.toLowerCase());
-    if (!party) return "Error - Sheet not found";
+    if (!party) return "Error - Record not found";
+    if (backendServices.isClosedFinanceParty(party)) return "Error - Closed records cannot be edited.";
     const sheetOwnerRaw = String(party[2] || "").trim();
     if (!canCallerAccessRecord(sheetOwnerRaw, session.email)) {
-      return "Error - Unauthorized to edit this sheet.";
+      return "Error - Unauthorized to edit this record.";
     }
 
+    const pc = backendServices.partyCols(party);
     if ("owner" in inputData && session.roleLower === "manager") {
       party[2] = sanitizeSheetInput(inputData.owner);
     }
     if ("interesttype" in inputData) party[6] = sanitizeSheetInput(inputData.interesttype);
-    if ("chitcommissionpercentage" in inputData) party[8] = Number(inputData.chitcommissionpercentage) || 0;
+    if ("totalchitterms" in inputData && pc.totalChitTerms >= 0) {
+      const nextTerms = Number(inputData.totalchitterms);
+      if (Number.isFinite(nextTerms) && nextTerms <= 0) return "Error - Total Chit Terms must be greater than 0.";
+      party[pc.totalChitTerms] = inputData.totalchitterms === "" ? "" : Math.floor(nextTerms);
+      if (String(party[7] || "").toUpperCase() === "FALSE" && pc.nonAuctionId >= 0 && Number.isFinite(nextTerms) && nextTerms > 0) {
+        const oldNaId = String(party[pc.nonAuctionId] || "").trim();
+        if (oldNaId) {
+          backendServices.enqueueAsyncAppDetailNotification({
+            type: "syncNonAuctionId",
+            oldId: oldNaId,
+            organiser: cleanName,
+            totalTerms: Math.floor(nextTerms)
+          });
+        }
+      }
+    }
+    if ("chitcommissionpercentage" in inputData) party[pc.commissionPct] = Number(inputData.chitcommissionpercentage) || 0;
+    if ("description" in inputData && pc.description >= 0) {
+      party[pc.description] = sanitizeSheetInput(String(inputData.description || "").trim().slice(0, 500));
+    }
 
-    const targetOrg = normalizeOrganiserName_(cleanName);
+    const targetOrg = backendServices.normalizeOrganiserName(cleanName);
     const hasLiving = "livingarea" in inputData;
     const hasContact = "contactnumber" in inputData;
     const hasEmail = "email" in inputData;
     const hasComm = "chitcommissionpercentage" in inputData;
-    if (String(party[7] || "").toUpperCase() === "FALSE" && (hasContact || hasEmail || hasComm)) {
+    const removeChit = inputData.removechitdetails === true || inputData.removechitdetails === "true";
+    const removeInterest = inputData.removeinterestdetails === true || inputData.removeinterestdetails === "true";
+    if (String(party[7] || "").toUpperCase() === "FALSE" && !removeChit && (hasContact || hasEmail || hasComm)) {
       return "Error - For Non-Auction Chits, please edit Commission %, Contact Number, and Email in Non-Auction Chit Summary.";
     }
     const cleanLiving = hasLiving ? sanitizeSheetInput(String(inputData.livingarea || "").trim()) : "";
@@ -6549,29 +7635,75 @@ function editSheetPersonalDetails(data, name, authToken) {
     const cleanEmailVal = hasEmail ? sanitizeSheetInput(String(inputData.email || "").trim().toLowerCase()) : "";
     const cleanComm = hasComm ? (Number(inputData.chitcommissionpercentage) || 0) : 0;
 
+    const clearedContactParties = [];
+    const nextContactTrimmed = cleanContact.replace(/^'/, "").trim();
+    if (hasContact && !nextContactTrimmed) {
+      const seenSheetIds = new Set();
+      [party, ...(targetOrg ? partiesRows.filter((p) => backendServices.normalizeOrganiserName(p[1]) === targetOrg) : [])].forEach((p) => {
+        const pid = String(p[0] || "");
+        if (seenSheetIds.has(pid) || backendServices.isClosedFinanceParty(p)) return;
+        seenSheetIds.add(pid);
+        if (String(p[4] || "").replace(/^'/, "").trim()) {
+          clearedContactParties.push({ sheetName: String(p[1] || "").trim(), owner: String(p[2] || "").trim() });
+        }
+      });
+    }
+
     if (hasLiving) party[3] = cleanLiving;
     if (hasContact) party[4] = cleanContact;
     if (hasEmail) party[5] = cleanEmailVal;
-    if (hasComm) party[8] = cleanComm;
+    if (hasComm) party[pc.commissionPct] = cleanComm;
 
-    if ((hasLiving || hasContact || hasEmail || (hasComm && String(party[7] || "").toUpperCase() === "FALSE")) && targetOrg) {
+    if (removeChit) {
+      party[7] = "";
+      if (pc.totalChitTerms >= 0) party[pc.totalChitTerms] = "";
+      party[pc.commissionPct] = "";
+    }
+    if (removeInterest) {
+      party[6] = "";
+    }
+
+    if ((hasLiving || hasContact || hasEmail || (hasComm && !removeChit && String(party[7] || "").toUpperCase() === "FALSE")) && targetOrg) {
       partiesRows.forEach((p) => {
-        if (normalizeOrganiserName_(p[1]) === targetOrg) {
+        if (backendServices.normalizeOrganiserName(p[1]) === targetOrg) {
+          const mpc = backendServices.partyCols(p);
           if (hasLiving) p[3] = cleanLiving;
           if (hasContact) p[4] = cleanContact;
           if (hasEmail) p[5] = cleanEmailVal;
-          if (hasComm && String(party[7] || "").toUpperCase() === "FALSE" && String(p[7] || "").toUpperCase() === "FALSE") {
-            p[8] = cleanComm;
+          if (hasComm && !removeChit && String(party[7] || "").toUpperCase() === "FALSE" && String(p[7] || "").toUpperCase() === "FALSE") {
+            p[mpc.commissionPct] = cleanComm;
           }
         }
       });
     }
 
-    writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
+    backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
 
-    if (hasComm || hasContact || hasEmail) {
-      enqueueAsyncAppDetailNotification({ type: "refreshChitOverview" });
+    if (removeChit || removeInterest) {
+      const partyId = String(party[0] || "");
+      const allLedger = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows.map((r) => r.slice());
+      const partyMonths = allLedger.filter((r) => String(r[0] || "") === partyId).map((r) => {
+        const next = r.slice();
+        if (removeChit) { next[10] = ""; next[11] = ""; next[12] = ""; }
+        if (removeInterest) { next[3] = ""; next[4] = ""; next[5] = ""; next[6] = ""; next[7] = ""; next[8] = "FALSE"; next[9] = ""; }
+        return next;
+      });
+      const { rows: recalculated } = backendServices.recalcPartyLedger(party, partyMonths);
+      const otherLedger = allLedger.filter((r) => String(r[0] || "") !== partyId);
+      backendServices.writeFinTabRows(FIN_TABS.LEDGER, [...otherLedger, ...recalculated]);
     }
+
+    if (hasComm || hasContact || hasEmail || removeChit) {
+      backendServices.enqueueAsyncAppDetailNotification({ type: "refreshChitOverview" });
+    }
+    clearedContactParties.forEach((cp) => {
+      backendServices.enqueueAsyncAppDetailNotification({
+        type: "missingMobileTask",
+        sheetName: cp.sheetName,
+        owner: cp.owner,
+        createdBy: session.email
+      });
+    });
 
     return "Success - Data updated successfully";
   });
@@ -6580,10 +7712,10 @@ function editSheetPersonalDetails(data, name, authToken) {
 /**
 * Applies monthly interest and chit row edits in MonthlyLedger and recalculates balances.
 */
-function applySheetRowEdit(partyRow, data) {
+backendServices.applySheetRowEdit = function applySheetRowEdit(partyRow, data) {
   const partyId = String(partyRow[0]);
-  const allLedger = readDecryptedFinTab_(FIN_TABS.LEDGER).rows.map((r) => r.slice());
-  const partyMonths = getPartyLedgerRows_(partyId).slice().sort((a, b) => {
+  const allLedger = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows.map((r) => r.slice());
+  const partyMonths = allLedger.filter((r) => String(r[0] || "") === partyId).map((r) => r.slice()).sort((a, b) => {
     const idxA = monthNames.findIndex((m) => m.toLowerCase() === String(a[2] || "").trim().toLowerCase());
     const idxB = monthNames.findIndex((m) => m.toLowerCase() === String(b[2] || "").trim().toLowerCase());
     return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB);
@@ -6593,6 +7725,7 @@ function applySheetRowEdit(partyRow, data) {
   let foundRow = false;
   let chitTerm = data[7];
   let isInterestClosed = false;
+  let priorInterestSeries = null;
 
   const targetMonth = (data[0] && monthNames.some(m => m.toLowerCase() === String(data[0]).trim().toLowerCase()))
     ? monthNames.find(m => m.toLowerCase() === String(data[0]).trim().toLowerCase())
@@ -6603,7 +7736,7 @@ function applySheetRowEdit(partyRow, data) {
 
   for (let rowIndex = 0; rowIndex < partyMonths.length; rowIndex++) {
     const row = partyMonths[rowIndex];
-    const isPrevRowEmpty = rowIndex > 0 && !partyMonths[rowIndex - 1][3] && finNumOrBlank_(partyMonths[rowIndex - 1][4]) === "";
+    const isPrevRowEmpty = rowIndex > 0 && !partyMonths[rowIndex - 1][3] && backendServices.finNumOrBlank(partyMonths[rowIndex - 1][4]) === "";
 
     if (String(row[2] || "").trim().toLowerCase() === targetMonth.toLowerCase() || foundRow) {
       let txFormatted = "";
@@ -6611,44 +7744,56 @@ function applySheetRowEdit(partyRow, data) {
         const d = new Date(Date.parse(data[1]));
         txFormatted = !isNaN(d.getTime()) ? Utilities.formatDate(d, "Asia/Kolkata", "yyyy-MM-dd") : String(data[1]);
       }
-      row[3] = txFormatted;
-      row[4] = data[2] !== undefined && data[2] !== "" ? data[2] : "";
-      row[5] = data[3] !== undefined && data[3] !== "" ? data[3] : "";
-
-      if (chitTerm) {
-        row[9] = chitTerm++;
-        if (chitTerm > 20) chitTerm = 1;
-      } else {
-        row[9] = "";
+      const previous = row.slice(3, 6).map(value => String(value ?? ""));
+      if (!foundRow) priorInterestSeries = previous;
+      const isEmptyInterest = previous.every(value => !value);
+      const belongsToEditedSeries = priorInterestSeries.some(Boolean) && previous.every((value, index) => value === priorInterestSeries[index]);
+      const isClearingInterest = priorInterestSeries.some(Boolean) && !txFormatted &&
+        (data[2] === "" || data[2] === null || data[2] === undefined) &&
+        (data[3] === "" || data[3] === null || data[3] === undefined);
+      const updatesInterest = !foundRow || (txFormatted && data[2] !== "" && data[3] !== "") || (isClearingInterest && belongsToEditedSeries);
+      if (updatesInterest) {
+        row[3] = txFormatted;
+        row[4] = data[2] ?? "";
+        row[5] = data[3] ?? "";
       }
 
-      row[10] = row[9] ? (data[8] || "") : "";
-      row[11] = !foundRow && row[9] ? (data[9] !== undefined ? data[9] : "") : (!row[9] ? "" : row[11]);
+      if (chitTerm) {
+        const pc = backendServices.partyCols(partyRow);
+        const totalTerms = Math.max(1, Number(pc.totalChitTerms >= 0 ? partyRow[pc.totalChitTerms] : 20) || 20);
+        row[10] = chitTerm++;
+        if (chitTerm > totalTerms) chitTerm = 1;
+        row[11] = data[8] || "";
+        if (!foundRow) row[12] = data[9] ?? "";
+      } else {
+        row[10] = row[11] = row[12] = "";
+      }
 
       const isJan = rowIndex === 0;
       if (!foundRow) {
         if (isRestoreFormula && !isJan) {
-          row[13] = "FALSE";
+          row[8] = "FALSE";
         } else if (isOverridden) {
-          row[13] = "TRUE";
+          row[8] = "TRUE";
           row[7] = (data[5] !== undefined && data[5] !== "") ? Number(data[5]) : "";
         } else if (isJan || isPrevRowEmpty) {
-          row[13] = "TRUE";
+          row[8] = "TRUE";
           row[7] = (data[5] !== undefined && data[5] !== "") ? Number(data[5]) : "";
         }
 
         if (data[6] !== undefined && data[6] !== "" && data[6] !== null) {
-          row[8] = Number(data[6]);
+          row[9] = Number(data[6]);
         } else if (!foundRow && (data[6] === "" || data[6] === null)) {
-          row[8] = "";
+          row[9] = "";
         }
+      } else if (!isJan && !isPrevRowEmpty) {
+        row[8] = "FALSE";
       }
 
       if (!foundRow) {
-        const hasPrincipalClosed = row[8] !== "" && row[4] !== "" && Number(row[4]) > 0 && Number(row[8]) >= Number(row[4]);
-        const isClearedRow = !row[3] && row[4] === "" && row[5] === "" && !row[9] && !row[10] && row[11] === "";
-        isInterestClosed = hasPrincipalClosed || isClearedRow;
-      } else if (foundRow && isInterestClosed) {
+        const hasPrincipalClosed = row[9] !== "" && row[4] !== "" && Number(row[4]) > 0 && Number(row[9]) >= Number(row[4]);
+        isInterestClosed = hasPrincipalClosed;
+      } else if (isInterestClosed && (belongsToEditedSeries || (txFormatted && previous[0] === txFormatted))) {
         row[3] = "";
         row[4] = "";
         row[5] = "";
@@ -6658,65 +7803,132 @@ function applySheetRowEdit(partyRow, data) {
     }
   }
 
-  const { rows: recalculated } = recalcPartyLedger_(partyRow, partyMonths);
+  const { rows: recalculated } = backendServices.recalcPartyLedger(partyRow, partyMonths);
   const otherRows = allLedger.filter((r) => !(String(r[0]) === partyId && String(r[1]) === yearStr));
-  writeFinTabRows_(FIN_TABS.LEDGER, [...otherRows, ...recalculated]);
+  backendServices.writeFinTabRows(FIN_TABS.LEDGER, [...otherRows, ...recalculated]);
+
+  const hasAnyChit = recalculated.some((r) =>
+    (r[10] !== "" && r[10] !== null && r[10] !== undefined) ||
+    (r[11] !== "" && r[11] !== null && r[11] !== undefined) ||
+    (r[12] !== "" && r[12] !== null && r[12] !== undefined)
+  );
+  const hasAnyInterest = recalculated.some((r) =>
+    (r[4] !== "" && r[4] !== null && r[4] !== undefined) ||
+    (r[5] !== "" && r[5] !== null && r[5] !== undefined)
+  );
+  const pc = backendServices.partyCols(partyRow);
+  const hadChitMeta = String(partyRow[7] || "").trim() !== "" ||
+    (pc.totalChitTerms >= 0 && String(partyRow[pc.totalChitTerms] || "").trim() !== "") ||
+    String(partyRow[pc.commissionPct] || "").trim() !== "";
+  const hadInterestMeta = String(partyRow[6] || "").trim() !== "";
+  if ((!hasAnyChit && hadChitMeta) || (!hasAnyInterest && hadInterestMeta)) {
+    const allParties = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
+    const pTarget = allParties.find((p) => String(p[0] || "") === partyId);
+    if (pTarget) {
+      const ppc = backendServices.partyCols(pTarget);
+      if (!hasAnyChit) {
+        pTarget[7] = "";
+        if (ppc.totalChitTerms >= 0) pTarget[ppc.totalChitTerms] = "";
+        pTarget[ppc.commissionPct] = "";
+      }
+      if (!hasAnyInterest) {
+        pTarget[6] = "";
+      }
+      backendServices.writeFinTabRows(FIN_TABS.PARTIES, allParties);
+    }
+  }
 
   return isInterestClosed;
-}
+};
 
 /**
 * Saves edited monthly interest/chit data on an authorized finance party under script lock.
 */
-function saveEditedData(sheetName, rowData, authToken) {
+function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ message: "Error - Unauthorized: Valid session required." });
 
   const cleanSheetName = String(sheetName || "").trim();
   if (!cleanSheetName || SYSTEM_SHEET_NAMES.includes(cleanSheetName.toLowerCase())) {
-    return JSON.stringify({ message: "Error - Invalid or protected sheet." });
+    return JSON.stringify({ message: "Error - Invalid or protected record." });
   }
 
   const data = JSON.parse(rowData);
 
   try {
     return withScriptLock(() => {
-      const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.map((r) => r.slice());
+      const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
       const party = partiesRows.find((p) => String(p[1] || "").trim().toLowerCase() === cleanSheetName.toLowerCase());
       if (!party) {
-        return JSON.stringify({ message: "Error - Sheet '" + cleanSheetName + "' not found" });
+        return JSON.stringify({ message: "Error - Record '" + cleanSheetName + "' not found" });
       }
       if (!canCallerAccessRecord(String(party[2] || "").trim(), session.email)) {
-        return JSON.stringify({ message: "Error - Unauthorized to edit this sheet." });
+        return JSON.stringify({ message: "Error - Unauthorized to edit this record." });
       }
 
-      const hasInterest = Boolean(data[2] && data[3]);
-      if (hasInterest && data[13]) {
-        party[6] = sanitizeSheetInput(String(data[13]).trim());
-        writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
-      } else if (!hasInterest && (!data[2] && !data[3])) {
-        party[6] = "";
-        writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
+      if (backendServices.isClosedFinanceParty(party)) {
+        return JSON.stringify({ message: "Error - Closed records cannot be edited." });
       }
-      const hasChit = Boolean(data[7] || data[8]);
-      if (!hasChit && (party[7] !== "" || party[8] !== "")) {
-        party[7] = "";
-        party[8] = "";
-        writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
+      if (expectedSnapshot) {
+        try {
+          const prev = typeof expectedSnapshot === "string" ? JSON.parse(expectedSnapshot) : expectedSnapshot;
+          if (Array.isArray(prev) && prev.length >= 10) {
+            const targetM = String(data[0] || "").trim().toLowerCase();
+            const liveRows = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows;
+            const liveRow = liveRows.find((lr) => String(lr[0] || "") === String(party[0] || "") && String(lr[2] || "").trim().toLowerCase() === targetM);
+            if (liveRow) {
+              const normSnap = (v) => (v === null || v === undefined) ? "" : String(v).trim();
+              const liveSig = [liveRow[3], liveRow[4], liveRow[5], liveRow[9], liveRow[10], liveRow[11], liveRow[12]].map(normSnap);
+              const prevSig = [prev[1], prev[2], prev[3], prev[6], prev[7], prev[8], prev[9]].map(normSnap);
+              if (liveSig.some((val, idx) => val !== prevSig[idx] && !(val === "" && prevSig[idx] === "") && !(Number(val) === Number(prevSig[idx]) && val !== "" && prevSig[idx] !== ""))) {
+                return JSON.stringify({
+                  conflict: true,
+                  message: "This record was updated by another user. Refreshing with the latest data.",
+                  sheetData: getSheetData(cleanSheetName, authToken, true)
+                });
+              }
+            }
+          }
+        } catch (snapErr) {}
       }
-
       const editedTerm = Number(data[7]);
       const editedAmt = (data[9] !== undefined && data[9] !== "" && !isNaN(Number(data[9]))) ? Number(data[9]) : "";
-      if (String(party[7] || "").toUpperCase() === "FALSE" && editedTerm >= 1 && editedTerm <= 20 && editedAmt !== "") {
-        const targetOrg = normalizeOrganiserName_(party[1]);
+      if (editedTerm >= 1) {
+        const pcMax = backendServices.partyCols(party);
+        const effectiveMaxTerms = Number(data[14] || (pcMax.totalChitTerms >= 0 ? party[pcMax.totalChitTerms] : 0) || 0);
+        if (effectiveMaxTerms > 0 && editedTerm > effectiveMaxTerms) {
+          const msg = "Chit Term cannot exceed Total Chit Terms (" + effectiveMaxTerms + ").";
+          return JSON.stringify({
+            message: "Error - " + msg,
+            fieldError: { field: "chitTerm", msg: msg }
+          });
+        }
+      }
+      if (String(party[7] || "").toUpperCase() === "FALSE" && editedTerm >= 1 && editedAmt !== "") {
+        const targetOrg = backendServices.normalizeOrganiserName(party[1]);
         const targetVal = Number(data[8]) || 0;
-        const nonAucRows = readDecryptedFinTab_(FIN_TABS.NON_AUCTION).rows;
-        const orgMatches = nonAucRows.filter((r) => normalizeOrganiserName_(r[0]) === targetOrg);
-        const naRow = (orgMatches.length > 1 && targetVal > 0)
-          ? (orgMatches.find((r) => Number(r[1]) === targetVal) || orgMatches[0])
-          : orgMatches[0];
+        const pcEdit = backendServices.partyCols(party);
+        const partyNaId = pcEdit.nonAuctionId >= 0 ? String(party[pcEdit.nonAuctionId] || "").trim() : "";
+        const nonAucTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
+        const nonAucRows = nonAucTab.rows;
+        const naRow = (partyNaId && nonAucRows.find((r) => {
+          const nc = backendServices.nonAucCols(r, nonAucTab.headers);
+          return nc.id >= 0 && String(r[nc.id] || "").trim() === partyNaId;
+        })) || (() => {
+          const orgMatches = nonAucRows.filter((r) => {
+            const nc = backendServices.nonAucCols(r, nonAucTab.headers);
+            return backendServices.normalizeOrganiserName(r[nc.organiser]) === targetOrg;
+          });
+          return (orgMatches.length > 1 && targetVal > 0)
+            ? (orgMatches.find((r) => {
+                const nc = backendServices.nonAucCols(r, nonAucTab.headers);
+                return Number(r[nc.chitValue]) === targetVal;
+              }) || orgMatches[0])
+            : orgMatches[0];
+        })();
         if (naRow) {
-          const expectedAmt = naRow[2 + (editedTerm - 1)];
+          const nc = backendServices.nonAucCols(naRow, nonAucTab.headers);
+          const expectedAmt = naRow[nc.termOffset + (editedTerm - 1)];
           if (expectedAmt !== "" && expectedAmt !== undefined && expectedAmt !== null && Number(expectedAmt) !== Number(editedAmt)) {
             const msg = "Chit Amount does not match Non-Auction Chit Summary (₹" + expectedAmt + "). Please update it in Non-Auction Chit Summary.";
             return JSON.stringify({
@@ -6727,17 +7939,61 @@ function saveEditedData(sheetName, rowData, authToken) {
         }
       }
 
-      const isInterestClosed = applySheetRowEdit(party, data);
-      if (isInterestClosed) sendMailToCloseSheets(party[1]);
-
-      if (editedTerm >= 1 && editedTerm <= 20) {
-        const chitRows = readDecryptedFinTab_(FIN_TABS.CHIT).rows.map((r) => r.slice());
-        const cRow = chitRows.find((r) => String(r[0] || "") === String(party[0]) || String(r[1] || "").trim().toLowerCase() === cleanSheetName.toLowerCase());
-        if (cRow) {
-          while (cRow.length < 23) cRow.push("");
-          cRow[3 + (editedTerm - 1)] = editedAmt;
-          writeFinTabRows_(FIN_TABS.CHIT, chitRows);
+      let partiesDirty = false;
+      if (data[2] && data[3] && data[13]) {
+        const interestType = sanitizeSheetInput(String(data[13]).trim());
+        if (interestType !== party[6]) {
+          party[6] = interestType;
+          partiesDirty = true;
         }
+      }
+      if (data[7] && data[8] && String(party[7] || "").trim() === "" && data[14] && data[15] !== undefined && data[15] !== "") {
+        const pc = backendServices.partyCols(party);
+        const totalTermsNum = Math.max(1, Math.floor(Number(data[14]) || 20));
+        const commPctNum = Number(data[15]) || 0;
+        const isAucStr = (data[16] === false || String(data[16] || "").trim().toLowerCase() === "false" || String(data[16] || "").trim().toLowerCase() === "no") ? "FALSE" : "TRUE";
+        party[7] = isAucStr;
+        if (pc.totalChitTerms >= 0) party[pc.totalChitTerms] = totalTermsNum;
+        party[pc.commissionPct] = commPctNum;
+        if (isAucStr === "FALSE" && pc.nonAuctionId >= 0) {
+          const reqNaId = String(data[17] || "").trim();
+          const naTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
+          const naRows = naTab.rows.map((r) => r.slice());
+          if (reqNaId === "__NEW__") {
+            const orgName = backendServices.normalizeOrganiserName(party[1]) || String(party[1] || "").split("-")[0].trim();
+            const newNaId = backendServices.generateNonAuctionId(orgName, totalTermsNum, Number(data[8]) || 0, naRows, naTab.headers);
+            const termAmounts = Array.isArray(data[18]) ? data[18] : [];
+            const termCells = [];
+            for (let t = 0; t < Math.max(20, totalTermsNum); t++) {
+              const tv = termAmounts[t];
+              termCells.push(tv !== "" && tv !== null && tv !== undefined && !isNaN(Number(tv)) ? Number(tv) : "");
+            }
+            naRows.push([newNaId, orgName, Number(data[8]) || 0, ...termCells]);
+            backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, naRows);
+            backendServices.saveNonAuctionMetaEntry(newNaId, {
+              commissionPercentage: commPctNum,
+              contactNumber: String(party[4] || "").trim(),
+              email: String(party[5] || "").trim().toLowerCase()
+            });
+            party[pc.nonAuctionId] = newNaId;
+            if ((data[9] === "" || data[9] === undefined || data[9] === null) && termCells[editedTerm - 1] !== "") {
+              data[9] = termCells[editedTerm - 1];
+            }
+          } else if (reqNaId) {
+            party[pc.nonAuctionId] = reqNaId;
+          }
+        }
+        partiesDirty = true;
+      }
+      if (partiesDirty) {
+        backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
+      }
+      const isInterestClosed = backendServices.applySheetRowEdit(party, data);
+      if (isInterestClosed) backendServices.sendMailToCloseSheets(party[1]);
+
+      const ownerClean = extractCleanEmail(party[2]) || String(party[2] || "").trim().toLowerCase();
+      if (editedTerm >= 1 || partiesDirty || (expectedSnapshot && Array.isArray(JSON.parse(expectedSnapshot || "null")) && Number(JSON.parse(expectedSnapshot)[7]) >= 1)) {
+        backendServices.refreshChitOverview(ownerClean ? new Set([ownerClean]) : null);
       }
 
       return JSON.stringify({
@@ -6759,70 +8015,82 @@ function updateChitSummary(data) {
   try {
     const payload = JSON.parse(data);
     const session = requireAuthSession(payload, { requirePrivileged: true });
-    if (!session) return "Error - Unauthorized: Admin or Manager session required.";
+    if (!session) return "Error - Unauthorized: Manager session required.";
 
     return withScriptLock(() => {
       const col = Number(payload.sheetCol);
       if (!col || col < 2) return "Error - Invalid column index";
 
-      const chitRows = readDecryptedFinTab_(FIN_TABS.CHIT).rows.map((r) => r.slice());
-      const chitIdx = col - 2;
+      const ov = backendServices.buildChitOverviewMatrix();
+      const targetOvRow = ov.chitRows && ov.chitRows[col - 2] ? ov.chitRows[col - 2] : null;
+      const chitRows = backendServices.readDecryptedFinTab(FIN_TABS.CHIT).rows.map((r) => r.slice());
+      let chitIdx = col - 2;
+      if (targetOvRow) {
+        const targetPid = String(targetOvRow[0] || "").trim();
+        const targetName = String(targetOvRow[1] || "").trim().toLowerCase();
+        const matchedIdx = chitRows.findIndex((r) => (targetPid && String(r[0] || "").trim() === targetPid) || (targetName && String(r[1] || "").trim().toLowerCase() === targetName));
+        if (matchedIdx >= 0) chitIdx = matchedIdx;
+      }
       if (chitIdx < 0 || chitIdx >= chitRows.length) return "Error - Invalid column index";
       while (chitRows[chitIdx].length < 23) chitRows[chitIdx].push("");
 
       const partyId = String(chitRows[chitIdx][0] || "").trim();
       const sheetName = String(chitRows[chitIdx][1] || "").trim();
-      const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows;
+      const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
       const party = partiesRows.find((p) => (partyId && String(p[0] || "") === partyId) || String(p[1] || "").trim().toLowerCase() === sheetName.toLowerCase());
-
-      const ov = buildChitOverviewMatrix_();
+      const isNonAuctionParty = Boolean(party && String(party[7] || "").toUpperCase() === "FALSE");
+      let nonAucTab = null;
+      let nonAucRows = null;
+      let naRow = null;
+      if (isNonAuctionParty) {
+        const ppc = backendServices.partyCols(party);
+        const pNaId = ppc.nonAuctionId >= 0 ? String(party[ppc.nonAuctionId] || "").trim() : "";
+        const targetOrg = backendServices.normalizeOrganiserName(party[1]);
+        nonAucTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
+        nonAucRows = nonAucTab.rows.map((r) => r.slice());
+        naRow = (pNaId && nonAucRows.find((r) => {
+          const nc = backendServices.nonAucCols(r, nonAucTab.headers);
+          return nc.id >= 0 && String(r[nc.id] || "").trim() === pNaId;
+        })) || nonAucRows.find((r) => {
+          const nc = backendServices.nonAucCols(r, nonAucTab.headers);
+          return backendServices.normalizeOrganiserName(r[nc.organiser]) === targetOrg;
+        });
+      }
       const updatedTerms = new Map();
+      let nonAucMismatchError = "";
       if (Array.isArray(payload.cellUpdates)) {
         payload.cellUpdates.forEach((u) => {
+          if (nonAucMismatchError) return;
           const r = Number(u.row);
           if (r >= 8 && r <= 27) {
             const bg = String((ov.backgrounds[r - 1] && ov.backgrounds[r - 1][col - 1]) || "").toLowerCase();
             if (bg === "#ee82ee") return;
             const term = r - 7;
             const val = Number(u.value) || 0;
+            if (isNonAuctionParty && naRow) {
+              const nc = backendServices.nonAucCols(naRow, nonAucTab.headers);
+              const rawExpected = naRow[nc.termOffset + (term - 1)];
+              if (rawExpected !== "" && rawExpected !== null && rawExpected !== undefined && !isNaN(Number(rawExpected)) && Number(val) !== Number(rawExpected)) {
+                nonAucMismatchError = "Error - Non-Auction Chit Term " + term + " must match the Non-Auction schedule amount (" + Number(rawExpected) + "). Edit the Non-Auction Chit schedule instead.";
+                return;
+              }
+            }
             chitRows[chitIdx][3 + (term - 1)] = val;
             updatedTerms.set(term, val);
           }
         });
       }
+      if (nonAucMismatchError) return nonAucMismatchError;
 
-      writeFinTabRows_(FIN_TABS.CHIT, chitRows);
+      backendServices.writeFinTabRows(FIN_TABS.CHIT, chitRows);
 
-      if (updatedTerms.size > 0 && party) {
-        const pid = String(party[0]);
-        const allLedger = readDecryptedFinTab_(FIN_TABS.LEDGER).rows.map((r) => r.slice());
-        const partyLedger = allLedger.filter((lr) => String(lr[0]) === pid);
-        let ledgerChanged = false;
-        partyLedger.forEach((lr) => {
-          const term = Number(lr[9]);
-          if (updatedTerms.has(term)) {
-            lr[11] = updatedTerms.get(term);
-            ledgerChanged = true;
-          }
-        });
-        if (ledgerChanged) {
-          const { rows: recalcRows } = recalcPartyLedger_(party, partyLedger);
-          const otherLedger = allLedger.filter((lr) => String(lr[0]) !== pid);
-          writeFinTabRows_(FIN_TABS.LEDGER, [...otherLedger, ...recalcRows]);
-        }
-
-        if (String(party[7] || "").toUpperCase() === "FALSE") {
-          const targetOrg = normalizeOrganiserName_(party[1]);
-          const nonAucRows = readDecryptedFinTab_(FIN_TABS.NON_AUCTION).rows.map((r) => r.slice());
-          const naRow = nonAucRows.find((r) => normalizeOrganiserName_(r[0]) === targetOrg);
-          if (naRow) {
-            while (naRow.length < 22) naRow.push("");
-            updatedTerms.forEach((val, term) => {
-              naRow[2 + (term - 1)] = val;
-            });
-            writeFinTabRows_(FIN_TABS.NON_AUCTION, nonAucRows);
-          }
-        }
+      if (updatedTerms.size > 0 && isNonAuctionParty && naRow) {
+          const nc = backendServices.nonAucCols(naRow, nonAucTab.headers);
+          while (naRow.length < nc.termOffset + 20) naRow.push("");
+          updatedTerms.forEach((val, term) => {
+            naRow[nc.termOffset + (term - 1)] = val;
+          });
+          backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows);
       }
 
       return "Success - Chit summary updated successfully";
@@ -6842,7 +8110,7 @@ function createNewSheet(inputData) {
 
   const organiserName = sanitizeSheetInput(String(newSheetData.buyer_OrganiserDetails.name || "").trim());
   if (!organiserName || SYSTEM_SHEET_NAMES.includes(organiserName.toLowerCase())) {
-    return "Error - Invalid organiser or sheet name.";
+    return "Error - Invalid organiser or record name.";
   }
   const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
   const ownerName = isPrivileged ? sanitizeSheetInput(newSheetData.owner || session.email) : session.email;
@@ -6850,10 +8118,10 @@ function createNewSheet(inputData) {
 
   try {
     return withScriptLock(() => {
-      const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.map((r) => r.slice());
-      const targetOrg = normalizeOrganiserName_(organiserName);
+      const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
+      const targetOrg = backendServices.normalizeOrganiserName(organiserName);
       const matchingParties = partiesRows.filter(
-        (p) => normalizeOrganiserName_(p[1]) === targetOrg
+        (p) => backendServices.normalizeOrganiserName(p[1]) === targetOrg
       );
 
       const sheetSuffix = matchingParties.length ? ` - ${matchingParties.length + 1}` : " - 1";
@@ -6896,7 +8164,42 @@ function createNewSheet(inputData) {
       const isAuctionStr = ("chitDetails" in newSheetData)
         ? (!newSheetData.chitDetails.hasOwnProperty("chitTermAmount") ? "TRUE" : "FALSE")
         : "";
+      const totalTerms = ("chitDetails" in newSheetData) ? (Number(newSheetData.chitDetails.chitduration) || 0) : "";
+      if ("chitDetails" in newSheetData && (!Number.isFinite(totalTerms) || totalTerms <= 0)) {
+        return "Error - Total Chit Terms must be greater than 0.";
+      }
       const commPct = ("chitDetails" in newSheetData) ? (Number(newSheetData.chitDetails.chitcommissionpercentage) || 0) : "";
+      const descriptionVal = sanitizeSheetInput(String(newSheetData.buyer_OrganiserDetails?.description || newSheetData.description || "").trim().slice(0, 500));
+
+      let nonAuctionIdVal = "";
+      if ("chitDetails" in newSheetData && "chitTermAmount" in newSheetData.chitDetails) {
+        const nonAucTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
+        const nonAucRows = nonAucTab.rows.map((r) => r.slice());
+        const chitValues = newSheetData.chitDetails.chitTermAmount || [];
+        const termCount = Math.max(20, totalTerms || 0, chitValues.length);
+        const paddedTerms = Array.from({ length: termCount }, (_, idx) => chitValues[idx] !== undefined ? chitValues[idx] : "");
+        const requestedNaId = String(newSheetData.chitDetails.nonAuctionId || "").trim();
+        let existingIdx = -1;
+        if (requestedNaId && requestedNaId !== "__NEW__") {
+          existingIdx = nonAucRows.findIndex((r) => {
+            const nc = backendServices.nonAucCols(r, nonAucTab.headers);
+            return nc.id >= 0 && String(r[nc.id] || "").trim() === requestedNaId;
+          });
+        }
+        if (existingIdx !== -1) {
+          const nc = backendServices.nonAucCols(nonAucRows[existingIdx], nonAucTab.headers);
+          nonAuctionIdVal = nc.id >= 0 ? String(nonAucRows[existingIdx][nc.id] || "").trim() : requestedNaId;
+        } else {
+          nonAuctionIdVal = backendServices.generateNonAuctionId(organiserName, totalTerms || termCount, newSheetData.chitDetails.chittype, nonAucRows, nonAucTab.headers);
+          nonAucRows.unshift([
+            nonAuctionIdVal,
+            organiserName,
+            newSheetData.chitDetails.chittype,
+            ...paddedTerms
+          ]);
+          backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows);
+        }
+      }
 
       const newPartyRow = [
         newPartyId,
@@ -6907,14 +8210,17 @@ function createNewSheet(inputData) {
         resolvedEmail,
         interestType,
         isAuctionStr,
+        totalTerms,
         commPct,
+        descriptionVal,
         "Active",
         "",
-        "FALSE"
+        "FALSE",
+        nonAuctionIdVal
       ];
       partiesRows.push(newPartyRow);
       partiesRows.sort((a, b) => String(a[1] || "").localeCompare(String(b[1] || "")));
-      writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
+      backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
 
       const startMonthIdx = transactionDate.getMonth();
       const txFormatted = Utilities.formatDate(transactionDate, tz, "yyyy-MM-dd");
@@ -6942,35 +8248,24 @@ function createNewSheet(inputData) {
           }
         }
         newLedgerRows.push([
-          newPartyId, String(yearNum), monthNames[i], tx, princ, rate, "", prevBal, "", cTerm, cType, "", "", isManual
+          newPartyId, String(yearNum), monthNames[i], tx, princ, rate, "", prevBal, isManual, "", cTerm, cType, "", ""
         ]);
       }
 
-      const { rows: calcLedger } = recalcPartyLedger_(newPartyRow, newLedgerRows);
-      const existingLedger = readDecryptedFinTab_(FIN_TABS.LEDGER).rows.map((r) => r.slice());
-      writeFinTabRows_(FIN_TABS.LEDGER, [...existingLedger, ...calcLedger]);
-
-      if ("chitDetails" in newSheetData && "chitTermAmount" in newSheetData.chitDetails) {
-        const nonAucRows = readDecryptedFinTab_(FIN_TABS.NON_AUCTION).rows.map((r) => r.slice());
-        const chitValues = newSheetData.chitDetails.chitTermAmount || [];
-        const paddedTerms = Array.from({ length: 20 }, (_, idx) => chitValues[idx] !== undefined ? chitValues[idx] : "");
-        const targetChitVal = Number(newSheetData.chitDetails.chittype) || 0;
-        const existingIdx = nonAucRows.findIndex((r) => normalizeOrganiserName_(r[0]) === targetOrg && (targetChitVal <= 0 || Number(r[1]) === targetChitVal));
-        if (existingIdx === -1) {
-          nonAucRows.unshift([
-            organiserName,
-            newSheetData.chitDetails.chittype,
-            ...paddedTerms
-          ]);
-        } else {
-          nonAucRows[existingIdx][1] = newSheetData.chitDetails.chittype;
-          for (let t = 0; t < 20; t++) nonAucRows[existingIdx][2 + t] = paddedTerms[t];
-        }
-        writeFinTabRows_(FIN_TABS.NON_AUCTION, nonAucRows);
-      }
+      const { rows: calcLedger } = backendServices.recalcPartyLedger(newPartyRow, newLedgerRows);
+      const existingLedger = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows.map((r) => r.slice());
+      backendServices.writeFinTabRows(FIN_TABS.LEDGER, [...existingLedger, ...calcLedger]);
 
       if ("chitDetails" in newSheetData) {
-        refreshChitOverview();
+        backendServices.enqueueAsyncAppDetailNotification({ type: "refreshChitOverview" });
+      }
+      if (!String(resolvedContact || "").replace(/^'/, "").trim()) {
+        backendServices.enqueueAsyncAppDetailNotification({
+          type: "missingMobileTask",
+          sheetName: newSheetName,
+          owner: ownerName,
+          createdBy: session.email
+        });
       }
 
       return {
@@ -6984,119 +8279,422 @@ function createNewSheet(inputData) {
 }
 
 /**
+* Deletes an empty Non-Auction Chit Summary column (where Chits Count is empty) for privileged administrators/managers.
+*/
+function deleteNonAuctionChitColumn(organiser, chitValue, authToken, nonAuctionId) {
+  const session = requireAuthSession(authToken);
+  if (!session) return "Error - Unauthorized";
+  if (session.roleLower !== "admin" && session.roleLower !== "manager") {
+    return "Error - Unauthorized. Only Managers can delete Non-Auction Chit columns.";
+  }
+  const cleanOrg = backendServices.normalizeOrganiserName(organiser);
+  const targetVal = Number(chitValue) || 0;
+  const targetNaId = String(nonAuctionId || "").trim();
+  if (!cleanOrg && !targetNaId) return "Error - Invalid organiser.";
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const matrix = backendServices.buildNonAuctionMatrix();
+    const orgRow = matrix[0] || [];
+    const idRow = matrix[1] || [];
+    const valRow = matrix[2] || [];
+    const countRow = matrix[7] || [];
+    const matchCol = orgRow.findIndex((orgCell, idx) => {
+      if (idx <= 0) return false;
+      if (targetNaId && String(idRow[idx] || "").trim() === targetNaId) return true;
+      return !targetNaId && backendServices.normalizeOrganiserName(orgCell) === cleanOrg && (Number(valRow[idx]) || 0) === targetVal;
+    });
+    if (matchCol !== -1 && String(countRow[matchCol] ?? "").trim() !== "") {
+      return "Error - Cannot delete a Non-Auction Chit column that has active chits.";
+    }
+
+    const nonAucTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
+    const nonAucRows = nonAucTab.rows;
+    const retained = nonAucRows.filter((r) => {
+      const nc = backendServices.nonAucCols(r, nonAucTab.headers);
+      if (targetNaId && nc.id >= 0 && String(r[nc.id] || "").trim()) {
+        return String(r[nc.id] || "").trim() !== targetNaId;
+      }
+      return !(backendServices.normalizeOrganiserName(r[nc.organiser]) === cleanOrg && (backendServices.finNumOrBlank(r[nc.chitValue]) || 0) === targetVal);
+    });
+    if (retained.length === nonAucRows.length) {
+      return "Error - Matching Non-Auction Chit column not found.";
+    }
+    backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, retained);
+    invalidateSummaryCache_();
+    return "Success - Non-Auction Chit column deleted successfully.";
+  } catch (e) {
+    return "Error - Failed to delete Non-Auction Chit column: " + (e.message || e);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
 * Updates non-auction chit overview monthly terms for privileged administrators/managers.
 */
 function updateNonAuctionChit(data) {
   try {
     const payload = JSON.parse(data);
-    const session = requireAuthSession(payload, { requirePrivileged: true });
-    if (!session) return "Error - Unauthorized: Admin or Manager session required.";
+    const session = requireAuthSession(payload);
+    if (!session) return "Error - Unauthorized: Valid session required.";
 
     return withScriptLock(() => {
       const col = Number(payload.sheetCol);
       if (!col || col < 2) return "Error - Invalid column index";
 
-      const nonAucRows = readDecryptedFinTab_(FIN_TABS.NON_AUCTION).rows.map((r) => r.slice());
-      const rowIdx = col - 2;
-      if (rowIdx < 0 || rowIdx >= nonAucRows.length) return "Error - Invalid column index";
+      const nonAucTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
+      const nonAucRows = nonAucTab.rows.map((r) => r.slice());
+      const suppliedNaId = String(payload.nonAuctionId || "").trim();
+      const suppliedOrganiser = String(payload.organiser || "").trim().toLowerCase();
+      let rowIdx = -1;
+      if (suppliedNaId) {
+        rowIdx = nonAucRows.findIndex((row) => {
+          const nc = backendServices.nonAucCols(row, nonAucTab.headers);
+          return nc.id >= 0 && String(row[nc.id] || "").trim() === suppliedNaId;
+        });
+      }
+      if (rowIdx === -1 && suppliedOrganiser) {
+        const matches = nonAucRows.map((row, index) => ({ row, index })).filter(item => {
+          const nc = backendServices.nonAucCols(item.row, nonAucTab.headers);
+          return String(item.row[nc.organiser] || "").trim().toLowerCase() === suppliedOrganiser && Number(item.row[nc.chitValue]) === Number(payload.originalChitValue);
+        });
+        rowIdx = matches.length === 1 ? matches[0].index : -1;
+      } else if (rowIdx === -1 && !suppliedOrganiser && session.roleLower === "admin") {
+        rowIdx = col - 2;
+      }
+      if (rowIdx < 0 || rowIdx >= nonAucRows.length) return "Error - This chit changed. Refresh the overview before editing.";
       const targetRow = nonAucRows[rowIdx];
-      while (targetRow.length < 22) targetRow.push("");
+      const nc = backendServices.nonAucCols(targetRow, nonAucTab.headers);
+      while (targetRow.length < nc.termOffset + 20) targetRow.push("");
 
-      const organiserName = String(targetRow[0] || "").trim();
-      const targetOrg = normalizeOrganiserName_(organiserName);
-      const currentChitVal = Number(targetRow[1]) || 0;
+      const targetNaId = nc.id >= 0 ? String(targetRow[nc.id] || "").trim() : "";
+      const organiserName = String(targetRow[nc.organiser] || "").trim();
+      const targetOrg = backendServices.normalizeOrganiserName(organiserName);
+      const currentChitVal = Number(targetRow[nc.chitValue]) || 0;
+      const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map(r => r.slice());
+      const allLedgerSnapshot = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows;
+      const sameOrgColCount = nonAucRows.filter(r => {
+        const rnc = backendServices.nonAucCols(r, nonAucTab.headers);
+        return backendServices.normalizeOrganiserName(r[rnc.organiser]) === targetOrg;
+      }).length;
+      const partyChitValMap = new Map();
+      allLedgerSnapshot.forEach(lr => {
+        const pid = String(lr[0] || "");
+        if (pid && !partyChitValMap.has(pid) && lr[11] !== "" && Number.isFinite(Number(lr[11]))) partyChitValMap.set(pid, Number(lr[11]));
+      });
+      const matchesChit = party => {
+        if (String(party[7] || "").toUpperCase() !== "FALSE") return false;
+        const ppc = backendServices.partyCols(party);
+        const pNaId = ppc.nonAuctionId >= 0 ? String(party[ppc.nonAuctionId] || "").trim() : "";
+        if (targetNaId && pNaId) return pNaId === targetNaId;
+        const value = partyChitValMap.get(String(party[0] || ""));
+        return sameOrgColCount <= 1 || currentChitVal <= 0 || value === undefined || value === currentChitVal;
+      };
+      const writesSharedContact = "contactNumber" in payload || "email" in payload;
+      const linkedParties = partiesRows.filter(p => backendServices.normalizeOrganiserName(p[1]) === targetOrg && (writesSharedContact || matchesChit(p)));
+      const isPriv = session.roleLower === "admin" || session.roleLower === "manager";
+      if (session.roleLower !== "admin" && (!targetOrg || (!isPriv && !linkedParties.length) || linkedParties.some(p => !canCallerAccessRecord(p[2], session.email)))) {
+        return "Error - This chit is shared with records outside your access.";
+      }
       const hasChitValue = "chitValue" in payload && payload.chitValue !== undefined;
       if (hasChitValue) {
-        const nextChitVal = Number(payload.chitValue) || 0;
-        const duplicateExists = nonAucRows.some((r, idx) => idx !== rowIdx && normalizeOrganiserName_(r[0]) === targetOrg && Number(r[1]) === nextChitVal);
-        if (duplicateExists) {
-          return "Error - A Non-Auction Chit with this Organiser and Chit Value already exists.";
-        }
-        targetRow[1] = nextChitVal;
+        targetRow[nc.chitValue] = Number(payload.chitValue) || 0;
+      }
+
+      const hasTotalTerms = "totalChitTerms" in payload && payload.totalChitTerms !== undefined;
+      const nextTotalTerms = hasTotalTerms ? Math.floor(Number(payload.totalChitTerms)) : 0;
+      if (hasTotalTerms && (!Number.isFinite(nextTotalTerms) || nextTotalTerms <= 0)) {
+        return "Error - Total Chit Terms must be greater than 0.";
       }
 
       const updatedTerms = new Map();
       if (Array.isArray(payload.cellUpdates)) {
         payload.cellUpdates.forEach((u) => {
-          const r = Number(u.row);
-          if (r >= 6 && r <= 25) {
-            const term = r - 5;
+          const term = Number(u.term) > 0 ? Number(u.term) : (Number(u.row) - 7);
+          if (term >= 1) {
             const val = Number(u.value) || 0;
-            targetRow[2 + (term - 1)] = val;
+            while (targetRow.length < nc.termOffset + term) targetRow.push("");
+            targetRow[nc.termOffset + (term - 1)] = val;
             updatedTerms.set(term, val);
           }
         });
       }
-      writeFinTabRows_(FIN_TABS.NON_AUCTION, nonAucRows);
 
       const hasComm = "commissionPercentage" in payload && payload.commissionPercentage !== undefined;
       const hasContact = "contactNumber" in payload && payload.contactNumber !== undefined;
       const hasEmail = "email" in payload && payload.email !== undefined;
-      const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.map((r) => r.slice());
-      const allLedgerSnapshot = readDecryptedFinTab_(FIN_TABS.LEDGER).rows;
-      const sameOrgColCount = nonAucRows.filter((r) => normalizeOrganiserName_(r[0]) === targetOrg).length;
-      const partyChitValMap = new Map();
-      allLedgerSnapshot.forEach((lr) => {
-        const pid = String(lr[0] || "");
-        if (pid && !partyChitValMap.has(pid) && lr[10] !== "" && !isNaN(Number(lr[10]))) {
-          partyChitValMap.set(pid, Number(lr[10]));
-        }
-      });
       let partiesChanged = false;
       const matchingNonAuctionParties = [];
 
       if (targetOrg) {
         partiesRows.forEach((p) => {
-          if (normalizeOrganiserName_(p[1]) !== targetOrg) return;
-          if (hasContact) { p[4] = String(payload.contactNumber || "").trim(); partiesChanged = true; }
-          if (hasEmail) { p[5] = sanitizeSheetInput(String(payload.email || "").trim().toLowerCase()); partiesChanged = true; }
-          if (String(p[7] || "").toUpperCase() === "FALSE") {
-            const pid = String(p[0] || "");
-            const pVal = partyChitValMap.get(pid);
-            const matchesChitVal = (sameOrgColCount <= 1 || currentChitVal <= 0 || pVal === undefined || Number(pVal) === currentChitVal);
-            if (!matchesChitVal) return;
-            if (hasComm) { p[8] = Number(payload.commissionPercentage) || 0; partiesChanged = true; }
-            if (String(p[9] || "").toLowerCase() !== "closed") matchingNonAuctionParties.push(p);
-          }
+          if (backendServices.normalizeOrganiserName(p[1]) !== targetOrg) return;
+          if (!backendServices.isClosedFinanceParty(p) && matchesChit(p)) matchingNonAuctionParties.push(p);
         });
       }
-      if (partiesChanged) writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
 
-      if ((hasChitValue || updatedTerms.size > 0) && matchingNonAuctionParties.length > 0) {
-        const chitRows = readDecryptedFinTab_(FIN_TABS.CHIT).rows.map((r) => r.slice());
-        let chitChanged = false;
-        matchingNonAuctionParties.forEach((p) => {
-          const cRow = chitRows.find((r) => String(r[0] || "") === String(p[0]) || String(r[1] || "").trim().toLowerCase() === String(p[1] || "").trim().toLowerCase());
-          if (cRow) {
-            while (cRow.length < 23) cRow.push("");
-            if (hasChitValue) { cRow[2] = Number(payload.chitValue) || 0; chitChanged = true; }
-            updatedTerms.forEach((val, term) => { cRow[3 + (term - 1)] = val; chitChanged = true; });
+      let prevTotalTerms = Number(payload.prevTotalTerms) || 0;
+      if (!prevTotalTerms && matchingNonAuctionParties.length > 0) {
+        const sp = matchingNonAuctionParties[0];
+        const spc = backendServices.partyCols(sp);
+        if (spc.totalChitTerms >= 0 && Number(sp[spc.totalChitTerms]) > 0) prevTotalTerms = Number(sp[spc.totalChitTerms]);
+      }
+      if (!prevTotalTerms) {
+        for (let idx = nc.termOffset; idx < targetRow.length; idx++) {
+          if (targetRow[idx] !== "" && targetRow[idx] !== null && targetRow[idx] !== undefined) prevTotalTerms = idx - nc.termOffset + 1;
+        }
+        if (!prevTotalTerms) prevTotalTerms = 20;
+      }
+
+      const monthOrderMap = new Map(monthNames.map((m, idx) => [m.toLowerCase(), idx]));
+      let allLedger = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows.map((r) => r.slice());
+      if (hasTotalTerms && matchingNonAuctionParties.length > 0) {
+        if (nextTotalTerms < prevTotalTerms) {
+          const badSheets = [];
+          const badTerms = new Set();
+          matchingNonAuctionParties.forEach((p) => {
+            const pid = String(p[0]);
+            const pRows = allLedger.filter((lr) => String(lr[0]) === pid);
+            let hasBad = false;
+            pRows.forEach((lr) => {
+              const t = Number(lr[10]);
+              const amt = lr[12];
+              if (t > nextTotalTerms && amt !== "" && amt !== null && amt !== undefined && Number(amt) > 0) {
+                hasBad = true;
+                badTerms.add(t);
+              }
+            });
+            if (hasBad) badSheets.push(String(p[1] || pid));
+          });
+          if (badSheets.length > 0) {
+            return `Error - Total Chit Terms: Remove chit amount for term(s) ${[...badTerms].sort((a, b) => a - b).join(", ")} in ${badSheets.join(", ")} before decreasing Total Chit Terms.`;
+          }
+        } else if (nextTotalTerms > prevTotalTerms) {
+          const badSheets = [];
+          const badTerms = new Set();
+          matchingNonAuctionParties.forEach((p) => {
+            const pid = String(p[0]);
+            const pRows = allLedger.filter((lr) => String(lr[0]) === pid).sort((a, b) => {
+              return (monthOrderMap.get(String(a[2] || "").trim().toLowerCase()) ?? 99) - (monthOrderMap.get(String(b[2] || "").trim().toLowerCase()) ?? 99);
+            });
+            let sawPrevMax = false;
+            let hasBad = false;
+            pRows.forEach((lr) => {
+              const t = Number(lr[10]);
+              if (t === prevTotalTerms) sawPrevMax = true;
+              else if (sawPrevMax && t >= 1 && t <= (nextTotalTerms - prevTotalTerms)) {
+                const amt = lr[12];
+                if (amt !== "" && amt !== null && amt !== undefined && Number(amt) > 0) {
+                  hasBad = true;
+                  badTerms.add(t);
+                }
+              }
+            });
+            if (hasBad) badSheets.push(String(p[1] || pid));
+          });
+          if (badSheets.length > 0) {
+            return `Error - Total Chit Terms: Remove chit amount for wrapped term(s) ${[...badTerms].sort((a, b) => a - b).join(", ")} in ${badSheets.join(", ")} before increasing Total Chit Terms.`;
+          }
+        }
+      }
+
+      if (hasTotalTerms) {
+        for (let idx = nc.termOffset + nextTotalTerms; idx < targetRow.length; idx++) {
+          targetRow[idx] = "";
+        }
+      }
+
+      const metaPatch = {};
+      if (hasComm) metaPatch.commissionPercentage = Number(payload.commissionPercentage) || 0;
+      if (hasContact) metaPatch.contactNumber = String(payload.contactNumber || "").trim();
+      if (hasEmail) metaPatch.email = sanitizeSheetInput(String(payload.email || "").trim().toLowerCase());
+      const prevNaIdForMeta = nc.id >= 0 ? String(targetRow[nc.id] || "").trim() : "";
+      const prevMetaContact = prevNaIdForMeta ? String(backendServices.getNonAuctionMetaMap()?.[prevNaIdForMeta]?.contactNumber || "").replace(/^'/, "").trim() : "";
+      const clearedNaContactTasks = [];
+      const nextNaContactTrimmed = hasContact ? String(payload.contactNumber || "").replace(/^'/, "").trim() : "";
+
+      if (targetOrg) {
+        let matchedAnyOrgParty = false;
+        partiesRows.forEach((p) => {
+          if (backendServices.normalizeOrganiserName(p[1]) !== targetOrg) return;
+          matchedAnyOrgParty = true;
+          if (hasContact) {
+            const prevPContact = String(p[4] || "").replace(/^'/, "").trim();
+            if (prevPContact && !nextNaContactTrimmed && !backendServices.isClosedFinanceParty(p)) {
+              clearedNaContactTasks.push({ sheetName: String(p[1] || "").trim(), owner: String(p[2] || "").trim() });
+            }
+            p[4] = String(payload.contactNumber || "").trim();
+            partiesChanged = true;
+          }
+          if (hasEmail) { p[5] = sanitizeSheetInput(String(payload.email || "").trim().toLowerCase()); partiesChanged = true; }
+          if (matchesChit(p)) {
+            const ppc = backendServices.partyCols(p);
+            if (hasComm) { p[ppc.commissionPct] = Number(payload.commissionPercentage) || 0; partiesChanged = true; }
+            if (hasTotalTerms && ppc.totalChitTerms >= 0) { p[ppc.totalChitTerms] = nextTotalTerms; partiesChanged = true; }
           }
         });
-        if (chitChanged) writeFinTabRows_(FIN_TABS.CHIT, chitRows);
+        if (hasContact && !matchedAnyOrgParty && prevMetaContact && !nextNaContactTrimmed) {
+          clearedNaContactTasks.push({ sheetName: `${organiserName} (Non-Auction Chit Overview)`, owner: session.email });
+        }
+      }
 
-        if (updatedTerms.size > 0) {
-          let allLedger = readDecryptedFinTab_(FIN_TABS.LEDGER).rows.map((r) => r.slice());
+      if ((hasChitValue || hasTotalTerms) && nc.id >= 0) {
+        const oldNaId = String(targetRow[nc.id] || "").trim();
+        const effVal = Number(targetRow[nc.chitValue]) || 0;
+        const sampleP = matchingNonAuctionParties[0];
+        const samplePc = sampleP ? backendServices.partyCols(sampleP) : null;
+        const effTerms = hasTotalTerms
+          ? nextTotalTerms
+          : ((sampleP && samplePc && samplePc.totalChitTerms >= 0 && Number(sampleP[samplePc.totalChitTerms]) > 0)
+            ? Number(sampleP[samplePc.totalChitTerms])
+            : Math.max(1, targetRow.length - nc.termOffset));
+        const otherRows = nonAucRows.filter((_, idx) => idx !== rowIdx);
+        const newNaId = backendServices.generateNonAuctionId(organiserName, effTerms, effVal, otherRows, nonAucTab.headers);
+        targetRow[nc.id] = newNaId;
+        backendServices.enqueueAsyncAppDetailNotification({
+          type: "syncNonAuctionId",
+          oldId: oldNaId,
+          newId: newNaId,
+          organiser: organiserName,
+          totalTerms: effTerms,
+          chitValue: effVal
+        });
+      }
+
+      const finalNaIdForMeta = nc.id >= 0 ? String(targetRow[nc.id] || "").trim() : "";
+      if (finalNaIdForMeta && (finalNaIdForMeta !== prevNaIdForMeta || Object.keys(metaPatch).length > 0)) {
+        backendServices.saveNonAuctionMetaEntry(finalNaIdForMeta, metaPatch, prevNaIdForMeta);
+      }
+
+      backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows);
+      if (partiesChanged) backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
+      clearedNaContactTasks.forEach((cp) => {
+        backendServices.enqueueAsyncAppDetailNotification({
+          type: "missingMobileTask",
+          sheetName: cp.sheetName,
+          owner: cp.owner,
+          createdBy: session.email
+        });
+      });
+
+      if ((hasChitValue || hasTotalTerms || updatedTerms.size > 0) && matchingNonAuctionParties.length > 0) {
+        const currMonthIdx = new Date().getMonth();
+        const currMonthName = monthNames[currMonthIdx].toLowerCase();
+        const currTermByParty = new Map();
+        const visibleTermsByParty = new Map();
+        const ledgerAmtByPartyTerm = new Map();
+
+        if (hasChitValue || updatedTerms.size > 0 || hasTotalTerms) {
           let anyLedgerChanged = false;
           matchingNonAuctionParties.forEach((p) => {
             const pid = String(p[0]);
-            const partyLedger = allLedger.filter((lr) => String(lr[0]) === pid);
+            const partyLedger = allLedger.filter((lr) => String(lr[0]) === pid).sort((a, b) => {
+              return (monthOrderMap.get(String(a[2] || "").trim().toLowerCase()) ?? 99) - (monthOrderMap.get(String(b[2] || "").trim().toLowerCase()) ?? 99);
+            });
             let pChanged = false;
+            let sawPrevMax = false;
+            let nextWrappedTerm = prevTotalTerms + 1;
+            const visSet = new Set();
+            const termAmtMap = new Map();
+
             partyLedger.forEach((lr) => {
-              const term = Number(lr[9]);
-              if (updatedTerms.has(term)) {
-                lr[11] = updatedTerms.get(term);
+              const rowMonthIdx = monthOrderMap.get(String(lr[2] || "").trim().toLowerCase());
+              if (hasChitValue) {
+                lr[11] = Number(payload.chitValue) || 0;
                 pChanged = true;
               }
+              let term = Number(lr[10]);
+              if (hasTotalTerms) {
+                if (nextTotalTerms < prevTotalTerms && term > nextTotalTerms && nextTotalTerms > 0) {
+                  term = ((term - 1) % nextTotalTerms) + 1;
+                  lr[10] = term;
+                  const termCell = targetRow[nc.termOffset + (term - 1)];
+                  if (termCell !== "" && termCell !== undefined && termCell !== null && rowMonthIdx !== undefined && rowMonthIdx <= currMonthIdx) {
+                    if (rowMonthIdx < currMonthIdx || (lr[12] !== "" && lr[12] !== null && lr[12] !== undefined)) {
+                      lr[12] = Number(termCell) || 0;
+                    }
+                  }
+                  pChanged = true;
+                } else if (nextTotalTerms > prevTotalTerms) {
+                  if (term === prevTotalTerms) sawPrevMax = true;
+                  else if (sawPrevMax && term >= 1 && nextWrappedTerm <= nextTotalTerms) {
+                    term = nextWrappedTerm++;
+                    lr[10] = term;
+                    const termCell = targetRow[nc.termOffset + (term - 1)];
+                    if (termCell !== "" && termCell !== undefined && termCell !== null && rowMonthIdx !== undefined && rowMonthIdx <= currMonthIdx) {
+                      if (rowMonthIdx < currMonthIdx || (lr[12] !== "" && lr[12] !== null && lr[12] !== undefined)) {
+                        lr[12] = Number(termCell) || 0;
+                      }
+                    }
+                    pChanged = true;
+                  }
+                }
+              }
+              if (term >= 1) {
+                visSet.add(term);
+                if (String(lr[2] || "").trim().toLowerCase() === currMonthName) currTermByParty.set(pid, term);
+              }
+              if (updatedTerms.has(term) && rowMonthIdx !== undefined) {
+                const nextAmt = Number(updatedTerms.get(term));
+                if (rowMonthIdx < currMonthIdx) {
+                  if (lr[12] !== nextAmt) {
+                    lr[12] = nextAmt;
+                    pChanged = true;
+                  }
+                } else if (rowMonthIdx === currMonthIdx) {
+                  const hasFilled = lr[12] !== "" && lr[12] !== null && lr[12] !== undefined;
+                  if (hasFilled && Number(lr[12]) !== nextAmt) {
+                    lr[12] = nextAmt;
+                    pChanged = true;
+                  }
+                }
+              }
+              if (term >= 1) {
+                termAmtMap.set(term, lr[12]);
+              }
             });
+            visibleTermsByParty.set(pid, visSet);
+            ledgerAmtByPartyTerm.set(pid, termAmtMap);
             if (pChanged) {
-              const { rows: recalcRows } = recalcPartyLedger_(p, partyLedger);
+              const { rows: recalcRows } = backendServices.recalcPartyLedger(p, partyLedger);
               allLedger = [...allLedger.filter((lr) => String(lr[0]) !== pid), ...recalcRows];
               anyLedgerChanged = true;
             }
           });
-          if (anyLedgerChanged) writeFinTabRows_(FIN_TABS.LEDGER, allLedger);
+          if (anyLedgerChanged) backendServices.writeFinTabRows(FIN_TABS.LEDGER, allLedger);
         }
+
+        backendServices.enqueueAsyncAppDetailNotification({
+          type: "syncChitSummaryFromNonAuction",
+          parties: matchingNonAuctionParties.map((p) => ({ id: String(p[0]), name: String(p[1] || "") })),
+          chitValue: hasChitValue ? (Number(payload.chitValue) || 0) : undefined,
+          hasChitValue,
+          hasTotalTerms,
+          nextTotalTerms: hasTotalTerms ? nextTotalTerms : undefined,
+          updatedTerms: Array.from(updatedTerms.entries()).map(([term, value]) => ({ term, value })),
+          currTermByParty: Array.from(currTermByParty.entries()),
+          visibleTermsByParty: Array.from(visibleTermsByParty.entries()).map(([pid, s]) => [pid, Array.from(s)]),
+          ledgerAmtByPartyTerm: Array.from(ledgerAmtByPartyTerm.entries()).map(([pid, m]) => [pid, Array.from(m.entries())])
+        });
+
+        backendServices.enqueueAsyncAppDetailNotification({
+          type: "nonAuctionUpdateEmail",
+          organiser: organiserName,
+          chitValue: Number(targetRow[nc.chitValue]) || 0,
+          updatedTerms: Array.from(updatedTerms.entries()).map(([term, value]) => ({ term, value })),
+          hasChitValue,
+          hasComm,
+          commissionPercentage: hasComm ? Number(payload.commissionPercentage) : undefined,
+          hasTotalTerms,
+          totalTerms: hasTotalTerms ? nextTotalTerms : undefined,
+          actorEmail: session.email,
+          partyOwners: matchingNonAuctionParties.map((p) => ({
+            partyName: String(p[1] || organiserName),
+            ownerEmail: extractCleanEmail(p[2]) || String(p[2] || "").trim().toLowerCase()
+          }))
+        });
       }
 
       return "Success - Non-auction chit updated successfully";
@@ -7107,22 +8705,134 @@ function updateNonAuctionChit(data) {
 }
 
 /**
-* Returns non-auction chit term amounts matching columnName and chit value.
+* Adds a new Non-Auction Chit column/scheme directly from Non-Auction Chit Overview.
 */
-function getChitTermAmount(columnName, value, authToken, isInternal = false) {
-  if (!isInternal) {
-    const session = requireAuthSession(authToken);
-    if (!session) return JSON.stringify("Error - Unauthorized");
+function addNonAuctionChit(data) {
+  try {
+    const payload = JSON.parse(data);
+    const session = requireAuthSession(payload, { requirePrivileged: true });
+    if (!session) return "Error - Unauthorized: Manager session required.";
+
+    const organiserName = sanitizeSheetInput(String(payload.organiser || "").trim());
+    if (!organiserName || SYSTEM_SHEET_NAMES.includes(organiserName.toLowerCase())) {
+      return "Error - Please enter a valid organiser name.";
+    }
+    const chitValue = Number(payload.chitValue);
+    if (!Number.isFinite(chitValue) || chitValue < 10000) {
+      return "Error - Chit value must be at least 10,000.";
+    }
+    const totalTerms = Math.floor(Number(payload.totalChitTerms));
+    if (!Number.isFinite(totalTerms) || totalTerms < 1) {
+      return "Error - Total Chit Terms must be greater than 0.";
+    }
+
+    return withScriptLock(() => {
+      const nonAucTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
+      const nonAucRows = nonAucTab.rows.map((r) => r.slice());
+      const nonAuctionId = backendServices.generateNonAuctionId(organiserName, totalTerms, chitValue, nonAucRows, nonAucTab.headers);
+      const terms = Array.isArray(payload.terms) ? payload.terms.slice(0, totalTerms).map((v) => Number(v) || 0) : [];
+      while (terms.length < totalTerms) terms.push("");
+
+      const newRow = [nonAuctionId, organiserName, chitValue, ...terms];
+      nonAucRows.push(newRow);
+      backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows);
+
+      const hasComm = "commissionPercentage" in payload && payload.commissionPercentage !== undefined && payload.commissionPercentage !== "";
+      const hasContact = "contactNumber" in payload && String(payload.contactNumber || "").trim() !== "";
+      const hasEmail = "email" in payload && String(payload.email || "").trim() !== "";
+      backendServices.saveNonAuctionMetaEntry(nonAuctionId, {
+        ...(hasComm ? { commissionPercentage: Number(payload.commissionPercentage) || 0 } : {}),
+        ...(hasContact ? { contactNumber: String(payload.contactNumber || "").trim() } : {}),
+        ...(hasEmail ? { email: sanitizeSheetInput(String(payload.email || "").trim().toLowerCase()) } : {})
+      });
+      if (hasContact || hasEmail) {
+        const targetOrg = backendServices.normalizeOrganiserName(organiserName);
+        const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
+        let pChanged = false;
+        partiesRows.forEach((p) => {
+          if (backendServices.normalizeOrganiserName(p[1]) === targetOrg) {
+            if (hasContact) { p[4] = String(payload.contactNumber || "").trim(); pChanged = true; }
+            if (hasEmail) { p[5] = sanitizeSheetInput(String(payload.email || "").trim().toLowerCase()); pChanged = true; }
+          }
+        });
+        if (pChanged) backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
+      } else {
+        const targetOrg = backendServices.normalizeOrganiserName(organiserName);
+        const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
+        const matchingParties = partiesRows.filter((p) => backendServices.normalizeOrganiserName(p[1]) === targetOrg);
+        if (matchingParties.length === 0) {
+          backendServices.enqueueAsyncAppDetailNotification({
+            type: "missingMobileTask",
+            sheetName: `${organiserName} (Non-Auction Chit Overview)`,
+            owner: session.email,
+            createdBy: session.email
+          });
+        }
+      }
+
+      return "Success - Non-auction chit added successfully";
+    });
+  } catch (e) {
+    return "Error - Failed to add non-auction chit: " + e;
   }
+}
 
-  const data = buildNonAuctionMatrix_();
-  const headerRows = data.slice(0, 5);
+/**
+* Returns existing Non-Auction Chit schemes matching organiser and chit value for selection in New Finance.
+*/
+function getNonAuctionSchemes(columnName, value, totalTerms, authToken) {
+  let resolvedToken = authToken;
+  let resolvedTerms = Number(totalTerms) || 0;
+  if (typeof totalTerms === "string" && authToken === undefined) {
+    resolvedToken = totalTerms;
+    resolvedTerms = 0;
+  }
+  if (!requireAuthSession(resolvedToken)) return JSON.stringify([]);
+  const data = backendServices.buildNonAuctionMatrix();
+  const targetOrg = backendServices.normalizeOrganiserName(columnName);
+  const targetVal = Number(value) || 0;
+  const schemes = [];
+  const totalCols = (data[0] || []).length;
+  for (let col = 1; col < totalCols; col++) {
+    if (backendServices.normalizeOrganiserName(data[0][col]) === targetOrg &&
+        (targetVal <= 0 || Number(data[2][col]) === targetVal) &&
+        (resolvedTerms <= 0 || Number(data[4][col]) === resolvedTerms)) {
+      schemes.push({
+        nonAuctionId: String(data[1][col] || ""),
+        organiser: String(data[0][col] || ""),
+        chitValue: Number(data[2][col]) || 0,
+        commissionPct: Number(data[3][col]) || 0,
+        totalTerms: Number(data[4][col]) || 20,
+        terms: data.slice(8, -3).map(row => row[col])
+      });
+    }
+  }
+  return JSON.stringify(schemes);
+}
+
+/**
+* Returns non-auction chit term amounts matching columnName and chit value (or nonAuctionId).
+*/
+function getChitTermAmount(columnName, value, authToken, nonAuctionId) {
+  if (!requireAuthSession(authToken)) return JSON.stringify("Error - Unauthorized");
+  return backendServices.readChitTermAmount(columnName, value, nonAuctionId);
+}
+
+backendServices.readChitTermAmount = function readChitTermAmount(columnName, value, nonAuctionId) {
+  const data = backendServices.buildNonAuctionMatrix();
+  const headerRows = data.slice(0, 8);
   let colIndex = -1;
+  const targetNaId = String(nonAuctionId || "").trim();
 
-  for (let col = 0; col < headerRows[0].length; col++) {
+  for (let col = 1; col < headerRows[0].length; col++) {
+    if (targetNaId && String(headerRows[1][col] || "").trim() === targetNaId) {
+      colIndex = col;
+      break;
+    }
     if (
-    headerRows[0][col].toString().toLowerCase().trim() == String(columnName || "").toLowerCase().trim() &&
-    Number(headerRows[1][col]) == Number(value)
+      !targetNaId &&
+      headerRows[0][col].toString().toLowerCase().trim() == String(columnName || "").toLowerCase().trim() &&
+      Number(headerRows[2][col]) == Number(value)
     ) {
       colIndex = col;
       break;
@@ -7130,8 +8840,8 @@ function getChitTermAmount(columnName, value, authToken, isInternal = false) {
   }
 
   if (colIndex === -1) return JSON.stringify("Error - No match found");
-  return JSON.stringify(data.slice(6).map((row) => row[colIndex]));
-}
+  return JSON.stringify(data.slice(8, -3).map((row) => row[colIndex]));
+};
 
 /**
 * Marks a finance party as closed on closedDate and triggers profit summary email.
@@ -7142,35 +8852,67 @@ function approveSheet(closedDate, sheetName, authToken) {
     if (!session) return JSON.stringify("Error - Unauthorized: Valid session required.");
     const cleanSheetName = String(sheetName || "").trim();
     if (!cleanSheetName || SYSTEM_SHEET_NAMES.includes(cleanSheetName.toLowerCase())) {
-      return JSON.stringify("Error - Invalid or protected sheet.");
+      return JSON.stringify("Error - Invalid or protected record.");
     }
 
     return withScriptLock(() => {
-      const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.map((r) => r.slice());
+      const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
       const party = partiesRows.find((p) => String(p[1] || "").trim().toLowerCase() === cleanSheetName.toLowerCase());
-      if (!party) return JSON.stringify("Error - Sheet not found.");
+      if (!party) return JSON.stringify("Error - Record not found.");
       if (!canCallerAccessRecord(String(party[2] || "").trim(), session.email)) {
-        return JSON.stringify("Error - Unauthorized to close this sheet.");
+        return JSON.stringify("Error - Unauthorized to close this record.");
       }
 
+      const pc = backendServices.partyCols(party);
+      if (!party[pc.closedDate] || String(party[pc.closureApproved]).toUpperCase() === "TRUE") {
+        return JSON.stringify({ message: "Error - No pending closure to approve." });
+      }
       const dateObj = new Date(closedDate);
+      if (!closedDate || !Number.isFinite(dateObj.getTime()) || isFutureDateStringIST(closedDate)) {
+        return JSON.stringify({ message: "Error - Enter a valid closure date." });
+      }
+      const partyMonths = backendServices.getPartyLedgerRows(party[0]);
+      let lastIntMonthIdx = -1;
+      let ledgerYear = Number((partyMonths[0] && partyMonths[0][1]) || new Date().getFullYear());
+      partyMonths.forEach((lr) => {
+        const mIdx = monthNames.findIndex((m) => m.toLowerCase() === String(lr[2] || "").trim().toLowerCase());
+        const hasInt = (lr[3] !== "" && lr[3] !== null && lr[3] !== undefined) ||
+          (lr[4] !== "" && lr[4] !== null && lr[4] !== undefined) ||
+          (lr[5] !== "" && lr[5] !== null && lr[5] !== undefined);
+        if (mIdx >= 0 && hasInt && mIdx > lastIntMonthIdx) lastIntMonthIdx = mIdx;
+      });
+      if (lastIntMonthIdx >= 0 && Number.isFinite(ledgerYear)) {
+        const lastDay = new Date(ledgerYear, lastIntMonthIdx + 1, 0).getDate();
+        const maxAllowedIso = `${ledgerYear}-${String(lastIntMonthIdx + 1).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+        const pickedIso = /^\d{4}-\d{2}-\d{2}$/.test(String(closedDate).trim())
+          ? String(closedDate).trim()
+          : Utilities.formatDate(dateObj, "Asia/Kolkata", "yyyy-MM-dd");
+        if (pickedIso > maxAllowedIso) {
+          return JSON.stringify({
+            message: `Error - Interest closure date cannot be after ${monthNames[lastIntMonthIdx]} ${ledgerYear} because there are no interest details after that month.`
+          });
+        }
+      }
       const formattedDate = new Intl.DateTimeFormat("en-US", {
         month: "short",
         day: "numeric",
         year: "numeric",
       }).format(dateObj);
 
-      party[10] = formattedDate;
-      party[11] = "TRUE";
-      writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
+      const hasChit = backendServices.partyHasChitDetails(party, backendServices.getPartyLedgerRows(party[0]));
+      party[pc.closedDate] = formattedDate;
+      party[pc.closureApproved] = "TRUE";
+      if (!hasChit) {
+        party[pc.status] = "Closed";
+        if (!/^closed /i.test(party[1])) party[1] = "Closed " + party[1];
+      }
+      backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
+      backendServices.enqueueAsyncAppDetailNotification({ type: "financeClosureReport", partyId: party[0] });
 
-      return JSON.stringify({
-        message: "Success - Approve successful",
-        sheetName: sendInterestProfitMail(party[1]),
-      });
+      return JSON.stringify({ message: "Success - Approve successful", sheetName: party[1], interestOnlyApproved: hasChit });
     });
   } catch (e) {
-    return JSON.stringify("Error - The following error occurred when approving the sheet: " + e);
+    return JSON.stringify("Error - The following error occurred when approving the record: " + e);
   }
 }
 
@@ -7183,39 +8925,49 @@ function getAllActiveChitsDetails(authToken) {
   const targetEmail = session.email;
   const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
   const cacheKey = !isPrivileged ? `allActiveChitsDetails_${targetEmail}` : "allActiveChitsDetails";
-  return getOrComputeSummary(cacheKey, () => computeAllActiveChitsDetails(targetEmail));
+  return getOrComputeSummary_(cacheKey, () => backendServices.computeAllActiveChitsDetails(targetEmail));
 }
 
 /**
 * Computes active chit metadata and ending dates scoped to targetEmail.
 */
-function computeAllActiveChitsDetails(clientEmail) {
+backendServices.computeAllActiveChitsDetails = function computeAllActiveChitsDetails(clientEmail) {
   const targetEmail = String(
   clientEmail ||
-  getLoggedInUserEmail() ||
+  backendServices.getLoggedInUserEmail() ||
   PropertiesService.getUserProperties().getProperty("activeUserEmail") ||
   ""
   ).trim().toLowerCase();
-  const isPrivileged = isPrivilegedUserRole(targetEmail);
+  const isPrivileged = backendServices.isPrivilegedUserRole(targetEmail);
   const isUser = !isPrivileged;
   const targetRow = date.getMonth() + 3;
-  const usersSheetValues = getAllUserNameEmailPairs();
+  const usersSheetValues = backendServices.getAllUserNameEmailPairs();
   const activeChits = [];
 
-  const ovRows = readDecryptedFinTab_(FIN_TABS.CHIT).rows;
-  readDecryptedFinTab_(FIN_TABS.PARTIES).rows
-  .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
+  const ovRows = backendServices.readDecryptedFinTab(FIN_TABS.CHIT).rows;
+  const targetMonthName = monthNames[date.getMonth()];
+  backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows
+  .filter((p) => !backendServices.isClosedFinanceParty(p))
   .forEach((p) => {
-    const { grid: block } = buildVirtualPartyGrid_(p);
-    const row1 = block[0];
-    const targetRowValues = block[targetRow - 1];
+    const { grid: block } = backendServices.buildVirtualPartyGrid(p);
+    const row1 = block[0] || [];
+    let targetRowValues = block[targetRow - 1];
+    for (let r = 2; r < block.length; r++) {
+      if (String(block[r][0] || "").trim().toLowerCase() === targetMonthName) {
+        targetRowValues = block[r];
+        break;
+      }
+    }
+    if (!targetRowValues) return;
 
     const ownerEmail = row1[1];
-    if (isUser && ownerEmail !== getLoggedInUserEmail()) return;
+    if (isUser && ownerEmail !== targetEmail) return;
 
     const chitTermThisMonth = Number(targetRowValues[7]) || 0;
     if (chitTermThisMonth > 0) {
-      const remainingTerms = 20 - chitTermThisMonth;
+      const pc = backendServices.partyCols(p);
+      const totalTerms = Math.max(1, Number(pc.totalChitTerms >= 0 ? p[pc.totalChitTerms] : 20) || 20);
+      const remainingTerms = totalTerms - chitTermThisMonth;
       const userRow = usersSheetValues.find((row) => row[1] === ownerEmail);
       const ownerName = userRow ? userRow[0] : ownerEmail;
 
@@ -7250,6 +9002,7 @@ function computeAllActiveChitsDetails(clientEmail) {
         chitValue: chitValue,
         endingMonthYear: endingMonthYear,
         currentTerm: chitTermThisMonth,
+        totalTerms: totalTerms,
         remainingTerms: remainingTerms,
         endsThisYear: endsThisYear,
         endsSooner: endsSooner,
@@ -7259,7 +9012,7 @@ function computeAllActiveChitsDetails(clientEmail) {
   });
 
   return JSON.stringify(activeChits);
-}
+};
 
 /**
 * Deletes an authorized finance sheet permanently and sends an audit snapshot to management group.
@@ -7269,16 +9022,16 @@ function deleteFinanceSheet(sheetName, authToken) {
     const session = requireAuthSession(authToken);
     if (!session) return "Error - Unauthorized: Valid session required.";
     if (!sheetName || typeof sheetName !== "string") {
-      return "Error - Invalid sheet name provided.";
+      return "Error - Invalid record name provided.";
     }
     const cleanSheetName = sheetName.trim();
     const cleanLower = cleanSheetName.toLowerCase();
     if (SYSTEM_SHEET_NAMES.includes(cleanLower) || ["parties", "monthlyledger", "chitoverview", "nonauctionchits"].includes(cleanLower)) {
-      return "Error - Protected or system sheet cannot be deleted.";
+      return "Error - Protected or system record cannot be deleted.";
     }
 
     return withScriptLock(() => {
-      const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.map((r) => r.slice());
+      const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
       const pIdx = partiesRows.findIndex((p) => String(p[1] || "").trim().toLowerCase() === cleanLower);
       if (pIdx === -1) {
         return "Error - Sheet '" + cleanSheetName + "' not found.";
@@ -7286,7 +9039,7 @@ function deleteFinanceSheet(sheetName, authToken) {
       const party = partiesRows[pIdx];
       const ownerRaw = String(party[2] || "").trim();
       if (!canCallerAccessRecord(ownerRaw, session.email)) {
-        return "Error - Unauthorized: You do not have permission to delete this sheet.";
+        return "Error - Unauthorized: You do not have permission to delete this record.";
       }
 
       let tableHtml = "";
@@ -7295,7 +9048,7 @@ function deleteFinanceSheet(sheetName, authToken) {
       let colCount = 0;
 
       try {
-        const { grid } = buildVirtualPartyGrid_(party);
+        const { grid } = backendServices.buildVirtualPartyGrid(party);
         const displayValues = grid;
         rowCount = displayValues.length;
         colCount = rowCount > 0 ? displayValues[0].length : 0;
@@ -7339,7 +9092,7 @@ function deleteFinanceSheet(sheetName, authToken) {
                 <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: #0f172a;">Complete Sheet Data</h3>
               </div>
               <div style="overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); max-width: 100%;">
-                <table style="width: 100%; border-collapse: collapse; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; min-width: 500px;">
+                <table style="width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; min-width: 500px;">
                   <thead><tr>${headerRowHtml}</tr></thead>
                   <tbody>${bodyRowsHtml}</tbody>
                 </table>
@@ -7353,21 +9106,46 @@ function deleteFinanceSheet(sheetName, authToken) {
 
       const partyId = String(party[0]);
       partiesRows.splice(pIdx, 1);
-      writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
+      backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
 
-      const remainingLedger = readDecryptedFinTab_(FIN_TABS.LEDGER).rows.filter((lr) => String(lr[0]) !== partyId);
-      writeFinTabRows_(FIN_TABS.LEDGER, remainingLedger);
+      const remainingLedger = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows.filter((lr) => String(lr[0]) !== partyId);
+      backendServices.writeFinTabRows(FIN_TABS.LEDGER, remainingLedger);
 
-      const remainingChit = readDecryptedFinTab_(FIN_TABS.CHIT).rows.filter((cr) => String(cr[0]) !== partyId && String(cr[1] || "").trim().toLowerCase() !== cleanLower);
-      writeFinTabRows_(FIN_TABS.CHIT, remainingChit);
+      if (String(party[7] || "").toUpperCase() === "FALSE") {
+        const ppc = backendServices.partyCols(party);
+        const delNaId = ppc.nonAuctionId >= 0 ? String(party[ppc.nonAuctionId] || "").trim() : "";
+        const delOrg = backendServices.normalizeOrganiserName(party[1]);
+        const stillUsed = partiesRows.some((op) => {
+          if (String(op[7] || "").toUpperCase() !== "FALSE") return false;
+          const opc = backendServices.partyCols(op);
+          const opNaId = opc.nonAuctionId >= 0 ? String(op[opc.nonAuctionId] || "").trim() : "";
+          return delNaId ? (opNaId === delNaId) : (backendServices.normalizeOrganiserName(op[1]) === delOrg);
+        });
+        if (!stillUsed) {
+          const naTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
+          const retainedNa = naTab.rows.filter((nr) => {
+            const nc = backendServices.nonAucCols(nr, naTab.headers);
+            if (delNaId && nc.id >= 0 && String(nr[nc.id] || "").trim()) {
+              return String(nr[nc.id] || "").trim() !== delNaId;
+            }
+            return backendServices.normalizeOrganiserName(nr[nc.organiser]) !== delOrg;
+          });
+          if (retainedNa.length !== naTab.rows.length) {
+            backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, retainedNa);
+          }
+        }
+      }
+
+      const remainingChit = backendServices.readDecryptedFinTab(FIN_TABS.CHIT).rows.filter((cr) => String(cr[0]) !== partyId && String(cr[1] || "").trim().toLowerCase() !== cleanLower);
+      backendServices.writeFinTabRows(FIN_TABS.CHIT, remainingChit);
 
       const senderEmail = session.email;
-      const senderName = session.name || getUserNameByEmail(senderEmail) || "User";
+      const senderName = session.name || backendServices.getUserNameByEmail(senderEmail) || "User";
       const formattedDate = formatDateIST(new Date(), "MMM d, yyyy h:mm a");
 
       const emailSubject = "Finance Sheet Deleted Alert";
       const emailBody = `
-        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; color: #1e293b;">
+        <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 16px; border-bottom: 2px solid #ef4444; padding-bottom: 12px;">
             <h2 style="margin: 0; color: #ef4444; font-size: 18px; font-weight: 700;">Finance Sheet Deleted &bull; Complete Audit Backup</h2>
           </div>
@@ -7391,24 +9169,21 @@ function deleteFinanceSheet(sheetName, authToken) {
             </table>
           </div>
           ${tableHtml}
-          <p style="font-size: 12px; color: #94a3b8; margin-top: 24px; border-top: 1px solid #f1f5f9; padding-top: 12px;">
-            This is an automated security audit notification generated by ${escapeHtml(getDynamicAppTitle())}.
-          </p>
         </div>
       `;
 
       try {
         const ownerIdentifier = String(party[2] || "").trim() || senderEmail;
-        const recip = resolveProfitMailRecipients_(ownerIdentifier);
+        const recip = backendServices.resolveProfitMailRecipients(ownerIdentifier);
         if (recip && recip.to) {
-          sendMailAsync_(emailSubject, recip.to, emailBody, recip.cc, recip.cc ? null : false, recip.replyTo, { consentTargetEmail: ownerIdentifier, forceReplyToGroup: true });
+          backendServices.sendMailAsync(emailSubject, recip.to, emailBody, recip.cc, recip.cc ? null : false, recip.replyTo, { explicitRecipients: true, replyToAccount: ownerIdentifier });
         }
       } catch (mailErr) {}
 
-      return "Success - Sheet '" + cleanSheetName + "' was deleted successfully.";
+      return "Success - Record '" + cleanSheetName + "' was deleted successfully.";
     });
   } catch (err) {
-    return "Error - Failed to delete sheet: " + (err.message || err);
+    return "Error - Failed to delete record: " + (err.message || err);
   }
 }
 
@@ -7436,8 +9211,8 @@ function getGoldCandidateWorkbooks() {
   };
 
   try {
-    tryOpenUrl(getDynamicGoldTransactionsSpreadsheetUrl());
-    tryOpenUrl(getDynamicGoldSpreadsheetUrl());
+    tryOpenUrl(backendServices.getDynamicGoldTransactionsSpreadsheetUrl());
+    tryOpenUrl(backendServices.getDynamicGoldSpreadsheetUrl());
     const props = PropertiesService.getScriptProperties();
     ["GOLD_TRANSACTIONS_SPREADSHEET_URL", "GOLD_SPREADSHEET_URL", "LIVE_GOLD_SPREADSHEET_URL"].forEach((k) => {
       tryOpenUrl(props.getProperty(k));
@@ -7445,8 +9220,8 @@ function getGoldCandidateWorkbooks() {
   } catch (eCfg) {}
 
   try { addWb(SpreadsheetApp.getActiveSpreadsheet()); } catch (eAct) {}
-  try { addWb(getSpreadsheet()); } catch (eFin) {}
-  try { addWb(getUsersWorkbook()); } catch (eUsr) {}
+  try { addWb(backendServices.getSpreadsheet()); } catch (eFin) {}
+  try { addWb(backendServices.getUsersWorkbook()); } catch (eUsr) {}
 
   const driveGoldWb = openWorkbookViaCacheOrDrive(
   "wb_url_gold",
@@ -7471,22 +9246,22 @@ function getGoldCandidateWorkbooks() {
 /**
 * Returns the Gold, Silver, and GMP tracking spreadsheet.
 */
-function getGoldWorkbook() {
-  if (_cache.goldWorkbook) return _cache.goldWorkbook;
+backendServices.getGoldWorkbook = function getGoldWorkbook() {
+  if (executionCache.goldWorkbook) return executionCache.goldWorkbook;
   try {
-    const goldUrl = getDynamicGoldSpreadsheetUrl() || getDynamicGoldTransactionsSpreadsheetUrl() || PropertiesService.getScriptProperties().getProperty("GOLD_SPREADSHEET_URL");
-    if (goldUrl && String(goldUrl).trim()) return (_cache.goldWorkbook = SpreadsheetApp.openByUrl(String(goldUrl).trim()));
+    const goldUrl = backendServices.getDynamicGoldSpreadsheetUrl() || backendServices.getDynamicGoldTransactionsSpreadsheetUrl() || PropertiesService.getScriptProperties().getProperty("GOLD_SPREADSHEET_URL");
+    if (goldUrl && String(goldUrl).trim()) return (executionCache.goldWorkbook = SpreadsheetApp.openByUrl(String(goldUrl).trim()));
   } catch (e) {}
   const driveGoldWb = openWorkbookViaCacheOrDrive("wb_url_gold", ["FTH - Gold, Silver & GMP", "FTH - Gold & Silver", "FTH - Gold", "FM - Gold & Silver", "FM - Gold"], null);
-  if (driveGoldWb) return (_cache.goldWorkbook = driveGoldWb);
+  if (driveGoldWb) return (executionCache.goldWorkbook = driveGoldWb);
   throw new Error("Unable to open Gold & Silver workbook");
-}
+};
 
 /**
 * Returns the Gold Transactions sheet prioritizing the App Details / App Data workbook first.
 */
-function getGoldSheet() {
-  if (_cache.goldSheet) return _cache.goldSheet;
+backendServices.getGoldSheet = function getGoldSheet() {
+  if (executionCache.goldSheet) return executionCache.goldSheet;
   try {
     const cachedLoc = CacheService.getScriptCache().get("gold_sheet_loc");
     if (cachedLoc) {
@@ -7494,7 +9269,7 @@ function getGoldSheet() {
       if (parsed && parsed.url && parsed.sheetName) {
         const wb = SpreadsheetApp.openByUrl(parsed.url);
         const sh = wb ? wb.getSheetByName(parsed.sheetName) : null;
-        if (sh && sh.getLastRow() > 1) return (_cache.goldSheet = sh);
+        if (sh && sh.getLastRow() > 1) return (executionCache.goldSheet = sh);
       }
     }
   } catch (eCache) {}
@@ -7510,9 +9285,9 @@ function getGoldSheet() {
     if (u) seenUrls.add(u);
     workbooks.push(wb);
   };
-  try { pushWb(getAppDetailsWorkbook()); } catch (e0) {}
-  try { pushWb(getBaseAppDataWorkbook()); } catch (e1) {}
-  try { pushWb(getUsersWorkbook()); } catch (e2) {}
+  try { pushWb(backendServices.getAppDetailsWorkbook()); } catch (e0) {}
+  try { pushWb(backendServices.getBaseAppDataWorkbook()); } catch (e1) {}
+  try { pushWb(backendServices.getUsersWorkbook()); } catch (e2) {}
   try { getGoldCandidateWorkbooks().forEach(pushWb); } catch (e3) {}
   let emptyMatch = null;
   const cacheGoldLoc = (wb, sh) => {
@@ -7527,7 +9302,7 @@ function getGoldSheet() {
     if (matched && isGoldTransactionsCandidateSheet(matched)) {
       if (matched.getLastRow() > 1) {
         cacheGoldLoc(wb, matched);
-        return (_cache.goldSheet = matched);
+        return (executionCache.goldSheet = matched);
       }
       if (!emptyMatch) emptyMatch = matched;
     }
@@ -7538,44 +9313,46 @@ function getGoldSheet() {
       if ((n.includes("gold") || n.includes("trans")) && isGoldTransactionsCandidateSheet(sh)) {
         if (sh.getLastRow() > 1) {
           cacheGoldLoc(wb, sh);
-          return (_cache.goldSheet = sh);
+          return (executionCache.goldSheet = sh);
         }
         if (!emptyMatch) emptyMatch = sh;
       }
     }
   }
 
-  _cache.goldSheet = emptyMatch;
+  executionCache.goldSheet = emptyMatch;
   return emptyMatch;
-}
+};
 
 const CEREMONIAL_SHEET_NAME = "Transactions";
 
 /**
 * Returns the workbook hosting encrypted ceremonial contribution records.
 */
-function getEventWorkbook() {
-  if (_cache.ceremonialWorkbook) return _cache.ceremonialWorkbook;
+backendServices.getEventWorkbook = function getEventWorkbook() {
+  if (executionCache.ceremonialWorkbook) return executionCache.ceremonialWorkbook;
   try {
-    const url = String(getDynamicAppDataSpreadsheetUrl() || "").trim();
+    const url = String(backendServices.getDynamicAppDataSpreadsheetUrl() || "").trim();
     if (url && !url.includes("PASTE_")) {
-      return (_cache.ceremonialWorkbook = SpreadsheetApp.openByUrl(url));
+      return (executionCache.ceremonialWorkbook = SpreadsheetApp.openByUrl(url));
     }
   } catch (e) {}
   const driveCeremonyWb = openWorkbookViaCacheOrDrive("wb_url_ceremony", ["FTH - Event", "FTH - Events", "FM - Event", "FTH - Ceremony", "FTH - Ceremonial", "FM - Ceremony"], null);
-  if (driveCeremonyWb) return (_cache.ceremonialWorkbook = driveCeremonyWb);
-  return (_cache.ceremonialWorkbook = getBaseAppDataWorkbook());
-}
+  if (driveCeremonyWb) return (executionCache.ceremonialWorkbook = driveCeremonyWb);
+  return (executionCache.ceremonialWorkbook = backendServices.getBaseAppDataWorkbook());
+};
 
 /**
 * Returns or initializes the Ceremonial Contributions sheet.
 */
-function getEventSheet() {
-  if (_cache.ceremonialSheet) return _cache.ceremonialSheet;
+backendServices.getEventSheet = function getEventSheet(createIfMissing = true) {
+  if (executionCache.ceremonialSheet) return executionCache.ceremonialSheet;
 
-  const workbook = getEventWorkbook();
+  const workbook = backendServices.getEventWorkbook();
   const configuredEventName = getConfiguredAppSheetName("ceremony", "Event");
-  let sheet = workbook.getSheetByName(configuredEventName) || workbook.getSheetByName("Event") || workbook.getSheetByName("Events") || workbook.insertSheet(configuredEventName);
+  let sheet = workbook.getSheetByName(configuredEventName) || workbook.getSheetByName("Event") || workbook.getSheetByName("Events");
+  if (!createIfMissing) return sheet;
+  if (!sheet) sheet = workbook.insertSheet(configuredEventName);
 
   if (sheet.getLastRow() === 0) {
     sheet.getRange(1, 1, 1, 7).setValues([
@@ -7591,9 +9368,9 @@ function getEventSheet() {
     ]);
   }
 
-  _cache.ceremonialSheet = sheet;
+  executionCache.ceremonialSheet = sheet;
   return sheet;
-}
+};
 
 /**
 * Resolves dynamic column indices for the Ceremonial Contributions sheet.
@@ -7694,15 +9471,15 @@ function normalizeEventType(val) {
 /**
 * Collects unique decrypted values for a ceremonial field across all ceremonial sheets for targetEmail.
 */
-function computeEventUniqueOptions(targetEmail, fieldType) {
+backendServices.computeEventUniqueOptions = function computeEventUniqueOptions(targetEmail, fieldType) {
   const cleanEmail = extractCleanEmail(targetEmail);
   if (!cleanEmail) return JSON.stringify([]);
-  return getOrComputeSummary("eventOpts_" + fieldType + "_" + cleanEmail, () => {
+  return getOrComputeSummary_("eventOpts_" + fieldType + "_" + cleanEmail, () => {
     const names = new Set();
     const isToWhom = fieldType === "toWhom";
 
     try {
-      const contributions = JSON.parse(computeEventContributions(cleanEmail));
+      const contributions = JSON.parse(backendServices.computeEventContributions(cleanEmail));
       (contributions || []).forEach((row) => {
         const val = String((isToWhom ? row.toWhom : row.ceremonyName) || "").trim();
         if (val && val !== "-" && val.toLowerCase() !== "null" && val.toLowerCase() !== "undefined") {
@@ -7712,9 +9489,9 @@ function computeEventUniqueOptions(targetEmail, fieldType) {
     } catch (err) {}
 
   try {
-    const workbook = getEventWorkbook();
+    const workbook = backendServices.getEventWorkbook();
     if (workbook) {
-      const primarySheet = getEventSheet();
+      const primarySheet = backendServices.getEventSheet();
       const sheetsToCheck = [primarySheet];
       workbook.getSheets().forEach((s) => {
         if (s.getId() !== primarySheet.getId() && s.getLastRow() >= 2) {
@@ -7734,9 +9511,9 @@ function computeEventUniqueOptions(targetEmail, fieldType) {
 
         values.forEach((row) => {
           const rawCol3 = (row[2] !== undefined && row[2] !== null) ? String(row[2]).trim() : "";
-          const emailCol3 = extractCleanEmail(decryptValue(rawCol3).trim()) || extractCleanEmail(rawCol3);
+          const emailCol3 = extractCleanEmail(backendServices.decryptValue(rawCol3).trim()) || extractCleanEmail(rawCol3);
           const rawColMap = (row[emailIdx] !== undefined && row[emailIdx] !== null) ? String(row[emailIdx]).trim() : "";
-          const emailColMap = extractCleanEmail(decryptValue(rawColMap).trim()) || extractCleanEmail(rawColMap);
+          const emailColMap = extractCleanEmail(backendServices.decryptValue(rawColMap).trim()) || extractCleanEmail(rawColMap);
           const rowEmail = emailCol3 || emailColMap;
           if (!rowEmail || rowEmail.toLowerCase() !== cleanEmail.toLowerCase()) return;
 
@@ -7747,7 +9524,7 @@ function computeEventUniqueOptions(targetEmail, fieldType) {
           ).trim();
           if (!rawField) return;
 
-          const decVal = decryptValue(rawField).trim() || (isToWhom ? "" : rawField);
+          const decVal = backendServices.decryptValue(rawField).trim() || (isToWhom ? "" : rawField);
           if (decVal && decVal !== "-" && decVal.toLowerCase() !== "null" && decVal.toLowerCase() !== "undefined") {
             names.add(decVal);
           }
@@ -7758,7 +9535,7 @@ function computeEventUniqueOptions(targetEmail, fieldType) {
 
   return JSON.stringify(Array.from(names).sort((a, b) => a.localeCompare(b)));
   });
-}
+};
 
 /**
 * Returns unique recipient ("To Whom") names from ceremonial contributions for the authenticated user.
@@ -7766,15 +9543,15 @@ function computeEventUniqueOptions(targetEmail, fieldType) {
 function getEventToWhomOptions(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify([]);
-  return computeEventToWhomOptions(session.email);
+  return backendServices.computeEventToWhomOptions(session.email);
 }
 
 /**
 * Computes unique ceremonial recipient names for a given user email.
 */
-function computeEventToWhomOptions(targetEmail) {
-  return computeEventUniqueOptions(targetEmail, "toWhom");
-}
+backendServices.computeEventToWhomOptions = function computeEventToWhomOptions(targetEmail) {
+  return backendServices.computeEventUniqueOptions(targetEmail, "toWhom");
+};
 
 /**
 * Returns unique ceremony names from ceremonial contributions for the authenticated user.
@@ -7782,15 +9559,15 @@ function computeEventToWhomOptions(targetEmail) {
 function getEventNameOptions(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify([]);
-  return computeEventNameOptions(session.email);
+  return backendServices.computeEventNameOptions(session.email);
 }
 
 /**
 * Computes unique ceremony names for a given user email.
 */
-function computeEventNameOptions(targetEmail) {
-  return computeEventUniqueOptions(targetEmail, "ceremonyName");
-}
+backendServices.computeEventNameOptions = function computeEventNameOptions(targetEmail) {
+  return backendServices.computeEventUniqueOptions(targetEmail, "ceremonyName");
+};
 
 /**
 * Returns ceremonial contributions strictly scoped to the authenticated session user (supports server-side pagination).
@@ -7798,7 +9575,7 @@ function computeEventNameOptions(targetEmail) {
 function getEventContributions(authToken, options) {
   const session = requireAuthSession(authToken);
   if (!session) return options ? JSON.stringify({ rows: [], page: 1, pageSize: 10, totalCount: 0, totalPages: 0 }) : JSON.stringify([]);
-  const fullJson = getOrComputeSummary("ceremonialList_" + session.email, () => computeEventContributions(session.email));
+  const fullJson = getOrComputeSummary_("ceremonialList_" + session.email, () => backendServices.computeEventContributions(session.email), options?.refresh === true);
   if (options && typeof options === "object" && options.page) {
     const allRows = JSON.parse(fullJson || "[]");
     const pageSize = Math.max(1, Math.min(50, Number(options.pageSize) || 10));
@@ -7820,8 +9597,8 @@ function getEventContributions(authToken, options) {
 /**
 * Computes decrypted ceremonial contribution rows for the specified user email.
 */
-function computeEventContributions(targetEmail) {
-  const sheet = getEventSheet();
+backendServices.computeEventContributions = function computeEventContributions(targetEmail) {
+  const sheet = backendServices.getEventSheet();
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return JSON.stringify([]);
 
@@ -7835,33 +9612,33 @@ function computeEventContributions(targetEmail) {
   values.forEach((row, i) => {
     const uniqueId = String(row[colMap.idCol] || `row_${i + 2}`).trim();
     const rawDateVal = row[colMap.dateCol];
-    const dateVal = (rawDateVal instanceof Date) ? rawDateVal : decryptValue(String(rawDateVal || "")).trim();
+    const dateVal = (rawDateVal instanceof Date) ? rawDateVal : backendServices.decryptValue(String(rawDateVal || "")).trim();
 
     const rawCol3 = (row[2] !== undefined && row[2] !== null) ? String(row[2]).trim() : "";
-    const emailCol3 = extractCleanEmail(decryptValue(rawCol3).trim()) || extractCleanEmail(rawCol3);
+    const emailCol3 = extractCleanEmail(backendServices.decryptValue(rawCol3).trim()) || extractCleanEmail(rawCol3);
 
     const rawColMap = (colMap && colMap.emailCol >= 0 && row[colMap.emailCol] !== undefined && row[colMap.emailCol] !== null) ? String(row[colMap.emailCol]).trim() : "";
-    const emailColMap = extractCleanEmail(decryptValue(rawColMap).trim()) || extractCleanEmail(rawColMap);
+    const emailColMap = extractCleanEmail(backendServices.decryptValue(rawColMap).trim()) || extractCleanEmail(rawColMap);
 
     const rowEmail = emailCol3 || emailColMap;
     if (!rowEmail || rowEmail.toLowerCase() !== myEmail.toLowerCase()) return;
 
     const rawToWhom = colMap.toWhomCol >= 0 ? String(row[colMap.toWhomCol] || row[5] || row[4] || "").trim() : "";
-    const toWhomVal = decryptValue(rawToWhom).trim();
+    const toWhomVal = backendServices.decryptValue(rawToWhom).trim();
 
     const rawAmount = colMap.amountCol >= 0 ? String(row[colMap.amountCol] || "").trim() : "";
-    const decAmount = decryptValue(rawAmount);
+    const decAmount = backendServices.decryptValue(rawAmount);
     const amountNum = Number(String(decAmount).replace(/[^0-9.-]+/g, "")) || 0;
     if (!toWhomVal && !amountNum && !dateVal) return;
 
     const rawCeremonyName = colMap.ceremonyNameCol >= 0 ? String(row[colMap.ceremonyNameCol] || row[3] || "").trim() : "";
-    const ceremonyNameVal = decryptValue(rawCeremonyName).trim();
+    const ceremonyNameVal = backendServices.decryptValue(rawCeremonyName).trim();
 
     const rawType = colMap.typeCol >= 0 ? String(row[colMap.typeCol] || "").trim() : "";
-    const decType = decryptValue(rawType).trim();
+    const decType = backendServices.decryptValue(rawType).trim();
     const normType = normalizeEventType(decType);
     const rawDesc = colMap.descCol >= 0 ? String(row[colMap.descCol] || "").trim() : "";
-    const descVal = decryptValue(rawDesc).trim();
+    const descVal = backendServices.decryptValue(rawDesc).trim();
 
     myRows.push({
       uniqueId,
@@ -7877,17 +9654,17 @@ function computeEventContributions(targetEmail) {
   });
 
   return JSON.stringify(myRows);
-}
+};
 
 /**
 * Computes ceremonial received/paid totals for a given user email.
 */
-function computeEventSummary(targetEmail) {
+backendServices.computeEventSummary = function computeEventSummary(targetEmail) {
   const cleanEmail = extractCleanEmail(targetEmail);
   if (!cleanEmail) {
     return JSON.stringify({ totalCeremonyReceived: 0, totalCeremonyPaid: 0, rows: [] });
   }
-  const contributionsJson = computeEventContributions(cleanEmail);
+  const contributionsJson = backendServices.computeEventContributions(cleanEmail);
   let rows = [];
   try {
     rows = JSON.parse(contributionsJson);
@@ -7904,7 +9681,7 @@ function computeEventSummary(targetEmail) {
   });
 
   return JSON.stringify({ totalCeremonyReceived, totalCeremonyPaid, rows });
-}
+};
 
 /**
 * Returns ceremonial summary totals strictly for the authenticated session user.
@@ -7912,7 +9689,7 @@ function computeEventSummary(targetEmail) {
 function getEventSummary(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ totalCeremonyReceived: 0, totalCeremonyPaid: 0, rows: [] });
-  return computeEventSummary(session.email);
+  return backendServices.computeEventSummary(session.email);
 }
 
 /**
@@ -7923,8 +9700,10 @@ function saveEventContribution(data) {
   const session = requireAuthSession(input);
   if (!session) return "Error - Unauthorized: Valid session required.";
 
+  if (!Number.isFinite(Number(input.amount)) || Number(input.amount) < 0) return "Error - Enter a non-negative ceremony amount.";
+
   return withScriptLock(() => {
-    const sheet = getEventSheet();
+    const sheet = backendServices.getEventSheet();
     const colMap = getEventColumnMap(sheet);
     const uniqueId = Utilities.getUuid();
     const myEmail = session.email;
@@ -7933,15 +9712,15 @@ function saveEventContribution(data) {
     const lastCol = Math.max(sheet.getLastColumn(), 8);
     const newRow = new Array(lastCol).fill("");
 
-    const encCeremonyName = encryptValue(sanitizeSheetInput(input.ceremonyName || input.ceremony || ""));
-    const encToWhom = encryptValue(sanitizeSheetInput(input.toWhom || ""));
-    const encType = encryptValue(sanitizeSheetInput(input.type || "Lend"));
-    const encDesc = encryptValue(sanitizeSheetInput(input.description || ""));
-    const encAmount = encryptValue(String(Number(input.amount) || 0));
-    const encEmail = encryptValue(myEmail);
+    const encCeremonyName = backendServices.encryptValue(sanitizeSheetInput(input.ceremonyName || input.ceremony || ""));
+    const encToWhom = backendServices.encryptValue(sanitizeSheetInput(input.toWhom || ""));
+    const encType = backendServices.encryptValue(sanitizeSheetInput(input.type || "Lend"));
+    const encDesc = backendServices.encryptValue(sanitizeSheetInput(input.description || ""));
+    const encAmount = backendServices.encryptValue(String(Number(input.amount) || 0));
+    const encEmail = backendServices.encryptValue(myEmail);
 
     if (colMap.idCol >= 0) newRow[colMap.idCol] = uniqueId;
-    if (colMap.dateCol >= 0) newRow[colMap.dateCol] = encryptValue(Utilities.formatDate(parsedDate, "Asia/Kolkata", "yyyy-MM-dd"));
+    if (colMap.dateCol >= 0) newRow[colMap.dateCol] = backendServices.encryptValue(Utilities.formatDate(parsedDate, "Asia/Kolkata", "yyyy-MM-dd"));
     if (colMap.emailCol >= 0) newRow[colMap.emailCol] = encEmail;
     newRow[2] = encEmail;
     if (colMap.ceremonyNameCol >= 0) newRow[colMap.ceremonyNameCol] = encCeremonyName;
@@ -7952,7 +9731,7 @@ function saveEventContribution(data) {
 
     sheet.insertRowBefore(2);
     sheet.getRange(2, 1, 1, newRow.length).setValues([newRow]);
-    invalidateSummaryCache();
+    invalidateSummaryCache_();
     return "Success - Contribution added";
   });
 }
@@ -7965,8 +9744,10 @@ function updateEventContribution(data) {
   const session = requireAuthSession(input);
   if (!session) return "Error - Unauthorized: Valid session required.";
 
+  if (!Number.isFinite(Number(input.amount)) || Number(input.amount) < 0) return "Error - Enter a non-negative ceremony amount.";
+
   return withScriptLock(() => {
-    const sheet = getEventSheet();
+    const sheet = backendServices.getEventSheet();
     const lastRow = sheet.getLastRow();
     if (lastRow < 2) return "Error - Contribution not found";
 
@@ -7992,7 +9773,7 @@ function updateEventContribution(data) {
     ? sheetRow[2]
     : (colMap.emailCol >= 0 ? sheetRow[colMap.emailCol] : "")
     ).trim();
-    const rowEmail = extractCleanEmail(decryptValue(rawEmail));
+    const rowEmail = extractCleanEmail(backendServices.decryptValue(rawEmail));
     if (!rowEmail || rowEmail !== myEmail) {
       return "Error - Not authorized to edit this entry";
     }
@@ -8001,19 +9782,19 @@ function updateEventContribution(data) {
     while (updatedRow.length < maxCol) updatedRow.push("");
 
     if (colMap.idCol >= 0) updatedRow[colMap.idCol] = input.uniqueId;
-    if (colMap.dateCol >= 0 && input.date) updatedRow[colMap.dateCol] = encryptValue(Utilities.formatDate(new Date(Date.parse(input.date)), "Asia/Kolkata", "yyyy-MM-dd"));
+    if (colMap.dateCol >= 0 && input.date) updatedRow[colMap.dateCol] = backendServices.encryptValue(Utilities.formatDate(new Date(Date.parse(input.date)), "Asia/Kolkata", "yyyy-MM-dd"));
     if (colMap.ceremonyNameCol >= 0 && ("ceremonyName" in input || "ceremony" in input)) {
-      updatedRow[colMap.ceremonyNameCol] = encryptValue(sanitizeSheetInput(input.ceremonyName || input.ceremony || ""));
+      updatedRow[colMap.ceremonyNameCol] = backendServices.encryptValue(sanitizeSheetInput(input.ceremonyName || input.ceremony || ""));
     }
-    if (colMap.toWhomCol >= 0 && "toWhom" in input) updatedRow[colMap.toWhomCol] = encryptValue(sanitizeSheetInput(input.toWhom || ""));
-    if (colMap.typeCol >= 0 && "type" in input) updatedRow[colMap.typeCol] = encryptValue(sanitizeSheetInput(input.type || "Lend"));
-    if (colMap.descCol >= 0 && "description" in input) updatedRow[colMap.descCol] = encryptValue(sanitizeSheetInput(input.description || ""));
-    if (colMap.amountCol >= 0 && "amount" in input) updatedRow[colMap.amountCol] = encryptValue(String(Number(input.amount) || 0));
-    if (colMap.emailCol >= 0) updatedRow[colMap.emailCol] = encryptValue(rowEmail);
-    updatedRow[2] = encryptValue(rowEmail);
+    if (colMap.toWhomCol >= 0 && "toWhom" in input) updatedRow[colMap.toWhomCol] = backendServices.encryptValue(sanitizeSheetInput(input.toWhom || ""));
+    if (colMap.typeCol >= 0 && "type" in input) updatedRow[colMap.typeCol] = backendServices.encryptValue(sanitizeSheetInput(input.type || "Lend"));
+    if (colMap.descCol >= 0 && "description" in input) updatedRow[colMap.descCol] = backendServices.encryptValue(sanitizeSheetInput(input.description || ""));
+    if (colMap.amountCol >= 0 && "amount" in input) updatedRow[colMap.amountCol] = backendServices.encryptValue(String(Number(input.amount) || 0));
+    if (colMap.emailCol >= 0) updatedRow[colMap.emailCol] = backendServices.encryptValue(rowEmail);
+    updatedRow[2] = backendServices.encryptValue(rowEmail);
 
     sheet.getRange(rowIndex + 2, 1, 1, updatedRow.length).setValues([updatedRow]);
-    invalidateSummaryCache();
+    invalidateSummaryCache_();
     return "Success - Contribution updated";
   });
 }
@@ -8026,7 +9807,7 @@ function deleteEventContribution(uniqueId, authToken) {
   if (!session) return "Error - Unauthorized: Valid session required.";
   try {
     return withScriptLock(() => {
-      const sheet = getEventSheet();
+      const sheet = backendServices.getEventSheet();
       const lastRow = sheet.getLastRow();
       if (lastRow < 2) return "Error - Contribution not found";
 
@@ -8052,7 +9833,7 @@ function deleteEventContribution(uniqueId, authToken) {
       ? values[rowIndex][2]
       : (colMap.emailCol >= 0 ? values[rowIndex][colMap.emailCol] : "")
       ).trim();
-      const rowEmail = extractCleanEmail(decryptValue(rawEmail));
+      const rowEmail = extractCleanEmail(backendServices.decryptValue(rawEmail));
       if (!rowEmail || rowEmail !== myEmail) {
         return "Error - Not authorized to delete this entry";
       }
@@ -8062,7 +9843,7 @@ function deleteEventContribution(uniqueId, authToken) {
         sheet.insertRowAfter(sheet.getMaxRows());
       }
       sheet.deleteRow(rowIndex + 2);
-      invalidateSummaryCache();
+      invalidateSummaryCache_();
       return "Success - Contribution deleted";
     });
   } catch (e) {
@@ -8071,8 +9852,45 @@ function deleteEventContribution(uniqueId, authToken) {
 }
 
 /**
-* Inserts a new gold transaction entry scoped by authenticated user permissions.
+* Resolves physical Gold columns for the seven-column and Description layouts.
 */
+backendServices.getGoldTransactionColumns = function getGoldTransactionColumns(headers = []) {
+  const description = headers.findIndex(header => String(header || "").trim().toLowerCase() === "description");
+  const offset = description === 4 ? 1 : 0;
+  return { description, carat: 4 + offset, gram: 5 + offset, price: 6 + offset };
+};
+
+backendServices.readGoldTransactionNumber = function readGoldTransactionNumber(row, column) {
+  const value = String(row[column] ?? "");
+  return Number(String(backendServices.decryptValue(value) || value).replace(/[^0-9.-]+/g, "")) || 0;
+};
+
+backendServices.buildGoldTransactionRow = function buildGoldTransactionRow(sheet, headers, previousRow, id, date, owner, data) {
+  let columns = backendServices.getGoldTransactionColumns(headers);
+  const rawDescription = String(data.golddescription || "").trim();
+  if (rawDescription.length > 500) throw new Error("Keep the description to 500 characters or fewer.");
+  const description = sanitizeSheetInput(rawDescription);
+  const row = previousRow.slice();
+  if (columns.description < 0 && description) {
+    sheet.insertColumnAfter(4);
+    sheet.getRange(1, 5).setValue("Description");
+    row.splice(4, 0, "");
+    columns = backendServices.getGoldTransactionColumns(["", "", "", "", "Description"]);
+  }
+  row[0] = backendServices.encryptValue(id);
+  row[1] = backendServices.encryptValue(date);
+  row[2] = backendServices.encryptValue(sanitizeSheetInput(data.type));
+  row[3] = backendServices.encryptValue(sanitizeSheetInput(owner));
+  row[columns.carat] = backendServices.encryptValue(sanitizeSheetInput(data.carat));
+  row[columns.gram] = backendServices.encryptValue(String(Number(data.gram) || 0));
+  row[columns.price] = backendServices.encryptValue(String(Number(data.price) || 0));
+  if (columns.description >= 0 && data.golddescription !== undefined) {
+    row[columns.description] = description ? backendServices.encryptValue(description) : "";
+  }
+  return row;
+};
+
+/** Saves a gold transaction in the authorized ledger. */
 function submitGoldData(data) {
   const newSheetData = JSON.parse(data);
   const session = requireAuthSession(newSheetData);
@@ -8082,23 +9900,16 @@ function submitGoldData(data) {
     return withScriptLock(() => {
       const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
       const ownerVal = isPrivileged ? sanitizeSheetInput(newSheetData.goldowner || session.email) : session.email;
-      getGoldSheet().insertRowBefore(2);
-      const formattedDate = Utilities.formatDate(new Date(newSheetData.golddate), tz, "MM/dd/yyyy");
+      const goldSheet = backendServices.getGoldSheet();
+      const headers = goldSheet.getRange(1, 1, 1, Math.max(goldSheet.getLastColumn(), 7)).getValues()[0];
+      const formattedDate = Utilities.formatDate(new Date(newSheetData.golddate), tz, "MMM dd, yyyy");
       const uniqueId = Utilities.getUuid();
 
-      const rowValues = [[
-          encryptValue(uniqueId),
-          encryptValue(formattedDate),
-          encryptValue(sanitizeSheetInput(newSheetData.type)),
-          encryptValue(ownerVal),
-          encryptValue(sanitizeSheetInput(newSheetData.carat)),
-          encryptValue(String(Number(newSheetData.gram) || 0)),
-          encryptValue(String(Number(newSheetData.price) || 0)),
-      ]];
+      const row = backendServices.buildGoldTransactionRow(goldSheet, headers, headers.map(() => ""), uniqueId, formattedDate, ownerVal, newSheetData);
+      goldSheet.insertRowBefore(2);
+      goldSheet.getRange(2, 1, 1, row.length).setValues([row]);
 
-      getGoldSheet().getRange(2, 1, 1, rowValues[0].length).setValues(rowValues);
-
-      invalidateSummaryCache();
+      invalidateSummaryCache_();
       return "Success - Data inserted successfully";
     });
   } catch (e) {
@@ -8114,17 +9925,17 @@ function deleteTransaction(uniqueId, authToken) {
   if (!session) return "Error - Unauthorized: Valid session required.";
 
   return withScriptLock(() => {
-    const data = getGoldSheet().getDataRange().getValues();
-    const rowIndex = data.findIndex((row, idx) => idx > 0 && String(decryptValue(String(row[0] || "")) || row[0]) === String(uniqueId));
+    const data = backendServices.getGoldSheet().getDataRange().getValues();
+    const rowIndex = data.findIndex((row, idx) => idx > 0 && String(backendServices.decryptValue(String(row[0] || "")) || row[0]) === String(uniqueId));
     if (rowIndex === -1) return "Error - Transaction not found";
 
-    const rowOwnerRaw = String(decryptValue(String(data[rowIndex][3] || "")) || data[rowIndex][3] || "").trim();
+    const rowOwnerRaw = String(backendServices.decryptValue(String(data[rowIndex][3] || "")) || data[rowIndex][3] || "").trim();
     if (!canCallerAccessRecord(rowOwnerRaw, session.email)) {
       return "Error - Unauthorized to delete this transaction.";
     }
 
-    getGoldSheet().deleteRow(rowIndex + 1);
-    invalidateSummaryCache();
+    backendServices.getGoldSheet().deleteRow(rowIndex + 1);
+    invalidateSummaryCache_();
     return "Success - Deleted transaction successfully";
   });
 }
@@ -8142,41 +9953,33 @@ function updateGoldTransaction(data) {
     if (!uniqueId) return "Error - Transaction ID is missing";
 
     return withScriptLock(() => {
-      const goldSheet = getGoldSheet();
+      const goldSheet = backendServices.getGoldSheet();
       const sheetValues = goldSheet.getDataRange().getValues();
-      const rowIndex = sheetValues.findIndex((row, idx) => idx > 0 && String(decryptValue(String(row[0] || "")) || row[0]) === String(uniqueId));
+      const rowIndex = sheetValues.findIndex((row, idx) => idx > 0 && String(backendServices.decryptValue(String(row[0] || "")) || row[0]) === String(uniqueId));
       if (rowIndex === -1) return "Error - Transaction not found";
 
-      const existingOwnerRaw = String(decryptValue(String(sheetValues[rowIndex][3] || "")) || sheetValues[rowIndex][3] || "").trim();
+      const existingOwnerRaw = String(backendServices.decryptValue(String(sheetValues[rowIndex][3] || "")) || sheetValues[rowIndex][3] || "").trim();
       if (!canCallerAccessRecord(existingOwnerRaw, session.email)) {
         return "Error - Unauthorized to update this transaction.";
       }
 
-      const formattedDate = Utilities.formatDate(new Date(editData.golddate), tz, "MM/dd/yyyy");
+      const formattedDate = Utilities.formatDate(new Date(editData.golddate), tz, "MMM dd, yyyy");
       const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
       let ownerEmail = isPrivileged ? String(editData.goldowner || "").trim() : session.email;
       const emailMatch = ownerEmail.match(/\(([^)]+@[^)]+)\)/);
       if (emailMatch) {
         ownerEmail = emailMatch[1].trim();
       } else if (isPrivileged) {
-        const userPairs = getAllUserNameEmailPairs();
+        const userPairs = backendServices.getAllUserNameEmailPairs();
         const matchedUser = userPairs.find(([name]) => String(name).trim().toLowerCase() === ownerEmail.toLowerCase());
         if (matchedUser) ownerEmail = matchedUser[1];
       }
 
-      const updatedRow = [
-        encryptValue(uniqueId),
-        encryptValue(formattedDate),
-        encryptValue(sanitizeSheetInput(editData.type)),
-        encryptValue(sanitizeSheetInput(ownerEmail)),
-        encryptValue(sanitizeSheetInput(editData.carat)),
-        encryptValue(String(Number(editData.gram) || 0)),
-        encryptValue(String(Number(editData.price) || 0)),
-      ];
+      const updatedRow = backendServices.buildGoldTransactionRow(goldSheet, sheetValues[0], sheetValues[rowIndex], uniqueId, formattedDate, ownerEmail, editData);
 
       goldSheet.getRange(rowIndex + 1, 1, 1, updatedRow.length).setValues([updatedRow]);
 
-      invalidateSummaryCache();
+      invalidateSummaryCache_();
       return "Success - Gold transaction updated successfully";
     });
   } catch (e) {
@@ -8236,73 +10039,82 @@ function isGoldTransactionsCandidateSheet(sheet) {
 /**
 * TASKS MANAGEMENT SYSTEM. Returns the workbook hosting the Plan My Day Tasks sheet.
 */
-function getTasksWorkbook() {
-  if (_cache.tasksWorkbook) return _cache.tasksWorkbook;
+backendServices.getTasksWorkbook = function getTasksWorkbook() {
+  if (executionCache.tasksWorkbook) return executionCache.tasksWorkbook;
   try {
-    const url = String(getDynamicAppDataSpreadsheetUrl() || "").trim();
+    const url = String(backendServices.getDynamicAppDataSpreadsheetUrl() || "").trim();
     if (url) {
-      return (_cache.tasksWorkbook = SpreadsheetApp.openByUrl(url));
+      return (executionCache.tasksWorkbook = SpreadsheetApp.openByUrl(url));
     }
   } catch (e) {}
   const driveTasksWb = openWorkbookViaCacheOrDrive("wb_url_tasks", ["FTH - Tasks", "FM - Tasks"], null);
-  if (driveTasksWb) return (_cache.tasksWorkbook = driveTasksWb);
-  return (_cache.tasksWorkbook = getBaseAppDataWorkbook());
-}
+  if (driveTasksWb) return (executionCache.tasksWorkbook = driveTasksWb);
+  return (executionCache.tasksWorkbook = backendServices.getBaseAppDataWorkbook());
+};
 
 /**
 * Returns or initializes the Plan My Day Tasks sheet.
 */
-function getTasksSheet() {
-  if (_cache.tasksSheet) return _cache.tasksSheet;
+backendServices.getTasksSheet = function getTasksSheet(createIfMissing = true) {
+  if (executionCache.tasksSheet) return executionCache.tasksSheet;
   try {
-    const cachedLoc = CacheService.getScriptCache().get("tasks_sheet_loc");
+    const cachedLoc = CacheService.getScriptCache().get("tasks_sheet_loc_v2");
     if (cachedLoc) {
       const parsed = JSON.parse(cachedLoc);
       if (parsed && parsed.url && parsed.sheetName) {
         const wbCached = SpreadsheetApp.openByUrl(parsed.url);
         const shCached = wbCached ? wbCached.getSheetByName(parsed.sheetName) : null;
-        if (shCached) return (_cache.tasksSheet = shCached);
+        if (shCached) return (executionCache.tasksSheet = shCached);
       }
     }
   } catch (eCache) {}
-  const wb = getTasksWorkbook();
+  const wb = backendServices.getTasksWorkbook();
   const configuredTasksName = getConfiguredAppSheetName("tasks", "Plan My Day");
-  let sheet = wb.getSheetByName(configuredTasksName) || wb.getSheetByName("Plan My Day") || wb.getSheetByName("Tasks") || wb.getSheetByName("PlanMyDay") || (wb.getSheets().find(s => s.getName().toLowerCase().includes("plan") || s.getName().toLowerCase().includes("task"))) || wb.getSheets()[0];
+  let sheet = wb.getSheetByName(configuredTasksName) || wb.getSheetByName("Plan My Day") || wb.getSheetByName("Tasks") || wb.getSheetByName("PlanMyDay");
+  if (!sheet) {
+    sheet = wb.getSheets().find(candidate => {
+      if (!/\b(?:plan|tasks?)\b/i.test(candidate.getName()) || !candidate.getLastColumn()) return false;
+      const cols = getTaskSheetColumnIndices(candidate.getRange(1, 1, 1, candidate.getLastColumn()).getValues()[0]);
+      return cols.idxAssignee >= 0 && cols.idxDesc >= 0 && cols.idxStatus >= 0;
+    });
+  }
+  if (!createIfMissing) return sheet;
+  if (!sheet) sheet = wb.insertSheet(configuredTasksName);
   if (sheet.getLastRow() === 0) {
     sheet.appendRow(["Task ID", "Assignee", "Description", "Priority", "Status", "Due Date", "Created Date", "Created By", "Recurrence"]);
     sheet.getRange(1, 1, 1, 9).setFontWeight("bold").setBackground("#f1f5f9");
   }
   try {
-    if (wb && sheet) CacheService.getScriptCache().put("tasks_sheet_loc", JSON.stringify({ url: wb.getUrl(), sheetName: sheet.getName() }), 3600);
+    if (wb && sheet) CacheService.getScriptCache().put("tasks_sheet_loc_v2", JSON.stringify({ url: wb.getUrl(), sheetName: sheet.getName() }), 3600);
   } catch (ePut) {}
-  _cache.tasksSheet = sheet;
-  return _cache.tasksSheet;
-}
+  executionCache.tasksSheet = sheet;
+  return executionCache.tasksSheet;
+};
 
 /**
 * Decrypts a Plan My Day sheet cell, formatting legacy Date objects cleanly when dateFormat is provided.
 */
-function decryptTaskField(val, dateFormat = null) {
+function decryptTaskField_(val, dateFormat = null) {
   if (val instanceof Date && !isNaN(val.getTime())) {
     return dateFormat ? Utilities.formatDate(val, "Asia/Kolkata", dateFormat) : String(val);
   }
   const s = String(val !== undefined && val !== null ? val : "").trim();
   if (!s) return "";
-  return String(decryptValue(s) || "").trim();
+  return String(backendServices.decryptValue(s) || "").trim();
 }
 
 /**
 * Normalizes task priority from rawPriority or adjacent columns to High/Normal.
 */
-function normalizeTaskPriority_(rawPriority, row) {
-  let decPriority = decryptTaskField(rawPriority);
+backendServices.normalizeTaskPriority = function normalizeTaskPriority(rawPriority, row) {
+  let decPriority = decryptTaskField_(rawPriority);
   if (!/^(high|normal)$/i.test(decPriority) && Array.isArray(row)) {
-    const fallbackCandidates = [row[4], row[5], row[3]].map(v => decryptTaskField(v));
+    const fallbackCandidates = [row[4], row[5], row[3]].map(v => decryptTaskField_(v));
     const matchedPri = fallbackCandidates.find(v => /^(high|normal)$/i.test(v));
     decPriority = matchedPri || "Normal";
   }
   return /^high$/i.test(decPriority) ? "High" : "Normal";
-}
+};
 
 /**
 * Resolves header-based column indices for the Tasks sheet across 9-col and 10-col layouts.
@@ -8333,8 +10145,9 @@ function getTasks(authToken, options) {
     const session = requireAuthSession(authToken);
     if (!session) return options ? JSON.stringify({ rows: [], page: 1, pageSize: 10, totalCount: 0, totalPages: 0 }) : JSON.stringify([]);
     const targetEmail = session.email;
-    const fullJson = getOrComputeSummary("tasksList_" + targetEmail, () => {
-      const sheet = getTasksSheet();
+    const cleanTarget = extractCleanEmail(targetEmail);
+    const fullJson = getOrComputeSummary_("tasksList_" + targetEmail, () => {
+      const sheet = backendServices.getTasksSheet();
       const rows = sheet.getDataRange().getValues();
       if (rows.length <= 1) return JSON.stringify([]);
 
@@ -8354,6 +10167,11 @@ function getTasks(authToken, options) {
       const idxDueDate = headers.findIndex((h) => h.includes("due"));
       const idxCreatedDate = headers.findIndex((h) => h.includes("created date") || h.includes("created on"));
       const idxCreatedBy = headers.findIndex((h) => h.includes("created by") || h.includes("assigned by"));
+      const getTaskCreator = (row, hasTaskId, hasRecurrence) => {
+        const columns = idxCreatedBy >= 0 ? [idxCreatedBy] : [];
+        columns.push(...(hasTaskId && hasRecurrence ? [9, 8, 7] : hasTaskId ? [8, 7] : [8, 7, 6]));
+        return columns.map(index => row[index]).find(value => String(value ?? "").trim()) || "";
+      };
 
       const userTasks = dataRows
       .filter((r) => {
@@ -8367,26 +10185,14 @@ function getTasks(authToken, options) {
         );
 
         const rawAssignee = idxAssignee !== -1 ? r[idxAssignee] : (isCol1Id ? r[1] : r[0]);
-        let rawCreatedBy = "";
-        if (idxCreatedBy !== -1 && r[idxCreatedBy] !== undefined && String(r[idxCreatedBy]).trim() !== "") {
-          rawCreatedBy = r[idxCreatedBy];
-        } else if (isCol1Id) {
-          if (isRecAtD) {
-            rawCreatedBy = (r[9] !== undefined && String(r[9]).trim() !== "") ? r[9] : ((r[8] !== undefined && String(r[8]).trim() !== "") ? r[8] : r[7]);
-          } else {
-            rawCreatedBy = (r[8] !== undefined && String(r[8]).trim() !== "") ? r[8] : r[7];
-          }
-        } else {
-          rawCreatedBy = (r[8] !== undefined && String(r[8]).trim() !== "") ? r[8] : ((r[7] !== undefined && String(r[7]).trim() !== "") ? r[7] : r[6]);
-        }
+        const rawCreatedBy = getTaskCreator(r, isCol1Id, isRecAtD);
         const rawDesc = idxDesc !== -1 ? r[idxDesc] : (isCol1Id ? r[2] : r[1]);
 
-        const assignee = decryptValue(rawAssignee).trim().toLowerCase();
-        const createdBy = decryptValue(rawCreatedBy).trim().toLowerCase();
-        const decDesc = decryptValue(rawDesc).trim();
+        const assignee = backendServices.decryptValue(rawAssignee).trim().toLowerCase();
+        const createdBy = backendServices.decryptValue(rawCreatedBy).trim().toLowerCase();
+        const decDesc = backendServices.decryptValue(rawDesc).trim();
         if (!decDesc && !assignee && !String(r[0] || "").startsWith("TSK-")) return false;
         if (targetEmail) {
-          const cleanTarget = extractCleanEmail(targetEmail);
           const cleanAssignee = extractCleanEmail(assignee);
           const cleanCreatedBy = extractCleanEmail(createdBy);
 
@@ -8410,14 +10216,14 @@ function getTasks(authToken, options) {
         let rawDueDate = idxDueDate !== -1 ? r[idxDueDate] : (isCol1Id ? (isRecAtD ? (r[7] !== undefined ? r[7] : r[6]) : r[5]) : r[4]);
         let rawCreatedDate = idxCreatedDate !== -1 ? r[idxCreatedDate] : (isCol1Id ? (isRecAtD ? (r[8] !== undefined ? r[8] : r[7]) : r[6]) : r[5]);
 
-        let dueDate = decryptTaskField(rawDueDate, "yyyy-MM-dd");
+        let dueDate = decryptTaskField_(rawDueDate, "yyyy-MM-dd");
         if (String(dueDate || "").trim().toLowerCase() === "normal" || String(dueDate || "").trim().toLowerCase() === "high") {
           dueDate = "";
         }
-        const createdDate = decryptTaskField(rawCreatedDate, "yyyy-MM-dd HH:mm");
+        const createdDate = decryptTaskField_(rawCreatedDate, "yyyy-MM-dd HH:mm");
 
         const rawAssignee = idxAssignee !== -1 ? r[idxAssignee] : (isCol1Id ? r[1] : r[0]);
-        const rawCreatedBy = idxCreatedBy !== -1 ? r[idxCreatedBy] : (isCol1Id ? (isRecAtD ? (r[9] !== undefined ? r[9] : r[8]) : r[7]) : r[8]);
+        const rawCreatedBy = getTaskCreator(r, isCol1Id, isRecAtD);
         const rawDesc = idxDesc !== -1 ? r[idxDesc] : (isCol1Id ? r[2] : r[1]);
         const rawRec = idxRec !== -1 ? r[idxRec] : (isCol1Id ? (isRecAtD ? r[3] : r[8]) : r[2]);
         const rawCal = idxCal !== -1 ? r[idxCal] : (isCol1Id ? r[9] : r[4]);
@@ -8425,28 +10231,28 @@ function getTasks(authToken, options) {
         const rawStatus = idxStatus !== -1 ? r[idxStatus] : (isCol1Id ? (isRecAtD ? (r[6] !== undefined ? r[6] : r[5]) : r[4]) : r[5]);
         const rawTaskId = (idxTaskId !== -1 && String(r[idxTaskId] || "").trim()) ? String(r[idxTaskId]) : (isCol1Id ? String(r[0] || "") : "");
 
-        const decAssignee = decryptValue(rawAssignee);
-        const decCreatedBy = decryptValue(rawCreatedBy);
+        const decAssignee = backendServices.decryptValue(rawAssignee);
+        const decCreatedBy = backendServices.decryptValue(rawCreatedBy);
 
-        let cleanRec = decryptTaskField(rawRec) || "None";
+        let cleanRec = decryptTaskField_(rawRec) || "None";
         if (!/^(Daily|Weekly|Monthly|Yearly|Every)/i.test(cleanRec)) cleanRec = "None";
 
-        const decPriority = normalizeTaskPriority_(rawPriority, r);
-        const decStatus = decryptTaskField(rawStatus) || "Open";
-        const decCal = decryptTaskField(rawCal) || (isCol1Id ? decryptTaskField(r[9]) : decryptTaskField(r[8]));
+        const decPriority = backendServices.normalizeTaskPriority(rawPriority, r);
+        const decStatus = decryptTaskField_(rawStatus) || "Open";
+        const decCal = decryptTaskField_(rawCal) || (isCol1Id ? decryptTaskField_(r[9]) : decryptTaskField_(r[8]));
 
         return {
-          assignee: decAssignee || (isCol1Id ? decryptValue(r[1]) : decryptValue(r[0])),
-          assigneeName: getUserNameByEmail(decAssignee),
-          description: decryptValue(rawDesc),
+          assignee: decAssignee || (isCol1Id ? backendServices.decryptValue(r[1]) : backendServices.decryptValue(r[0])),
+          assigneeName: backendServices.getUserNameByEmail(decAssignee),
+          description: backendServices.decryptValue(rawDesc),
           recurrence: cleanRec,
           priority: decPriority,
           status: decStatus,
           dueDate: dueDate || "",
           createdDate: createdDate || "",
 
-          createdBy: decCreatedBy || (isCol1Id ? decryptValue(isRecAtD ? (r[9] !== undefined ? r[9] : r[8]) : r[7]) : decryptValue(r[8])),
-          createdByName: getUserNameByEmail(decCreatedBy),
+          createdBy: decCreatedBy,
+          createdByName: backendServices.getUserNameByEmail(decCreatedBy),
           taskId: rawTaskId,
 
           calendarEventId: decCal
@@ -8454,7 +10260,7 @@ function getTasks(authToken, options) {
       });
 
       return JSON.stringify(userTasks);
-    });
+    }, options?.refresh === true);
     if (options && typeof options === "object" && options.page) {
       const allTasks = JSON.parse(fullJson || "[]");
       const pageSize = Math.max(1, Math.min(50, Number(options.pageSize) || 10));
@@ -8484,20 +10290,20 @@ function getTasksSummary(authToken) {
   if (!session) {
     return JSON.stringify({ openCount: 0, overdueCount: 0, dueTodayCount: 0, assignedByMeCount: 0, tasks: [] });
   }
-  return getOrComputeSummary("tasksSummary_" + session.email, () => computeTasksSummaryForEmail(session.email));
+  return getOrComputeSummary_("tasksSummary_" + session.email, () => backendServices.computeTasksSummaryForEmail(session.email));
 }
 
 /**
 * Computes task summary counts and list for a verified user email.
 */
-function computeTasksSummaryForEmail(targetEmailInput) {
+backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEmail(targetEmailInput) {
   try {
     const targetEmail = extractCleanEmail(targetEmailInput);
     if (!targetEmail) {
       return JSON.stringify({ openCount: 0, overdueCount: 0, dueTodayCount: 0, assignedByMeCount: 0, tasks: [] });
     }
     const isAdmin = false;
-    const sheet = getTasksSheet();
+    const sheet = backendServices.getTasksSheet();
     const rows = sheet.getDataRange().getValues();
     if (rows.length <= 1) {
       return JSON.stringify({ openCount: 0, overdueCount: 0, dueTodayCount: 0, assignedByMeCount: 0, tasks: [] });
@@ -8558,9 +10364,9 @@ function computeTasksSummaryForEmail(targetEmailInput) {
       const rawCreatedDate = idxCreatedDate !== -1 ? r[idxCreatedDate] : (isCol1Id ? (isRecAtD ? (r[8] !== undefined ? r[8] : r[7]) : r[6]) : r[7]);
       const rawTaskId = (idxTaskId !== -1 && String(r[idxTaskId] || "").trim()) ? String(r[idxTaskId]) : (isCol1Id ? String(r[0] || "") : "");
 
-      const decAssignee = decryptValue(rawAssignee).trim().toLowerCase();
-      const decCreatedBy = decryptValue(rawCreatedBy).trim().toLowerCase();
-      const decDesc = decryptValue(rawDesc).trim();
+      const decAssignee = backendServices.decryptValue(rawAssignee).trim().toLowerCase();
+      const decCreatedBy = backendServices.decryptValue(rawCreatedBy).trim().toLowerCase();
+      const decDesc = backendServices.decryptValue(rawDesc).trim();
 
       if (!decDesc && !decAssignee && !String(r[0] || "").startsWith("TSK-")) return;
       const assignee = decAssignee;
@@ -8570,15 +10376,15 @@ function computeTasksSummaryForEmail(targetEmailInput) {
       const cleanCreatedBy = extractCleanEmail(decCreatedBy);
       const cleanTarget = extractCleanEmail(targetEmail);
 
-      const targetName = getUserNameByEmail(targetEmail).trim().toLowerCase();
+      const targetName = backendServices.getUserNameByEmail(targetEmail).trim().toLowerCase();
       const isAssignedToMe = Boolean(targetEmail && assignee === targetEmail);
       const isTrulyAssignedToMe = isAssignedToMe || Boolean(cleanTarget && cleanAssignee === cleanTarget) || Boolean(targetName && (assignee === targetName || decAssignee.includes(targetName)));
       const isAssignedByMe = Boolean(targetEmail && createdBy === targetEmail);
       const isTrulyAssignedByMe = isAssignedByMe || Boolean(cleanTarget && cleanCreatedBy === cleanTarget) || Boolean(targetName && (createdBy === targetName || decCreatedBy.includes(targetName)));
 
-      const decStatusStr = decryptTaskField(rawStatus) || "Open";
+      const decStatusStr = decryptTaskField_(rawStatus) || "Open";
       const status = decStatusStr.toLowerCase();
-      const isOpen = (status !== "closed" && status !== "completed");
+      const isOpen = !["closed", "completed", "hold"].includes(status);
 
       if ((isAssignedByMe || isTrulyAssignedByMe) && isOpen) {
         assignedByMeCount++;
@@ -8586,8 +10392,8 @@ function computeTasksSummaryForEmail(targetEmailInput) {
 
       if (targetEmail && !isAdmin && !(isAssignedToMe || isTrulyAssignedToMe || isAssignedByMe || isTrulyAssignedByMe)) return;
 
-      const dueDate = decryptTaskField(rawDueDate, "yyyy-MM-dd");
-      const createdDate = decryptTaskField(rawCreatedDate, "yyyy-MM-dd HH:mm");
+      const dueDate = decryptTaskField_(rawDueDate, "yyyy-MM-dd");
+      const createdDate = decryptTaskField_(rawCreatedDate, "yyyy-MM-dd HH:mm");
 
       if (isOpen && (isAssignedToMe || isTrulyAssignedToMe)) {
         openCount++;
@@ -8598,16 +10404,16 @@ function computeTasksSummaryForEmail(targetEmailInput) {
       }
 
       userTasks.push({
-        assignee: decAssignee || (isCol1Id ? decryptValue(r[1]) : decryptValue(r[0])),
-        assigneeName: getUserNameByEmail(decAssignee),
-        description: decryptValue(rawDesc),
-        recurrence: decryptTaskField(rawRec) || "None",
-        priority: decryptTaskField(rawPriority) || "Normal",
+        assignee: decAssignee || (isCol1Id ? backendServices.decryptValue(r[1]) : backendServices.decryptValue(r[0])),
+        assigneeName: backendServices.getUserNameByEmail(decAssignee),
+        description: backendServices.decryptValue(rawDesc),
+        recurrence: decryptTaskField_(rawRec) || "None",
+        priority: decryptTaskField_(rawPriority) || "Normal",
         status: decStatusStr,
         dueDate: dueDate,
         createdDate: createdDate,
-        createdBy: decCreatedBy || (isCol1Id ? decryptValue(isRecAtD ? r[8] : r[7]) : decryptValue(r[6])),
-        createdByName: getUserNameByEmail(decCreatedBy),
+        createdBy: decCreatedBy || (isCol1Id ? backendServices.decryptValue(isRecAtD ? r[8] : r[7]) : backendServices.decryptValue(r[6])),
+        createdByName: backendServices.getUserNameByEmail(decCreatedBy),
         taskId: rawTaskId
       });
     });
@@ -8622,19 +10428,21 @@ function computeTasksSummaryForEmail(targetEmailInput) {
   } catch (e) {
     return JSON.stringify({ openCount: 0, overdueCount: 0, dueTodayCount: 0, assignedByMeCount: 0, tasks: [] });
   }
-}
+};
 
 /**
 * Synchronizes task operations with Google Calendar using CalendarApp.
 */
-function syncTaskWithCalendar(taskData, action) {
+backendServices.syncTaskWithCalendar = function syncTaskWithCalendar(taskData, action) {
   try {
     if (typeof CalendarApp === "undefined") {
+      if (action === "HOLD") throw new Error("Calendar unavailable");
       return null;
     }
 
     const cal = CalendarApp.getDefaultCalendar();
     if (!cal) {
+      if (action === "HOLD") throw new Error("Calendar unavailable");
       return null;
     }
 
@@ -8648,21 +10456,35 @@ function syncTaskWithCalendar(taskData, action) {
     const recurrence = String(taskData.recurrence || "None").trim();
     let eventId = String(taskData.calendarEventId || "").trim();
 
-    const assigneeName = getUserNameByEmail(assignee);
-    const creatorName = getUserNameByEmail(creator);
+    if (action === "HOLD") {
+      const matchingEvents = findCalendarEventByTaskId(cal, taskId, dueDateStr, true);
+      if (eventId && eventId.toLowerCase() !== "yes") {
+        const linkedEvent = cal.getEventById(eventId);
+        if (linkedEvent) matchingEvents.push(linkedEvent);
+      }
+      const eventsById = new Map(matchingEvents.map(event => [event.getId(), event]));
+      for (const event of eventsById.values()) {
+        if (event.isRecurringEvent()) event.getEventSeries().deleteEventSeries();
+        else event.deleteEvent();
+      }
+      return null;
+    }
+
+    const assigneeName = backendServices.getUserNameByEmail(assignee);
+    const creatorName = backendServices.getUserNameByEmail(creator);
 
     const eventDesc = [
       "Task ID: " + taskId,
-      "Description: " + description,
+      "Description: " + backendServices.redactEmailAddresses(description),
       "Priority: " + priority,
       "Status: " + status,
-      "Assignee: " + (assigneeName ? (assigneeName + " (" + assignee + ")") : assignee),
-      "Assigned By: " + (creatorName ? (creatorName + " (" + creator + ")") : creator),
+      "Assignee: " + (assigneeName || "Portal user"),
+      "Assigned By: " + (creatorName || "System"),
       "Recurrence: " + recurrence,
-      "Managed by: ${escapeHtml(getDynamicAppTitle())}"
+      "Managed by: " + getDynamicAppTitle()
     ].join("\n");
 
-    const eventTitle = (status.toLowerCase() === "closed" ? "[COMPLETED] " : "[Task] ") + description + (priority.toLowerCase() === "high" ? " [HIGH]" : "");
+    const eventTitle = (status.toLowerCase() === "closed" ? "[COMPLETED] " : "[Task] ") + backendServices.redactEmailAddresses(description) + (priority.toLowerCase() === "high" ? " [HIGH]" : "");
 
     if (action === "DELETE") {
       let event = null;
@@ -8692,7 +10514,7 @@ function syncTaskWithCalendar(taskData, action) {
         return event.getId();
       }
       if (!event && status.toLowerCase() !== "closed" && dueDateStr) {
-        return syncTaskWithCalendar(taskData, "CREATE");
+        return backendServices.syncTaskWithCalendar(taskData, "CREATE");
       }
       return null;
     }
@@ -8709,9 +10531,9 @@ function syncTaskWithCalendar(taskData, action) {
         try {
           event.deleteEvent();
         } catch (delErr) {}
-        return syncTaskWithCalendar(taskData, "CREATE");
+        return backendServices.syncTaskWithCalendar(taskData, "CREATE");
       } else if (dueDateStr) {
-        return syncTaskWithCalendar(taskData, "CREATE");
+        return backendServices.syncTaskWithCalendar(taskData, "CREATE");
       }
       return null;
     }
@@ -8723,13 +10545,7 @@ function syncTaskWithCalendar(taskData, action) {
       const dObj = new Date(Number(dParts[0]), Number(dParts[1]) - 1, Number(dParts[2]));
       if (isNaN(dObj.getTime())) return null;
 
-      const calOptions = {
-        description: eventDesc
-      };
-      if (assignee && assignee.includes("@")) {
-        calOptions.guests = assignee;
-        calOptions.sendInvites = false;
-      }
+      const calOptions = { description: eventDesc, sendInvites: false };
       let event = null;
       if (recurrence && recurrence !== "None" && typeof CalendarApp !== "undefined" && CalendarApp.newRecurrence) {
         try {
@@ -8760,14 +10576,15 @@ function syncTaskWithCalendar(taskData, action) {
 
     return null;
   } catch (err) {
+    if (action === "HOLD") throw new Error("Could not remove the linked calendar event. Please try again.");
     return null;
   }
-}
+};
 
 /**
 * Searches for an existing calendar event matching taskId in tags or description.
 */
-function findCalendarEventByTaskId(cal, taskId, dueDateStr) {
+function findCalendarEventByTaskId(cal, taskId, dueDateStr, allMatches = false) {
   try {
     if (!cal || !taskId) return null;
     let startDate = new Date();
@@ -8795,22 +10612,23 @@ function findCalendarEventByTaskId(cal, taskId, dueDateStr) {
     }
 
     const events = cal.getEvents(startDate, endDate);
+    const matches = [];
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
+      let tagged = false;
       try {
-        if (ev.getTag("taskId") === taskId) return ev;
+        tagged = ev.getTag("taskId") === taskId;
       } catch (e) {}
       const desc = ev.getDescription() || "";
-      if (desc.indexOf("Task ID: " + taskId) !== -1 || desc.indexOf(taskId) !== -1) {
-        return ev;
-      }
-      const title = ev.getTitle() || "";
-      if (title.indexOf(taskId) !== -1) {
-        return ev;
+      if (tagged || desc.split(/\r?\n/).includes("Task ID: " + taskId) ||
+          (!allMatches && (desc.includes(taskId) || (ev.getTitle() || "").includes(taskId)))) {
+        if (!allMatches) return ev;
+        matches.push(ev);
       }
     }
-    return null;
+    return allMatches ? matches : null;
   } catch (err) {
+    if (allMatches) throw err;
     return null;
   }
 }
@@ -8818,6 +10636,13 @@ function findCalendarEventByTaskId(cal, taskId, dueDateStr) {
 /**
 * Creates a new task in the Tasks spreadsheet, loops assigned by user in CC, and syncs calendar.
 */
+backendServices.isInvalidNewTaskDueDate = function isInvalidNewTaskDueDate(value) {
+  if (!value) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return true;
+  const day = new Date(value + "T00:00:00Z");
+  return !Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== value || value < formatDateIST(new Date(), "yyyy-MM-dd");
+};
+
 function createTask(taskDataJson) {
   try {
     let payload;
@@ -8845,9 +10670,10 @@ function createTask(taskDataJson) {
 
     if (!assignee) return "Error - Assignee email is required.";
     if (!description) return "Error - Task description is required.";
+    if (backendServices.isInvalidNewTaskDueDate(dueDate)) return "Error - Select a due date of today or later.";
 
     return withScriptLock(() => {
-      const sheet = getTasksSheet();
+      const sheet = backendServices.getTasksSheet();
       const taskId = "TSK-" + formatDateIST(new Date(), "yyyyMMdd") + "-" + Math.floor(1000 + Math.random() * 9000);
       const nowStr = formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss");
       const recurrence = sanitizeSheetInput(String(payload.recurrence || "None").trim());
@@ -8855,7 +10681,7 @@ function createTask(taskDataJson) {
       let calEventId = "";
       if (sendInvite && dueDate) {
         try {
-          calEventId = syncTaskWithCalendar({
+          calEventId = backendServices.syncTaskWithCalendar({
             taskId: taskId,
             description: description,
             priority: priority,
@@ -8868,26 +10694,42 @@ function createTask(taskDataJson) {
         } catch (calErr) {}
       }
 
-      const taskHeaders = (sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getValues()[0] || []).map(h => String(h || "").trim().toLowerCase());
+      const rawHeaders = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getValues()[0] || [];
+      const taskHeaders = rawHeaders.map(h => String(h || "").trim().toLowerCase());
+      const taskColumns = getTaskSheetColumnIndices(rawHeaders);
+      if (sendInvite && taskColumns.idxTaskId >= 0 && taskColumns.idxCal < 0) {
+        taskColumns.idxCal = rawHeaders.length;
+        sheet.getRange(1, rawHeaders.length + 1).setValue("Calendar");
+      }
       const hasTaskIdCol = taskHeaders.some(h => h.includes("task id") || h.includes("unique id") || h === "id");
       const hasCalCol = taskHeaders.some(h => h.includes("calendar") || h.includes("invite") || h.includes("event"));
       const calValue = sendInvite ? (calEventId || "Yes") : "No";
 
       let newTaskRow = [];
-      const encAssignee = encryptValue(assignee);
-      const encDesc = encryptValue(description);
-      const encRec = encryptValue(recurrence);
-      const encCal = encryptValue(calValue);
-      const encPriority = encryptValue(priority);
-      const encStatus = encryptValue("Open");
-      const encDue = dueDate ? encryptValue(dueDate) : "";
-      const encCreated = encryptValue(nowStr);
-      const encCreator = encryptValue(creatorEmail);
-      if (hasTaskIdCol) {
+      const encAssignee = backendServices.encryptValue(assignee);
+      const encDesc = backendServices.encryptValue(description);
+      const encRec = backendServices.encryptValue(recurrence);
+      const encCal = backendServices.encryptValue(calValue);
+      const encPriority = backendServices.encryptValue(priority);
+      const encStatus = backendServices.encryptValue("Open");
+      const encDue = dueDate ? backendServices.encryptValue(dueDate) : "";
+      const encCreated = backendServices.encryptValue(nowStr);
+      const encCreator = backendServices.encryptValue(creatorEmail);
+      if ([taskColumns.idxTaskId, taskColumns.idxAssignee, taskColumns.idxDesc, taskColumns.idxPriority, taskColumns.idxStatus, taskColumns.idxDueDate, taskColumns.idxCreatedBy].every(index => index >= 0)) {
+        newTaskRow = new Array(Math.max(taskHeaders.length, taskColumns.idxCal + 1)).fill("");
+        [
+          [taskColumns.idxTaskId, taskId], [taskColumns.idxAssignee, encAssignee], [taskColumns.idxDesc, encDesc],
+          [taskColumns.idxPriority, encPriority], [taskColumns.idxStatus, encStatus], [taskColumns.idxDueDate, encDue],
+          [taskColumns.idxCreatedBy, encCreator], [taskColumns.idxCreatedDate, encCreated], [taskColumns.idxCal, encCal],
+          [taskColumns.idxRec, encRec]
+        ].forEach(([index, value]) => { if (index >= 0) newTaskRow[index] = value; });
+      } else if (hasTaskIdCol) {
         if (hasCalCol || taskHeaders.length >= 10) {
           newTaskRow = [taskId, encAssignee, encDesc, encRec, encCal, encPriority, encStatus, encDue, encCreated, encCreator];
         } else {
-          newTaskRow = [taskId, encAssignee, encDesc, encRec, encPriority, encStatus, encDue, encCreated, encCreator];
+          newTaskRow = String(taskHeaders[3] || "").includes("recur")
+            ? [taskId, encAssignee, encDesc, encRec, encPriority, encStatus, encDue, encCreated, encCreator]
+            : [taskId, encAssignee, encDesc, encPriority, encStatus, encDue, encCreated, encCreator, encRec];
         }
       } else {
         newTaskRow = [encAssignee, encDesc, encRec, encCal, encPriority, encStatus, encDue, encCreated, encCreator];
@@ -8895,18 +10737,18 @@ function createTask(taskDataJson) {
 
       sheet.insertRowBefore(2);
       sheet.getRange(2, 1, 1, newTaskRow.length).setValues([newTaskRow]);
-      invalidateSummaryCache();
+      invalidateSummaryCache_();
 
       const body = `
         <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">New Task Assigned to You</div>
-        <p>A new task has been assigned to you by <b>${escapeHtml(getUserNameByEmail(creatorEmail))}</b> in Plan My Day:</p>
+        <p>A new task has been assigned to you by <b>${escapeHtml(backendServices.getUserNameByEmail(creatorEmail))}</b> in Plan My Day:</p>
         <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Description</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(String(description || "").length > 120 ? String(description || "").slice(0, 120).trim() + "..." : String(description || ""))}</td></tr>
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Priority</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(priority)}</td></tr>
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Due Date</td><td style="padding: 8px; border: 1px solid #e2e8f0; color: #ef4444; font-weight: bold;">${escapeHtml(dueDate || "No deadline")}</td></tr>
         </table>
         <div style="margin: 20px 0; text-align: center;">
-          <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color: #6366f1; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
+          <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
         </div>
         <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
       `;
@@ -8914,45 +10756,13 @@ function createTask(taskDataJson) {
       let icsSpec = null;
       if (sendInvite) {
         try {
-          const cleanDateStr = dueDate ? dueDate.replace(/-/g, "") : Utilities.formatDate(new Date(), "UTC", "yyyyMMdd");
-          const icsContent = [
-            "BEGIN:VCALENDAR",
-            "PRODID:-//" + getDynamicAppName() + "//Plan My Day//EN",
-            "VERSION:2.0",
-            "CALSCALE:GREGORIAN",
-            "METHOD:REQUEST",
-            "BEGIN:VEVENT",
-            `UID:${taskId}@wealthmanagement.app`,
-            `DTSTAMP:${Utilities.formatDate(new Date(), "UTC", "yyyyMMdd'T'HHmmss'Z'")}`,
-            `ORGANIZER;CN=Wealth Manager:mailto:${creatorEmail || assignee}`,
-            `ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=${assignee}:mailto:${assignee}`,
-            `SUMMARY:Plan My Day: ${description.substring(0, 50)}`,
-            `DESCRIPTION:Task: ${description}\\nPriority: ${priority}\\nDue Date: ${dueDate || "No deadline"}\\nAssigned By: ${creatorEmail}\\nPortal: ${getDynamicPortalUrl()}`,
-            `DTSTART;VALUE=DATE:${cleanDateStr}`,
-            `DTEND;VALUE=DATE:${cleanDateStr}`,
-            "STATUS:CONFIRMED",
-            "SEQUENCE:0",
-            "END:VEVENT",
-            "END:VCALENDAR"
-          ].join("\r\n");
-          icsSpec = { content: icsContent, filename: `task-${taskId}.ics` };
+          const icsContent = backendServices.buildTaskCalendarIcs(taskId, description, dueDate, priority);
+          if (icsContent) icsSpec = { content: icsContent, filename: "task-" + taskId + ".ics" };
         } catch (icsErr) {}
       }
 
-      const todayStrTask = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd");
-      const ccSet = new Set();
-      const cleanAssigneeLower = assignee.toLowerCase().trim();
-      if (creatorEmail && creatorEmail.includes("@") && creatorEmail.toLowerCase().trim() !== cleanAssigneeLower) {
-        ccSet.add(creatorEmail.toLowerCase().trim());
-      }
-      if (dueDate && dueDate <= todayStrTask) {
-        getUserManagers(cleanAssigneeLower).forEach((m) => {
-          if (m && m !== cleanAssigneeLower) ccSet.add(m);
-        });
-      }
-      const ccCreator = ccSet.size > 0 ? Array.from(ccSet).join(",") : null;
-      const taskSubjWithId = "[Plan My Day] Task Notification";
-      sendMailAsync_(taskSubjWithId, assignee, body, ccCreator, false, creatorEmail || assignee, { noManagerCc: true }, icsSpec);
+      const ccCreator = extractCleanEmail(assignee) !== creatorEmail ? creatorEmail : null;
+      backendServices.sendMailAsync(PLAN_MY_DAY_TASK_SUBJECT, assignee, body, ccCreator, false, creatorEmail || assignee, null, icsSpec);
 
       return "Success - Task created successfully";
     });
@@ -8962,12 +10772,20 @@ function createTask(taskDataJson) {
 }
 
 /**
-* Updates task progress status (Open, In Progress, Completed/Closed) for authorized caller.
+* Updates task progress, or holds and resumes a task for its creator.
 */
 function updateTaskStatus(taskId, newStatus, authToken) {
   try {
     const session = requireAuthSession(authToken);
     if (!session) return "Error - Unauthorized: Valid session required.";
+    return withScriptLock(() => backendServices.updateTaskStatus(taskId, newStatus, session));
+  } catch (e) {
+    return "Error - Could not update the task. Please try again.";
+  }
+}
+
+backendServices.updateTaskStatus = function updateTaskStatus(taskId, newStatus, session) {
+  try {
     const callerEmail = session.email;
     const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
     const cleanTaskId = String(taskId || "").trim();
@@ -8975,7 +10793,7 @@ function updateTaskStatus(taskId, newStatus, authToken) {
 
     if (!cleanTaskId) return "Error - Task ID is required.";
 
-    const sheet = getTasksSheet();
+    const sheet = backendServices.getTasksSheet();
     const allRows = sheet.getDataRange().getValues();
     const rowIndex = allRows.findIndex((r, i) => i > 0 && (String(r[0] || "").trim() === cleanTaskId || String(r[7] || "").trim() === cleanTaskId));
 
@@ -8983,11 +10801,7 @@ function updateTaskStatus(taskId, newStatus, authToken) {
 
     const rowNum = rowIndex + 1;
     const isCol1Id = String(allRows[rowIndex][0] || "").startsWith("TSK-");
-    const taskAssignee = decryptValue(isCol1Id ? allRows[rowIndex][1] : allRows[rowIndex][0]).trim().toLowerCase();
-
-    if (taskAssignee !== callerEmail && !isPrivileged) {
-      return "Error - Unauthorized to update this task.";
-    }
+    const taskAssignee = backendServices.decryptValue(isCol1Id ? allRows[rowIndex][1] : allRows[rowIndex][0]).trim().toLowerCase();
 
     const taskHeaders = (allRows[0] || []).map(h => String(h || "").trim().toLowerCase());
     const isHeaderRecAtD = String(taskHeaders[3] || "").includes("recur");
@@ -9000,24 +10814,76 @@ function updateTaskStatus(taskId, newStatus, authToken) {
 
     const isRecAtD = isCol1Id && (
     isHeaderRecAtD ||
-    String(decryptTaskField(allRows[rowIndex][3]) || "").toLowerCase().match(/^(none|daily|weekly|monthly|yearly|every)/i) ||
-    String(decryptTaskField(allRows[rowIndex][4]) || "").toLowerCase().match(/^(normal|high)/i)
+    String(decryptTaskField_(allRows[rowIndex][3]) || "").toLowerCase().match(/^(none|daily|weekly|monthly|yearly|every)/i) ||
+    String(decryptTaskField_(allRows[rowIndex][4]) || "").toLowerCase().match(/^(normal|high)/i)
     );
 
     const statusCol = idxStatusHeader !== -1 ? (idxStatusHeader + 1) : (isCol1Id ? (isRecAtD ? (taskHeaders.length >= 10 ? 7 : 6) : 5) : 4);
-    sheet.getRange(rowNum, statusCol).setValue(encryptValue(cleanStatus));
-
-    const taskRecurrence = decryptTaskField(idxRec !== -1 ? allRows[rowIndex][idxRec] : (isCol1Id ? (isRecAtD ? allRows[rowIndex][3] : allRows[rowIndex][8]) : allRows[rowIndex][7])) || "None";
-    const taskPriority = decryptTaskField(idxPriority !== -1 ? allRows[rowIndex][idxPriority] : (isCol1Id ? (isRecAtD ? (allRows[rowIndex][5] !== undefined ? allRows[rowIndex][5] : allRows[rowIndex][4]) : allRows[rowIndex][3]) : allRows[rowIndex][2])) || "Normal";
-    const taskDueDate = decryptTaskField(idxDueDate !== -1 ? allRows[rowIndex][idxDueDate] : (isCol1Id ? (isRecAtD ? (allRows[rowIndex][7] !== undefined ? allRows[rowIndex][7] : allRows[rowIndex][6]) : allRows[rowIndex][5]) : allRows[rowIndex][4]), "yyyy-MM-dd");
+    const taskRecurrence = decryptTaskField_(idxRec !== -1 ? allRows[rowIndex][idxRec] : (isCol1Id ? (isRecAtD ? allRows[rowIndex][3] : allRows[rowIndex][8]) : allRows[rowIndex][7])) || "None";
+    const taskPriority = decryptTaskField_(idxPriority !== -1 ? allRows[rowIndex][idxPriority] : (isCol1Id ? (isRecAtD ? (allRows[rowIndex][5] !== undefined ? allRows[rowIndex][5] : allRows[rowIndex][4]) : allRows[rowIndex][3]) : allRows[rowIndex][2])) || "Normal";
+    const taskDueDate = decryptTaskField_(idxDueDate !== -1 ? allRows[rowIndex][idxDueDate] : (isCol1Id ? (isRecAtD ? (allRows[rowIndex][7] !== undefined ? allRows[rowIndex][7] : allRows[rowIndex][6]) : allRows[rowIndex][5]) : allRows[rowIndex][4]), "yyyy-MM-dd");
     const rawCreator = idxCreatedBy !== -1 ? allRows[rowIndex][idxCreatedBy] : (isCol1Id ? (isRecAtD ? (allRows[rowIndex][9] !== undefined ? allRows[rowIndex][9] : allRows[rowIndex][8]) : allRows[rowIndex][7]) : allRows[rowIndex][6]);
-    const taskCreator = decryptValue(rawCreator);
-    const existingCalId = decryptTaskField(idxCal !== -1 ? allRows[rowIndex][idxCal] : (isCol1Id ? (allRows[rowIndex][4] || allRows[rowIndex][9]) : (allRows[rowIndex][3] || allRows[rowIndex][8])));
+    const taskCreator = backendServices.decryptValue(rawCreator);
+    const existingCalId = decryptTaskField_(idxCal >= 0 ? allRows[rowIndex][idxCal] : (taskHeaders.length ? "" : (isCol1Id ? allRows[rowIndex][9] : allRows[rowIndex][8])));
+    const status = decryptTaskField_(allRows[rowIndex][statusCol - 1]).toLowerCase();
+    const nextStatus = cleanStatus.toLowerCase();
+    const isCreator = extractCleanEmail(taskCreator) === callerEmail;
+
+    if (nextStatus === "hold") {
+      if (!isCreator) return "Error - Only the person who created the task can put it on hold.";
+      if (["closed", "completed"].includes(status)) return "Error - Reopen the task before putting it on hold.";
+      if (status === "hold") return "Success - This task is already on hold.";
+      if (existingCalId && existingCalId.toLowerCase() !== "no") {
+        backendServices.syncTaskWithCalendar({ taskId: cleanTaskId, dueDate: taskDueDate, calendarEventId: existingCalId }, "HOLD");
+      }
+      const row = allRows[rowIndex].slice();
+      row[statusCol - 1] = backendServices.encryptValue("Hold");
+      const dueColumn = idxDueDate >= 0 ? idxDueDate : (isCol1Id ? (isRecAtD ? (taskHeaders.length >= 10 ? 7 : 6) : 5) : 4);
+      const repeatColumn = idxRec >= 0 ? idxRec : (isCol1Id ? (isRecAtD ? 3 : 8) : 2);
+      for (const column of [dueColumn, repeatColumn, idxCal]) {
+        if (column >= 0 && column < row.length && column !== statusCol - 1) row[column] = "";
+      }
+      sheet.getRange(rowNum, 1, 1, row.length).setValues([row]);
+      try {
+        const rawDesc = backendServices.decryptValue(isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1]);
+        const updatedByName = backendServices.getUserNameByEmail(callerEmail) || "User";
+        const creatorMailbox = backendServices.mailboxes(taskCreator)[0] || "";
+        const ccFinal = creatorMailbox && creatorMailbox !== extractCleanEmail(taskAssignee) ? creatorMailbox : null;
+        const holdBody = `
+          <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Task Put On Hold</div>
+          <p>The following task has been put <b>On Hold</b> by <b>${escapeHtml(updatedByName)}</b> in Plan My Day:</p>
+          <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Description</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(rawDesc || "Task update")}</td></tr>
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Priority</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(taskPriority)}</td></tr>
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Status</td><td style="padding: 8px; border: 1px solid #e2e8f0; color: #f59e0b; font-weight: bold;">Hold</td></tr>
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Assignee</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(backendServices.getUserNameByEmail(taskAssignee) || taskAssignee)}</td></tr>
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Assigned By</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(backendServices.getUserNameByEmail(taskCreator) || taskCreator)}</td></tr>
+          </table>
+          <div style="margin: 20px 0; text-align: center;">
+            <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
+          </div>
+          <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
+        `;
+        if (taskAssignee && taskAssignee.includes("@")) {
+          backendServices.sendMailAsync(PLAN_MY_DAY_TASK_SUBJECT, taskAssignee, holdBody, ccFinal, false, creatorMailbox || taskAssignee, null);
+        }
+      } catch (holdMailErr) {}
+      invalidateSummaryCache_();
+      return "Success - Task put on hold.";
+    }
+
+    if (["closed", "completed"].includes(status) && nextStatus === "open" && !isCreator) {
+      return "Error - Only the person who assigned the task can reopen it.";
+    }
+    if (status === "hold" ? (!isCreator || nextStatus !== "open") : (taskAssignee !== callerEmail && !isPrivileged && !(isCreator && nextStatus === "open"))) {
+      return "Error - You cannot change this task’s status.";
+    }
+    sheet.getRange(rowNum, statusCol).setValue(backendServices.encryptValue(cleanStatus));
 
     try {
-      syncTaskWithCalendar({
+      if (existingCalId && existingCalId !== "No") backendServices.syncTaskWithCalendar({
         taskId: cleanTaskId,
-        description: decryptValue(isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1]),
+        description: backendServices.decryptValue(isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1]),
         priority: taskPriority,
         status: cleanStatus,
         dueDate: taskDueDate,
@@ -9092,7 +10958,7 @@ function updateTaskStatus(taskId, newStatus, authToken) {
 
           const encryptedAssignee = isCol1Id ? allRows[rowIndex][1] : allRows[rowIndex][0];
           const encryptedDesc = isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1];
-          const creatorToStore = taskCreator ? encryptValue(taskCreator) : (isCol1Id ? (isRecAtD ? allRows[rowIndex][8] : allRows[rowIndex][7]) : allRows[rowIndex][6]);
+          const creatorToStore = taskCreator ? backendServices.encryptValue(taskCreator) : (isCol1Id ? (isRecAtD ? allRows[rowIndex][8] : allRows[rowIndex][7]) : allRows[rowIndex][6]);
 
           sheet.insertRowBefore(2);
           if (taskHeaders.length >= 10 || idxCal !== -1) {
@@ -9100,12 +10966,12 @@ function updateTaskStatus(taskId, newStatus, authToken) {
                 nextTaskId,
                 encryptedAssignee,
                 encryptedDesc,
-                encryptValue(recurrence),
-                encryptValue(existingCalId ? (existingCalId === "Yes" ? "Yes" : existingCalId) : "No"),
-                encryptValue(taskPriority),
-                encryptValue("Open"),
-                encryptValue(nextDueDateStr),
-                encryptValue(nowStr),
+                backendServices.encryptValue(recurrence),
+                backendServices.encryptValue(existingCalId ? (existingCalId === "Yes" ? "Yes" : existingCalId) : "No"),
+                backendServices.encryptValue(taskPriority),
+                backendServices.encryptValue("Open"),
+                backendServices.encryptValue(nextDueDateStr),
+                backendServices.encryptValue(nowStr),
                 creatorToStore
             ]]);
           } else {
@@ -9113,11 +10979,11 @@ function updateTaskStatus(taskId, newStatus, authToken) {
                 nextTaskId,
                 encryptedAssignee,
                 encryptedDesc,
-                encryptValue(recurrence),
-                encryptValue(taskPriority),
-                encryptValue("Open"),
-                encryptValue(nextDueDateStr),
-                encryptValue(nowStr),
+                backendServices.encryptValue(recurrence),
+                backendServices.encryptValue(taskPriority),
+                backendServices.encryptValue("Open"),
+                backendServices.encryptValue(nextDueDateStr),
+                backendServices.encryptValue(nowStr),
                 creatorToStore
             ]]);
           }
@@ -9131,13 +10997,13 @@ function updateTaskStatus(taskId, newStatus, authToken) {
       const lowerStatus = cleanStatus.toLowerCase();
       if (lowerStatus === "closed" || lowerStatus === "open") {
         const isClosed = lowerStatus === "closed";
-        const rawDesc = decryptValue(isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1]);
+        const rawDesc = backendServices.decryptValue(isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1]);
         const shortDesc = rawDesc ? rawDesc.substring(0, 50).trim() : "Task Update";
 
-        const taskSubject = "[Plan My Day] Task Notification";
-        const updatedByName = getUserNameByEmail(callerEmail) || "User";
+        const taskSubject = PLAN_MY_DAY_TASK_SUBJECT;
+        const updatedByName = backendServices.getUserNameByEmail(callerEmail) || "User";
         const statusTitle = isClosed ? "Task Marked as Completed / Closed" : "Task Reopened";
-        const statusBadgeColor = isClosed ? "#10b981" : "#6366f1";
+        const statusBadgeColor = isClosed ? "#10b981" : "#7953a5";
         const statusBadgeText = isClosed ? "Closed" : "Open";
 
         const notifBody = `
@@ -9147,53 +11013,47 @@ function updateTaskStatus(taskId, newStatus, authToken) {
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Description</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${rawDesc || "Task update"}</td></tr>
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Priority</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${taskPriority}</td></tr>
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Status</td><td style="padding: 8px; border: 1px solid #e2e8f0; color: ${statusBadgeColor}; font-weight: bold;">${statusBadgeText}</td></tr>
-            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Assignee</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${getUserNameByEmail(taskAssignee) || taskAssignee}</td></tr>
-            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Assigned By</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${getUserNameByEmail(taskCreator) || taskCreator}</td></tr>
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Assignee</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${backendServices.getUserNameByEmail(taskAssignee) || taskAssignee}</td></tr>
+            ${taskDueDate ? `<tr><td>Due Date</td><td>${escapeHtml(taskDueDate)}</td></tr>` : ""}
+            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Assigned By</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${backendServices.getUserNameByEmail(taskCreator) || taskCreator}</td></tr>
           </table>
           <div style="margin: 20px 0; text-align: center;">
-            <a href="${getDynamicPortalUrl()}" style="background-color: #6366f1; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
+            <a href="${getDynamicPortalUrl()}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
           </div>
           <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
         `;
 
         if (taskAssignee && taskAssignee.includes("@")) {
-          let ccFinal = null;
-          if (!isClosed) {
-            const todayStrTask = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd");
-            const ccSet = new Set();
-            const cleanAssigneeLower = taskAssignee.toLowerCase().trim();
-            if (taskCreator && taskCreator.includes("@") && taskCreator.toLowerCase().trim() !== cleanAssigneeLower) {
-              ccSet.add(taskCreator.toLowerCase().trim());
-            }
-            if (taskDueDate && taskDueDate <= todayStrTask) {
-              getUserManagers(cleanAssigneeLower).forEach((m) => {
-                if (m && m !== cleanAssigneeLower) ccSet.add(m);
-              });
-            }
-            ccFinal = ccSet.size > 0 ? Array.from(ccSet).join(",") : null;
-          }
-          sendMailAsync_(taskSubject, taskAssignee, notifBody, ccFinal, false, taskAssignee, { noManagerCc: true });
+          const creatorMailbox = backendServices.mailboxes(taskCreator)[0];
+          const ccFinal = creatorMailbox !== extractCleanEmail(taskAssignee) ? creatorMailbox : null;
+          backendServices.sendMailAsync(taskSubject, taskAssignee, notifBody, ccFinal, false, creatorMailbox || taskAssignee, null);
         }
       }
     } catch (mailNotifErr) {
     }
 
-    invalidateSummaryCache();
+    invalidateSummaryCache_();
     return "Success - Task status updated to " + cleanStatus + "." + nextMsg;
   } catch (e) {
     return "Error - Failed to update task: " + (e.message || e);
   }
-}
+};
 
 /**
-* Modifies an existing task's fields and dispatches reassignment emails to previous and new assignees. Edits an open task's fields and notifies assignees for privileged Admins or Managers.
+* Edits an open task for its creator while preserving its original assignee.
 */
 function editTask(taskId, taskDataJson, authToken) {
   try {
-    const session = requireAuthSession(authToken, { requirePrivileged: true });
-    if (!session) {
-      return "Error - Unauthorized: Only Admins and Managers can edit tasks.";
-    }
+    const session = requireAuthSession(authToken);
+    if (!session) return "Error - Unauthorized: Valid session required.";
+    return withScriptLock(() => backendServices.editTask(taskId, taskDataJson, session));
+  } catch (e) {
+    return "Error - Could not save the task. Please try again.";
+  }
+}
+
+backendServices.editTask = function editTask(taskId, taskDataJson, session) {
+  try {
     const callerEmail = session.email;
 
     const cleanTaskId = String(taskId || "").trim();
@@ -9206,7 +11066,7 @@ function editTask(taskId, taskDataJson, authToken) {
       return "Error - Invalid task data payload.";
     }
 
-    const sheet = getTasksSheet();
+    const sheet = backendServices.getTasksSheet();
     const allRows = sheet.getDataRange().getValues();
     const rowIndex = allRows.findIndex((r, i) => i > 0 && (String(r[0] || "").trim() === cleanTaskId || String(r[7] || "").trim() === cleanTaskId));
 
@@ -9218,52 +11078,62 @@ function editTask(taskId, taskDataJson, authToken) {
 
     const idxStatusHeader = taskHeaders.findIndex(h => h.includes("status"));
     const rawExistingStatus = idxStatusHeader !== -1 ? allRows[rowIndex][idxStatusHeader] : (isCol1Id ? allRows[rowIndex][4] : allRows[rowIndex][3]);
-    if (decryptTaskField(rawExistingStatus).toLowerCase() === "closed") {
+    if ([rawExistingStatus, payload.status].some(value => decryptTaskField_(value).toLowerCase() === "hold")) {
+      return "Error - Use the task’s Mark on Hold or Resume action to change its hold status.";
+    }
+    if (decryptTaskField_(rawExistingStatus).toLowerCase() === "closed") {
       return "Error - Closed tasks cannot be edited or deleted.";
     }
 
     const idxAssigneeHeader = taskHeaders.findIndex(h => h.includes("assignee") || h.includes("assigned to"));
     const rawOldAssignee = idxAssigneeHeader !== -1 ? allRows[rowIndex][idxAssigneeHeader] : (isCol1Id ? allRows[rowIndex][1] : allRows[rowIndex][0]);
-    const oldAssignee = decryptValue(rawOldAssignee).trim().toLowerCase();
+    const oldAssignee = backendServices.decryptValue(rawOldAssignee).trim().toLowerCase();
+    const creatorIndex = taskHeaders.findIndex(h => h.includes("created by") || h.includes("assigned by"));
+    const creatorEmail = extractCleanEmail(decryptTaskField_(allRows[rowIndex][creatorIndex >= 0 ? creatorIndex : (isCol1Id ? 7 : 6)]));
+    if (creatorEmail !== callerEmail) return "Error - Only the task creator can edit task details.";
 
     const idxDescHeader = taskHeaders.findIndex(h => h.includes("desc") || h === "task");
-    const rawOldDesc = decryptValue(idxDescHeader !== -1 ? allRows[rowIndex][idxDescHeader] : (isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1])).trim();
+    const rawOldDesc = idxDescHeader !== -1 ? allRows[rowIndex][idxDescHeader] : (isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1]);
 
-    const newAssignee = payload.assignee ? encryptValue(String(payload.assignee).trim().toLowerCase()) : allRows[rowIndex][isCol1Id ? 1 : 0];
-    const newDesc = payload.description ? encryptValue(String(payload.description).trim()) : allRows[rowIndex][isCol1Id ? 2 : 1];
+    const requestedAssignee = extractCleanEmail(payload.assignee);
+    if (requestedAssignee && requestedAssignee !== oldAssignee) return "Error - Task assignee cannot be changed after creation.";
+    const newAssignee = requestedAssignee ? backendServices.encryptValue(requestedAssignee) : rawOldAssignee;
+    const newDesc = payload.description ? backendServices.encryptValue(sanitizeSheetInput(String(payload.description).trim())) : rawOldDesc;
     const hasCalColHeader = taskHeaders.some(h => h.includes("calendar") || h.includes("invite") || h.includes("event"));
     const idxPriorityHeader = taskHeaders.findIndex(h => h.includes("priority"));
     const defaultPriorityIdx = isCol1Id ? ((hasCalColHeader || taskHeaders.length >= 10) ? 5 : 3) : 3;
     const defaultStatusIdx = isCol1Id ? ((hasCalColHeader || taskHeaders.length >= 10) ? 6 : 4) : 5;
     const defaultDueIdx = isCol1Id ? ((hasCalColHeader || taskHeaders.length >= 10) ? 7 : 5) : 6;
-    const newPriority = payload.priority ? String(payload.priority).trim() : (decryptTaskField(allRows[rowIndex][idxPriorityHeader !== -1 ? idxPriorityHeader : defaultPriorityIdx]) || "Normal");
-    const newStatus = payload.status ? String(payload.status).trim() : (decryptTaskField(allRows[rowIndex][idxStatusHeader !== -1 ? idxStatusHeader : defaultStatusIdx]) || "Open");
+    const newPriority = payload.priority ? String(payload.priority).trim() : (decryptTaskField_(allRows[rowIndex][idxPriorityHeader !== -1 ? idxPriorityHeader : defaultPriorityIdx]) || "Normal");
+    const newStatus = payload.status ? String(payload.status).trim() : (decryptTaskField_(allRows[rowIndex][idxStatusHeader !== -1 ? idxStatusHeader : defaultStatusIdx]) || "Open");
     const idxDueHeader = taskHeaders.findIndex(h => h.includes("due"));
-    const newDueDate = payload.dueDate !== undefined ? String(payload.dueDate || "").trim() : decryptTaskField(allRows[rowIndex][idxDueHeader !== -1 ? idxDueHeader : defaultDueIdx], "yyyy-MM-dd");
+    const oldDueDate = decryptTaskField_(allRows[rowIndex][idxDueHeader !== -1 ? idxDueHeader : defaultDueIdx], "yyyy-MM-dd");
+    const newDueDate = payload.dueDate === undefined ? oldDueDate : String(payload.dueDate || "").trim();
+    if (newDueDate !== oldDueDate && backendServices.isInvalidNewTaskDueDate(newDueDate)) return "Error - Select a due date of today or later.";
 
-    const finalNewAssignee = decryptValue(newAssignee).trim().toLowerCase();
-    const finalDesc = decryptValue(newDesc).trim();
+    const finalNewAssignee = backendServices.decryptValue(newAssignee).trim().toLowerCase();
+    const finalDesc = backendServices.decryptValue(newDesc).trim();
 
     const idxRecHeader = taskHeaders.findIndex(h => h.includes("recur"));
-    const newRecurrence = payload.recurrence ? String(payload.recurrence).trim() : (decryptTaskField(idxRecHeader !== -1 ? allRows[rowIndex][idxRecHeader] : (isCol1Id ? allRows[rowIndex][3] : allRows[rowIndex][7])) || "None");
+    const newRecurrence = payload.recurrence ? String(payload.recurrence).trim() : (decryptTaskField_(idxRecHeader !== -1 ? allRows[rowIndex][idxRecHeader] : (isCol1Id ? allRows[rowIndex][3] : allRows[rowIndex][7])) || "None");
     const idxCalCol = taskHeaders.findIndex(h => h.includes("calendar") || h.includes("invite") || h.includes("event"));
-    let existingEventId = decryptTaskField(idxCalCol !== -1 ? allRows[rowIndex][idxCalCol] : (isCol1Id ? (allRows[rowIndex][4] || allRows[rowIndex][9]) : (allRows[rowIndex][3] || allRows[rowIndex][8])));
+    const existingEventId = decryptTaskField_(idxCalCol >= 0 ? allRows[rowIndex][idxCalCol] : (taskHeaders.length ? "" : (isCol1Id ? allRows[rowIndex][9] : allRows[rowIndex][8])));
 
-    const sendInvite = !!payload.sendCalendarInvite;
-    let updatedEventId = existingEventId;
-    try {
-      updatedEventId = syncTaskWithCalendar({
+    const sendInvite = Boolean(payload.sendCalendarInvite && newDueDate);
+    const wasAttached = Boolean(existingEventId && existingEventId !== "No");
+    let updatedEventId = "";
+    if (sendInvite || wasAttached) {
+      updatedEventId = backendServices.syncTaskWithCalendar({
         taskId: cleanTaskId,
         description: finalDesc,
         priority: newPriority,
         status: newStatus,
-        dueDate: newDueDate,
+        dueDate: sendInvite ? newDueDate : oldDueDate,
         assignee: finalNewAssignee,
-        createdBy: decryptValue(isCol1Id ? allRows[rowIndex][7] : allRows[rowIndex][6]),
+        createdBy: creatorEmail,
         recurrence: newRecurrence,
         calendarEventId: existingEventId
-      }, existingEventId ? "UPDATE" : (sendInvite ? "CREATE" : "UPDATE")) || existingEventId;
-    } catch (calErr) {
+      }, sendInvite ? (wasAttached ? "UPDATE" : "CREATE") : "DELETE") || "";
     }
 
     const isRecAtD = isCol1Id && (
@@ -9274,15 +11144,30 @@ function editTask(taskId, taskDataJson, authToken) {
 
     const hasCalCol = taskHeaders.some(h => h.includes("calendar") || h.includes("invite") || h.includes("event"));
 
-    const encRec = encryptValue(newRecurrence);
-    const encCal = encryptValue(updatedEventId || existingEventId || (sendInvite ? "Yes" : "No"));
-    const encPriority = encryptValue(newPriority);
-    const encStatus = encryptValue(newStatus);
-    const encDue = newDueDate ? encryptValue(newDueDate) : "";
+    const encRec = backendServices.encryptValue(newRecurrence);
+    const encCal = backendServices.encryptValue(updatedEventId || (sendInvite ? "Yes" : "No"));
+    const encPriority = backendServices.encryptValue(newPriority);
+    const encStatus = backendServices.encryptValue(newStatus);
+    const encDue = newDueDate ? backendServices.encryptValue(newDueDate) : "";
 
-    if (isCol1Id) {
+    const columns = getTaskSheetColumnIndices(allRows[0]);
+    if ([columns.idxAssignee, columns.idxDesc, columns.idxPriority, columns.idxStatus, columns.idxDueDate, columns.idxCreatedBy].every(index => index >= 0)) {
+      const row = allRows[rowIndex].slice();
+      row[columns.idxAssignee] = newAssignee;
+      row[columns.idxDesc] = newDesc;
+      row[columns.idxPriority] = encPriority;
+      row[columns.idxStatus] = encStatus;
+      row[columns.idxDueDate] = encDue;
+      if (columns.idxRec >= 0) row[columns.idxRec] = encRec;
+      if (columns.idxCal >= 0) row[columns.idxCal] = encCal;
+      else if (sendInvite) {
+        sheet.getRange(1, row.length + 1).setValue("Calendar");
+        row.push(encCal);
+      }
+      sheet.getRange(rowNum, 1, 1, row.length).setValues([row]);
+    } else if (isCol1Id) {
       if (hasCalCol || taskHeaders.length >= 10) {
-        const createdVal = decryptTaskField(allRows[rowIndex][8], "yyyy-MM-dd HH:mm:ss");
+        const createdVal = decryptTaskField_(allRows[rowIndex][8], "yyyy-MM-dd HH:mm:ss");
         sheet.getRange(rowNum, 2, 1, 9).setValues([[
             newAssignee,
             newDesc,
@@ -9291,11 +11176,11 @@ function editTask(taskId, taskDataJson, authToken) {
             encPriority,
             encStatus,
             encDue,
-            createdVal ? encryptValue(createdVal) : "",
+            createdVal ? backendServices.encryptValue(createdVal) : "",
             allRows[rowIndex][9]
         ]]);
       } else if (isRecAtD) {
-        const createdVal = decryptTaskField(allRows[rowIndex][7], "yyyy-MM-dd HH:mm:ss");
+        const createdVal = decryptTaskField_(allRows[rowIndex][7], "yyyy-MM-dd HH:mm:ss");
         sheet.getRange(rowNum, 2, 1, 9).setValues([[
             newAssignee,
             newDesc,
@@ -9303,19 +11188,19 @@ function editTask(taskId, taskDataJson, authToken) {
             encPriority,
             encStatus,
             encDue,
-            createdVal ? encryptValue(createdVal) : "",
+            createdVal ? backendServices.encryptValue(createdVal) : "",
             allRows[rowIndex][8],
             encCal
         ]]);
       } else {
-        const createdVal = decryptTaskField(allRows[rowIndex][6], "yyyy-MM-dd HH:mm:ss");
+        const createdVal = decryptTaskField_(allRows[rowIndex][6], "yyyy-MM-dd HH:mm:ss");
         sheet.getRange(rowNum, 2, 1, 9).setValues([[
             newAssignee,
             newDesc,
             encPriority,
             encStatus,
             encDue,
-            createdVal ? encryptValue(createdVal) : "",
+            createdVal ? backendServices.encryptValue(createdVal) : "",
             allRows[rowIndex][7],
             encRec,
             encCal
@@ -9336,28 +11221,8 @@ function editTask(taskId, taskDataJson, authToken) {
     let icsSpec = null;
     if (sendInvite && newDueDate) {
       try {
-        const cleanDateStr = newDueDate ? newDueDate.replace(/-/g, "") : Utilities.formatDate(new Date(), "UTC", "yyyyMMdd");
-        const icsContent = [
-          "BEGIN:VCALENDAR",
-          "PRODID:-//" + getDynamicAppName() + "//Plan My Day//EN",
-          "VERSION:2.0",
-          "CALSCALE:GREGORIAN",
-          "METHOD:REQUEST",
-          "BEGIN:VEVENT",
-          `UID:${cleanTaskId}@wealthmanagement.app`,
-          `DTSTAMP:${Utilities.formatDate(new Date(), "UTC", "yyyyMMdd'T'HHmmss'Z'")}`,
-          `ORGANIZER;CN=Wealth Manager:mailto:${callerEmail || finalNewAssignee}`,
-          `ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE;CN=${finalNewAssignee}:mailto:${finalNewAssignee}`,
-          `SUMMARY:Plan My Day: ${finalDesc.substring(0, 50)}`,
-          `DESCRIPTION:Task: ${finalDesc}\\nPriority: ${newPriority}\\nDue Date: ${newDueDate || "No deadline"}\\nAssigned By: ${callerEmail}\\nPortal: ${getDynamicPortalUrl()}`,
-          `DTSTART;VALUE=DATE:${cleanDateStr}`,
-          `DTEND;VALUE=DATE:${cleanDateStr}`,
-          "STATUS:CONFIRMED",
-          "SEQUENCE:1",
-          "END:VEVENT",
-          "END:VCALENDAR"
-        ].join("\r\n");
-        icsSpec = { content: icsContent, filename: `task-${cleanTaskId}.ics` };
+        const icsContent = backendServices.buildTaskCalendarIcs(cleanTaskId, finalDesc, newDueDate, newPriority, 1);
+        if (icsContent) icsSpec = { content: icsContent, filename: "task-" + cleanTaskId + ".ics" };
       } catch (icsErr) {
       }
     }
@@ -9368,53 +11233,8 @@ function editTask(taskId, taskDataJson, authToken) {
         return s.length > maxLen ? s.slice(0, maxLen).trim() + "..." : s;
       };
       const shortDesc = escapeHtml(truncateDesc(finalDesc, 120));
-      const taskSubject = "[Plan My Day] Task Notification";
-      const editorName = getUserNameByEmail(callerEmail) || "Administrator";
-
-      if (oldAssignee && finalNewAssignee && oldAssignee !== finalNewAssignee) {
-
-        const oldBody = `
-          <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Task Reassigned</div>
-          <p>The task "<b>${shortDesc}</b>" previously assigned to you has been reassigned to <b>${getUserNameByEmail(finalNewAssignee) || finalNewAssignee}</b> by <b>${editorName}</b> in Plan My Day.</p>
-          <div style="margin: 20px 0; text-align: center;">
-            <a href="${getDynamicPortalUrl()}" style="background-color: #6366f1; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
-          </div>
-          <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-        `;
-        if (oldAssignee.includes("@")) {
-          const ccEditor = (callerEmail && callerEmail.toLowerCase().trim() !== oldAssignee.toLowerCase().trim()) ? callerEmail : null;
-          sendMailAsync_(taskSubject, oldAssignee, oldBody, ccEditor, null, oldAssignee);
-        }
-
-        const newBody = `
-          <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">New Task Assigned to You</div>
-          <p>A task has been assigned to you by <b>${editorName}</b> in Plan My Day:</p>
-          <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
-            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Description</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${shortDesc}</td></tr>
-            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Priority</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${newPriority}</td></tr>
-            <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Due Date</td><td style="padding: 8px; border: 1px solid #e2e8f0; color: #ef4444; font-weight: bold;">${newDueDate || "No deadline"}</td></tr>
-          </table>
-          <div style="margin: 20px 0; text-align: center;">
-            <a href="${getDynamicPortalUrl()}" style="background-color: #6366f1; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
-          </div>
-          <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-        `;
-        if (finalNewAssignee.includes("@")) {
-          const todayStrTask = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd");
-          const isEditClosed = String(newStatus || "").trim().toLowerCase() === "closed" || String(newStatus || "").trim().toLowerCase() === "completed";
-          let ccFinal = null;
-          if (!isEditClosed) {
-            const ccSet = new Set();
-            const cleanAssigneeLower = finalNewAssignee.toLowerCase().trim();
-            if (callerEmail && callerEmail.toLowerCase().trim() !== cleanAssigneeLower) ccSet.add(callerEmail.toLowerCase().trim());
-            if (newDueDate && newDueDate <= todayStrTask) {
-              getUserManagers(cleanAssigneeLower).forEach((m) => { if (m && m !== cleanAssigneeLower) ccSet.add(m); });
-            }
-            ccFinal = ccSet.size > 0 ? Array.from(ccSet).join(",") : null;
-          }
-          sendMailAsync_(taskSubject, finalNewAssignee, newBody, ccFinal, false, finalNewAssignee, { noManagerCc: true }, icsSpec);
-        }
-      } else {
+      const taskSubject = PLAN_MY_DAY_TASK_SUBJECT;
+      const editorName = backendServices.getUserNameByEmail(callerEmail) || "Manager";
 
         const updateBody = `
           <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Task Details Updated</div>
@@ -9426,35 +11246,23 @@ function editTask(taskId, taskDataJson, authToken) {
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Status</td><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold;">${newStatus}</td></tr>
           </table>
           <div style="margin: 20px 0; text-align: center;">
-            <a href="${getDynamicPortalUrl()}" style="background-color: #6366f1; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
+            <a href="${getDynamicPortalUrl()}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
           </div>
           <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
         `;
         if (finalNewAssignee && finalNewAssignee.includes("@")) {
-          const todayStrTask = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd");
-          const isEditClosed = String(newStatus || "").trim().toLowerCase() === "closed" || String(newStatus || "").trim().toLowerCase() === "completed";
-          let ccFinal = null;
-          if (!isEditClosed) {
-            const ccSet = new Set();
-            const cleanAssigneeLower = finalNewAssignee.toLowerCase().trim();
-            if (callerEmail && callerEmail.toLowerCase().trim() !== cleanAssigneeLower) ccSet.add(callerEmail.toLowerCase().trim());
-            if (newDueDate && newDueDate <= todayStrTask) {
-              getUserManagers(cleanAssigneeLower).forEach((m) => { if (m && m !== cleanAssigneeLower) ccSet.add(m); });
-            }
-            ccFinal = ccSet.size > 0 ? Array.from(ccSet).join(",") : null;
-          }
-          sendMailAsync_(taskSubject, finalNewAssignee, updateBody, ccFinal, false, finalNewAssignee, { noManagerCc: true }, icsSpec);
+          const ccFinal = creatorEmail !== finalNewAssignee ? creatorEmail : null;
+          backendServices.sendMailAsync(taskSubject, finalNewAssignee, updateBody, ccFinal, false, finalNewAssignee, null, icsSpec);
         }
-      }
     } catch (mailErr) {
     }
 
-    invalidateSummaryCache();
+    invalidateSummaryCache_();
     return "Success - Task updated successfully (" + cleanTaskId + ")";
   } catch (e) {
     return "Error - Failed to edit task: " + (e.message || e);
   }
-}
+};
 
 /**
 * Permanently removes a task from the Tasks spreadsheet and notifies the assignee via email.
@@ -9469,7 +11277,7 @@ function deleteTask(taskId, authToken) {
     if (!cleanTaskId) return "Error - Task ID is required.";
 
     return withScriptLock(() => {
-      const sheet = getTasksSheet();
+      const sheet = backendServices.getTasksSheet();
       const allRows = sheet.getDataRange().getValues();
       const rowIndex = allRows.findIndex((r, i) => i > 0 && (String(r[0] || "").trim() === cleanTaskId || String(r[7] || "").trim() === cleanTaskId));
 
@@ -9480,7 +11288,7 @@ function deleteTask(taskId, authToken) {
 
       const idxCreatedBy = headers.findIndex(h => h.includes("created by") || h.includes("assigned by"));
       const rawCreator = idxCreatedBy !== -1 ? allRows[rowIndex][idxCreatedBy] : (isCol1Id ? (allRows[rowIndex][9] !== undefined ? allRows[rowIndex][9] : allRows[rowIndex][7]) : allRows[rowIndex][6]);
-      const creatorEmail = decryptValue(rawCreator).trim().toLowerCase();
+      const creatorEmail = backendServices.decryptValue(rawCreator).trim().toLowerCase();
 
       if (!isPrivileged && creatorEmail !== callerEmail.toLowerCase()) {
         return "Error - Unauthorized: You can only delete tasks that you created.";
@@ -9488,15 +11296,17 @@ function deleteTask(taskId, authToken) {
 
       const idxAssignee = headers.findIndex(h => h.includes("assignee") || h.includes("assigned to"));
       const rawAssignee = idxAssignee !== -1 ? allRows[rowIndex][idxAssignee] : (isCol1Id ? allRows[rowIndex][1] : allRows[rowIndex][0]);
-      const taskAssignee = decryptValue(rawAssignee).trim().toLowerCase();
+      const taskAssignee = backendServices.decryptValue(rawAssignee).trim().toLowerCase();
       const idxDesc = headers.findIndex(h => h.includes("desc") || h === "task");
-      const rawDesc = decryptValue(idxDesc !== -1 ? allRows[rowIndex][idxDesc] : (isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1]));
+      const rawDesc = backendServices.decryptValue(idxDesc !== -1 ? allRows[rowIndex][idxDesc] : (isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1]));
 
-      const existingDeleteCalId = (isCol1Id ? String(allRows[rowIndex][4] || allRows[rowIndex][9] || "") : String(allRows[rowIndex][3] || allRows[rowIndex][8] || "")).trim();
+      const columns = getTaskSheetColumnIndices(headers);
+      const dueDate = decryptTaskField_(allRows[rowIndex][columns.idxDueDate >= 0 ? columns.idxDueDate : (isCol1Id ? 5 : 4)], "yyyy-MM-dd");
+      const existingDeleteCalId = columns.idxCal >= 0 ? decryptTaskField_(allRows[rowIndex][columns.idxCal]) : "";
       try {
-        syncTaskWithCalendar({
+        if (existingDeleteCalId && existingDeleteCalId !== "No") backendServices.syncTaskWithCalendar({
           taskId: cleanTaskId,
-          dueDate: isCol1Id ? allRows[rowIndex][5] : allRows[rowIndex][4],
+          dueDate,
           calendarEventId: existingDeleteCalId
         }, "DELETE");
       } catch (calErr) {}
@@ -9506,22 +11316,23 @@ function deleteTask(taskId, authToken) {
         sheet.insertRowAfter(sheet.getMaxRows());
       }
       sheet.deleteRow(rowIndex + 1);
-      invalidateSummaryCache();
+      invalidateSummaryCache_();
 
       try {
         if (taskAssignee && taskAssignee.includes("@")) {
-          const taskSubject = "[Plan My Day] Task Notification";
-          const deleterName = getUserNameByEmail(callerEmail) || "Administrator";
+          const taskSubject = PLAN_MY_DAY_TASK_SUBJECT;
+          const deleterName = backendServices.getUserNameByEmail(callerEmail) || "Manager";
           const deleteBody = `
             <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Task Deleted</div>
             <p>The task "<b>${escapeHtml(rawDesc || "Task")}</b>" previously assigned to you has been deleted by <b>${escapeHtml(deleterName)}</b> in Plan My Day.</p>
+            ${dueDate ? `<p><strong>Due date:</strong> ${escapeHtml(dueDate)}</p>` : ""}
             <div style="margin: 20px 0; text-align: center;">
-              <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color: #6366f1; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
+              <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
             </div>
             <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
           `;
-          const ccUser = (creatorEmail && creatorEmail.includes("@") && creatorEmail !== taskAssignee) ? creatorEmail : ((callerEmail && callerEmail !== taskAssignee) ? callerEmail : null);
-          sendMailAsync_(taskSubject, taskAssignee, deleteBody, ccUser, null, taskAssignee);
+          const ccUser = creatorEmail && creatorEmail !== taskAssignee ? creatorEmail : null;
+          backendServices.sendMailAsync(taskSubject, taskAssignee, deleteBody, ccUser, null, taskAssignee);
         }
       } catch (delMailErr) {}
 
@@ -9584,7 +11395,7 @@ function parseAppsListConfig(rawAppsList) {
 */
 function getConfiguredAppSheetName(tabId, fallbackName) {
   try {
-    const cfg = getAppDetailsConfig();
+    const cfg = backendServices.getAppDetailsConfig();
     const list = parseAppsListConfig(cfg && cfg.appsList);
     const match = list.find((a) => a.tabId === tabId);
     if (match && match.name) return match.name;
@@ -9595,9 +11406,9 @@ function getConfiguredAppSheetName(tabId, fallbackName) {
 /**
 * Executes syncAppCoreSheetsOnAppsListChange.
 */
-function syncAppCoreSheetsOnAppsListChange(oldRawAppsList, newRawAppsList) {
+backendServices.syncAppCoreSheetsOnAppsListChange = function syncAppCoreSheetsOnAppsListChange(oldRawAppsList, newRawAppsList) {
   let coreWb = null;
-  try { coreWb = getBaseAppDataWorkbook(); } catch (e) {}
+  try { coreWb = backendServices.getBaseAppDataWorkbook(); } catch (e) {}
   if (!coreWb) return;
 
   const oldList = parseAppsListConfig(oldRawAppsList);
@@ -9630,40 +11441,43 @@ function syncAppCoreSheetsOnAppsListChange(oldRawAppsList, newRawAppsList) {
     }
   });
 
-  _cache.tasksSheet = null;
-  _cache.goldSheet = null;
-  _cache.ceremonialSheet = null;
-  try { CacheService.getScriptCache().removeAll(["tasks_sheet_loc", "gold_sheet_loc"]); } catch (e) {}
-}
+  executionCache.tasksSheet = null;
+  executionCache.goldSheet = null;
+  executionCache.ceremonialSheet = null;
+  try { CacheService.getScriptCache().removeAll(["tasks_sheet_loc_v2", "gold_sheet_loc"]); } catch (e) {}
+};
 
 /**
 * Immediately enables Under Maintenance in App Details, emails group mail, and assigns a manager investigation task.
 */
-function triggerEmergencyMaintenanceLock(reason, actorEmail, source, offendingPayload) {
+backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaintenanceLock(reason, actorEmail, source, offendingPayload) {
   try {
     const now = new Date();
     const end = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getHours(), now.getMinutes());
     const fmt = (d) => Utilities.formatDate(d, "Asia/Kolkata", "yyyy-MM-dd HH:mm");
     const maintStr = `${fmt(now)} to ${fmt(end)}`;
     try {
-      const sheet = getAppDetailsSheet();
+      const sheet = backendServices.getAppDetailsSheet();
       if (sheet) {
         const vals = sheet.getDataRange().getValues();
+        const cols = getAppDetailsColumnIndexes_(vals);
         let foundRow = -1;
         for (let i = 1; i < vals.length; i++) {
-          if (String(vals[i][0] || "").trim().toLowerCase() === "appscheduledmaintanencedate") {
+          const decK = String(backendServices.decryptValue(String(vals[i][cols.keyIdx] || "")) || vals[i][cols.keyIdx] || "").trim();
+          if (decK.toLowerCase() === "appscheduledmaintanencedate") {
             foundRow = i + 1;
             break;
           }
         }
-        if (foundRow !== -1) sheet.getRange(foundRow, 2).setValue(maintStr);
+        if (foundRow !== -1) sheet.getRange(foundRow, cols.valIdx + 1).setValue(maintStr);
+        else if (cols.colCount >= 3) sheet.appendRow(["appScheduledMaintanenceDate", "", maintStr]);
         else sheet.appendRow(["appScheduledMaintanenceDate", maintStr]);
       }
-      _cache.appDetailsConfig = null;
-      try { CacheService.getScriptCache().remove("app_details_config"); } catch (cErr) {}
+      executionCache.appDetailsConfig = null;
+      try { CacheService.getScriptCache().remove("app_details_config_v3"); } catch (cErr) {}
     } catch (mErr) {}
 
-    const actorDisplay = actorEmail ? (getUserNameByEmail(actorEmail) || String(actorEmail).split("@")[0]) : "Unknown / Unauthenticated";
+    const actorDisplay = actorEmail ? (backendServices.getUserNameByEmail(actorEmail) || String(actorEmail).split("@")[0]) : "Unknown / Unauthenticated";
     const safeActor = escapeHtml(actorDisplay);
     const safeSource = escapeHtml(source || "Unknown Endpoint");
     const safeReason = escapeHtml(reason || "Suspicious activity detected");
@@ -9671,9 +11485,9 @@ function triggerEmergencyMaintenanceLock(reason, actorEmail, source, offendingPa
     const ts = Utilities.formatDate(now, "Asia/Kolkata", "dd MMM yyyy, hh:mm:ss a");
 
     const alertHtml = `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 640px; margin: 0 auto; border: 1px solid #fecaca; border-radius: 10px; overflow: hidden;">
-        <div style="background: #dc2626; color: #ffffff; padding: 16px 20px; font-weight: 800; font-size: 16px;">SECURITY ALERT: Malicious Activity Detected — App Locked</div>
-        <div style="padding: 18px 20px; background: #ffffff; color: #1e293b; font-size: 13.5px; line-height: 1.6;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif;">
+        <div style="background: #dc2626; color: #ffffff; padding: 14px 16px; font-weight: 800; font-size: 16px; border-radius: 8px 8px 0 0;">SECURITY ALERT: Malicious Activity Detected — App Locked</div>
+        <div style="padding: 14px 0; color: #1e293b; font-size: 13.5px; line-height: 1.6;">
           <p>The application has automatically entered <b>Under Maintenance</b> mode (<code>${escapeHtml(maintStr)}</code>) to block further access.</p>
           <table style="width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px;">
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Timestamp</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(ts)}</td></tr>
@@ -9685,14 +11499,14 @@ function triggerEmergencyMaintenanceLock(reason, actorEmail, source, offendingPa
         </div>
       </div>
     `;
-    const allMgrs = getAllActiveManagerEmails_();
+    const allMgrs = backendServices.getAllActiveManagerEmails();
     if (allMgrs.length > 0) {
       const mgrTarget = allMgrs.join(",");
-      sendMail("[SECURITY ALERT] Malicious Activity Detected", mgrTarget, alertHtml, null, null, false, mgrTarget, { noManagerCc: true });
+      backendServices.sendMail("⚠ [SECURITY ALERT] Malicious Activity Detected", mgrTarget, alertHtml, null, null, false, mgrTarget, { replyToAllManagers: true, managerRecipientsOnly: true });
     }
 
     try {
-      const tasksSheet = getTasksSheet();
+      const tasksSheet = backendServices.getTasksSheet();
       if (tasksSheet) {
         const taskHeaders = (tasksSheet.getRange(1, 1, 1, Math.max(1, tasksSheet.getLastColumn())).getValues()[0] || []).map(h => String(h || "").trim().toLowerCase());
         const hasTaskIdCol = taskHeaders.some(h => h.includes("task id") || h.includes("unique id") || h === "id");
@@ -9705,11 +11519,11 @@ function triggerEmergencyMaintenanceLock(reason, actorEmail, source, offendingPa
           const tId = "TSK-" + Utilities.formatDate(now, "Asia/Kolkata", "yyyyMMdd") + "-" + Math.floor(1000 + Math.random() * 9000);
           let row = [];
           if (hasTaskIdCol && (hasCalCol || taskHeaders.length >= 10)) {
-            row = [tId, encryptValue(mgrEmail), encryptValue(taskDesc), encryptValue("None"), encryptValue("No"), encryptValue("High"), encryptValue("Open"), encryptValue(dueStr), encryptValue(nowStr), encryptValue(sysEmail)];
+            row = [tId, backendServices.encryptValue(mgrEmail), backendServices.encryptValue(taskDesc), backendServices.encryptValue("None"), backendServices.encryptValue("No"), backendServices.encryptValue("High"), backendServices.encryptValue("Open"), backendServices.encryptValue(dueStr), backendServices.encryptValue(nowStr), backendServices.encryptValue(sysEmail)];
           } else if (hasTaskIdCol) {
-            row = [tId, encryptValue(mgrEmail), encryptValue(taskDesc), encryptValue("None"), encryptValue("High"), encryptValue("Open"), encryptValue(dueStr), encryptValue(nowStr), encryptValue(sysEmail)];
+            row = [tId, backendServices.encryptValue(mgrEmail), backendServices.encryptValue(taskDesc), backendServices.encryptValue("None"), backendServices.encryptValue("High"), backendServices.encryptValue("Open"), backendServices.encryptValue(dueStr), backendServices.encryptValue(nowStr), backendServices.encryptValue(sysEmail)];
           } else {
-            row = [encryptValue(mgrEmail), encryptValue(taskDesc), encryptValue("None"), encryptValue("No"), encryptValue("High"), encryptValue("Open"), encryptValue(dueStr), encryptValue(nowStr), encryptValue(sysEmail)];
+            row = [backendServices.encryptValue(mgrEmail), backendServices.encryptValue(taskDesc), backendServices.encryptValue("None"), backendServices.encryptValue("No"), backendServices.encryptValue("High"), backendServices.encryptValue("Open"), backendServices.encryptValue(dueStr), backendServices.encryptValue(nowStr), backendServices.encryptValue(sysEmail)];
           }
           tasksSheet.insertRowBefore(2);
           tasksSheet.getRange(2, 1, 1, row.length).setValues([row]);
@@ -9717,20 +11531,21 @@ function triggerEmergencyMaintenanceLock(reason, actorEmail, source, offendingPa
       }
     } catch (tErr) {}
   } catch (e) {}
-}
+};
 
 /**
 * Loads and caches key-value application settings including maintenance window state.
 */
-function getAppDetailsConfig() {
-  if (_cache.appDetailsConfig) return _cache.appDetailsConfig;
-  const cacheKey = "app_details_config";
+backendServices.getAppDetailsConfig = function getAppDetailsConfig() {
+  if (executionCache.appDetailsConfig) return executionCache.appDetailsConfig;
+  const cacheKey = "app_details_config_v3";
   try {
     const cached = CacheService.getScriptCache().get(cacheKey);
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 2) {
-        _cache.appDetailsConfig = parsed;
+      if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 2 &&
+          Object.values(parsed).some((val) => typeof val === "string" && val.trim() !== "")) {
+        executionCache.appDetailsConfig = parsed;
         return parsed;
       }
     }
@@ -9739,14 +11554,15 @@ function getAppDetailsConfig() {
   const config = {};
   let hasSheetEntries = false;
   try {
-    const sheet = getAppDetailsSheet();
+    const sheet = backendServices.getAppDetailsSheet();
     if (sheet) {
       const vals = sheet.getDataRange().getValues();
       if (vals && vals.length > 1) {
+        const cols = getAppDetailsColumnIndexes_(vals);
         for (let i = 1; i < vals.length; i++) {
-          const k = String(decryptValue(String(vals[i][0] || "")) || vals[i][0] || "").trim();
-          const rawV = vals[i][1] !== undefined && vals[i][1] !== null ? vals[i][1] : "";
-          const v = String(decryptValue(String(rawV)) || rawV).trim();
+          const k = String(backendServices.decryptValue(String(vals[i][cols.keyIdx] || "")) || vals[i][cols.keyIdx] || "").trim();
+          const rawV = vals[i][cols.valIdx] !== undefined && vals[i][cols.valIdx] !== null ? vals[i][cols.valIdx] : "";
+          const v = String(backendServices.decryptValue(String(rawV)) || rawV).trim();
           if (k) {
             config[k] = v;
             hasSheetEntries = true;
@@ -9754,9 +11570,6 @@ function getAppDetailsConfig() {
         }
       }
     }
-    config.portalUrl = config.appProdUrl || (typeof ScriptApp !== "undefined" && ScriptApp.getService ? ScriptApp.getService().getUrl() : "");
-    config.viewInPortalUrl = config.portalUrl;
-
     const maintWindow = parseMaintenanceWindow(config.appScheduledMaintanenceDate);
     config.isUnderMaintenance = Boolean(maintWindow.isUnderMaintenance);
     config.maintenanceStart = maintWindow.startStr;
@@ -9771,54 +11584,119 @@ function getAppDetailsConfig() {
     }
   } catch (err) {}
 
-  _cache.appDetailsConfig = config;
+  executionCache.appDetailsConfig = config;
   return config;
-}
+};
 
 /**
 * Returns cached App Details config without opening spreadsheets or Drive.
 */
-function getCachedAppDetailsConfigOnly() {
-  if (_cache.appDetailsConfig && Object.keys(_cache.appDetailsConfig).length > 2) {
-    return _cache.appDetailsConfig;
+backendServices.getCachedAppDetailsConfigOnly = function getCachedAppDetailsConfigOnly() {
+  if (executionCache.appDetailsConfig && Object.keys(executionCache.appDetailsConfig).length > 2) {
+    return executionCache.appDetailsConfig;
   }
   try {
-    const cached = CacheService.getScriptCache().get("app_details_config");
+    const cached = CacheService.getScriptCache().get("app_details_config_v3");
     if (cached) {
       const parsed = JSON.parse(cached);
-      if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 2) {
-        _cache.appDetailsConfig = parsed;
+      if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 2 &&
+          Object.values(parsed).some((val) => typeof val === "string" && val.trim() !== "")) {
+        executionCache.appDetailsConfig = parsed;
         return parsed;
       }
     }
   } catch (e) {}
   return null;
-}
+};
 
-/**
-* Converts a Google Drive share/uc URL into a direct .png image URL for favicon/logo rendering.
-*/
-function normalizeAppLogoUrl(rawUrl) {
+backendServices.getAppLogoDriveId = function getAppLogoDriveId(rawUrl) {
   const url = String(rawUrl || "").trim();
-  if (!url) return "";
-  const m = url.match(/drive\.google\.com\/file\/d\/([^/?#]+)/i) || url.match(/drive\.google\.com\/.*[?&]id=([^&#]+)/i);
-  return (m && m[1]) ? ("https://drive.google.com/thumbnail?id=" + m[1] + "&sz=w256&ext=.png") : url;
-}
+  if (/^https:\/\/drive\.google\.com\//i.test(url)) {
+    const file = url.match(/^https:\/\/drive\.google\.com\/file\/d\/([\w-]+)(?=[/?#]|$)/i);
+    const query = url.match(/^https:\/\/drive\.google\.com\/(?:open|uc|thumbnail)\?[^#]*?\bid=([\w-]+)(?=[&#]|$)/i);
+    const id = (file || query)?.[1];
+    return id || "";
+  }
+  return "";
+};
+
+backendServices.normalizeAppLogoUrl = function normalizeAppLogoUrl(value) {
+  const id = backendServices.getAppLogoDriveId(value);
+  if (id) return "https://drive.google.com/thumbnail?id=" + id + "&sz=w256&ext=.png";
+  const url = String(value || "").trim();
+  return /^https:\/\/(?:lh[3-6]\.googleusercontent\.com|www\.gstatic\.com)\/[^\s<>"'\\]+$/i.test(url) ? url : "";
+};
+
+backendServices.setPortalFavicon = function setPortalFavicon(output, url) {
+  if (url) {
+    try { output.setFaviconUrl(url); } catch (error) {}
+  }
+  return output;
+};
 
 /**
-* Safely sets favicon URL on HtmlOutput without failing page initialization if Apps Script rejects the image type.
+* Embeds a configured Drive image when it fits in the public configuration.
 */
-function applyFaviconSafely(htmlOutput, faviconUrl) {
-  if (!htmlOutput || !faviconUrl) return htmlOutput;
+backendServices.getAppLogoData = function getAppLogoData(value) {
+  const id = backendServices.getAppLogoDriveId(value);
+  if (!id) return "";
+  const key = "inline_app_logo_" + id;
   try {
-    htmlOutput.setFaviconUrl(faviconUrl);
-  } catch (e) {}
-  return htmlOutput;
-}
+    const cache = CacheService.getScriptCache();
+    const cached = cache.get(key);
+    if (cached !== null && cached !== undefined) return cached === "-" ? "" : cached;
+    const file = DriveApp.getFileById(id);
+    const maxBytes = 65536;
+    const mime = /^(?:image\/(?:png|jpeg|webp|gif))$/;
+    const blob = file.getSize() <= maxBytes && mime.test(file.getMimeType()) ? file.getBlob() : file.getThumbnail();
+    const bytes = blob?.getBytes();
+    const type = blob?.getContentType();
+    const image = bytes?.length > 0 && bytes.length <= maxBytes && mime.test(type)
+      ? "data:" + type + ";base64," + Utilities.base64Encode(bytes) : "";
+    try { cache.put(key, image || "-", 600); } catch (cacheError) {}
+    return image;
+  } catch (error) {
+    return "";
+  }
+};
 
 /**
 * Builds the sanitized public application configuration object safe for client hydration.
 */
+backendServices.getPublicSignupError = function getPublicSignupError(config) {
+  const value = getAppConfigValue(config, ["allowSignup"]).toLowerCase();
+  if (value === "yes") return "";
+  if (value === "no") return "Error - Public signup is disabled.";
+  return "Error - Signup is currently unavailable.";
+};
+
+const liveBullionScheduleKey = "liveGolld&SilverMarketHours";
+const marketWeekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+backendServices.parseMarketHours = function parseMarketHours(value) {
+  let config;
+  try { config = typeof value === "string" ? JSON.parse(value) : value; }
+  catch (error) { return null; }
+  if (!config?.weekly_schedule || typeof config.weekly_schedule !== "object" ||
+      Object.keys(config.weekly_schedule).length !== marketWeekdays.length) return null;
+  const weekly_schedule = {};
+  const clock = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+  for (const day of marketWeekdays) {
+    const inactive = config.weekly_schedule[day]?.inactive_windows;
+    if (!Array.isArray(inactive) || inactive.some(window => !clock.test(window?.start) ||
+        !clock.test(window?.end) || window.start > window.end)) return null;
+    const windows = inactive.map(({ start, end }) => ({ start, end })).sort((a, b) => a.start.localeCompare(b.start));
+    if (windows.some((window, index) => index > 0 && window.start <= windows[index - 1].end)) return null;
+    weekly_schedule[day] = { inactive_windows: windows };
+  }
+  return { weekly_schedule };
+};
+
+backendServices.hasActiveMarketMinutes = function hasActiveMarketMinutes(windows) {
+  const minute = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+  return windows.reduce((total, window) => total + minute(window.end) - minute(window.start) + 1, 0) < 1440;
+};
+
 function buildPublicAppConfig(appDetails) {
   const cfg = (appDetails && typeof appDetails === "object") ? appDetails : {};
   const maintWindow = (cfg.isUnderMaintenance !== undefined)
@@ -9833,6 +11711,7 @@ function buildPublicAppConfig(appDetails) {
   const dynamicAppName = (cfg.appName !== undefined && cfg.appName !== null) ? String(cfg.appName).trim() : "";
   const dynamicAppVersion = (cfg.appVersion !== undefined && cfg.appVersion !== null) ? String(cfg.appVersion).trim() : "";
   const dynamicAppTitle = dynamicAppVersion ? (dynamicAppName + " (" + dynamicAppVersion + ")") : dynamicAppName;
+  const signupSetting = getAppConfigValue(cfg, ["allowSignup"]).toLowerCase();
   let leadershipTeam = [];
   const rawTeam = getCfgCI("leadershipTeam");
   if (rawTeam) {
@@ -9846,44 +11725,46 @@ function buildPublicAppConfig(appDetails) {
       }
     } catch (e) {}
   }
-  if (leadershipTeam.length === 0) {
-    const ceoFallback = String(getCfgCI("ceo") || "").trim();
-    const archFallback = String(getCfgCI("leadArchitect") || getCfgCI("architect") || "").trim();
-    const devFallback = String(getCfgCI("leadDeveloper") || getCfgCI("developer") || "").trim();
-    if (ceoFallback) leadershipTeam.push({ role: "CEO", name: ceoFallback });
-    if (archFallback) leadershipTeam.push({ role: "Architect", name: archFallback });
-    if (devFallback) leadershipTeam.push({ role: "Developer", name: devFallback });
-  }
   return {
     appName: dynamicAppName,
     appVersion: dynamicAppVersion,
     appTitle: dynamicAppTitle,
-    appLogoUrl: normalizeAppLogoUrl(getCfgCI("appLogoUrl")),
+    allowSignup: signupSetting === "yes" ? "Yes" : (signupSetting === "no" ? "No" : ""),
+    appLogoUrl: backendServices.getAppLogoData(getCfgCI("appLogoUrl")) || backendServices.normalizeAppLogoUrl(getCfgCI("appLogoUrl")),
     appScheduledMaintanenceDate: cfg.appScheduledMaintanenceDate || "",
     isUnderMaintenance: Boolean(maintWindow.isUnderMaintenance),
     maintenanceStart: maintWindow.startStr,
     maintenanceEnd: maintWindow.endStr,
-    appsList: cfg.appsList || "",
+    appsList: JSON.stringify(parseAppsListConfig(cfg.appsList).map(app => ({
+      name: app.name,
+      price: app.price,
+      free: app.free,
+      tabId: /^[a-z][a-z0-9_-]{0,39}$/i.test(app.tabId) ? app.tabId : ""
+    }))),
+    emailAccessOptions: backendServices.getConfiguredEmailAccess(cfg),
+    [liveBullionScheduleKey]: backendServices.parseMarketHours(getCfgCI(liveBullionScheduleKey)),
+    appProdUrl: /^https:\/\/[^\s<>]+$/i.test(getCfgCI("appProdUrl")) ? getCfgCI("appProdUrl") : "",
+    billingEnforcementDay: getCfgCI("billingEnforcementDay"),
     leadershipTeam: leadershipTeam,
-    inactivityTimeoutMinutes: cfg.inactivityTimeoutMinutes || "5",
-    sessionWarningCountdownSeconds: cfg.sessionWarningCountdownSeconds || "60",
-    closedTasksRetentionDays: cfg.closedTasksRetentionDays || "15",
-    otpHistoryRetentionDays: cfg.otpHistoryRetentionDays || "30",
-    otpExpiryMinutes: cfg.otpExpiryMinutes || "10",
-    inactiveWarnDay1: cfg.inactiveWarnDay1 || "25",
-    inactiveWarnDay2: cfg.inactiveWarnDay2 || "31",
-    inactiveDeactivateDays: cfg.inactiveDeactivateDays || "32",
-    goldMilestoneStep: cfg.goldMilestoneStep || "100000",
-    principalMilestoneStep: cfg.principalMilestoneStep || "1000000",
-    pinExpiryDays: cfg.pinExpiryDays || "30"
+    inactivityTimeoutMinutes: getCfgCI("inactivityTimeoutMinutes"),
+    sessionWarningCountdownSeconds: getCfgCI("sessionWarningCountdownSeconds"),
+    closedTasksRetentionDays: getCfgCI("closedTasksRetentionDays"),
+    otpHistoryRetentionDays: getCfgCI("otpHistoryRetentionDays"),
+    otpExpiryMinutes: getCfgCI("otpExpiryMinutes"),
+    inactiveWarnDay1: getCfgCI("inactiveWarnDay1"),
+    inactiveWarnDay2: getCfgCI("inactiveWarnDay2"),
+    inactiveDeactivateDays: getCfgCI("inactiveDeactivateDays"),
+    goldMilestoneStep: getCfgCI("goldMilestoneStep"),
+    principalMilestoneStep: getCfgCI("principalMilestoneStep"),
+    pinExpiryDays: getCfgCI("pinExpiryDays")
   };
 }
 
 /**
 * Reads a required App Details setting (case-insensitive key match) and throws if missing or empty (no fallback).
 */
-function getRequiredAppDetail(key) {
-  const cfg = getAppDetailsConfig();
+backendServices.getRequiredAppDetail = function getRequiredAppDetail(key) {
+  const cfg = backendServices.getAppDetailsConfig();
   let val = "";
   if (cfg && typeof cfg === "object") {
     if (cfg[key] !== undefined && cfg[key] !== null) {
@@ -9900,15 +11781,15 @@ function getRequiredAppDetail(key) {
     throw new Error("Missing required App Details configuration key: " + key);
   }
   return val;
-}
+};
 
 /**
 * Reads a required positive integer setting from App Details config and throws if missing or invalid.
 */
-function getDynamicIntConfig(key, _unusedDefault = null, minVal = 1) {
-  const raw = getRequiredAppDetail(key);
-  const parsed = parseInt(raw, 10);
-  if (isNaN(parsed) || parsed < minVal) {
+function getDynamicIntConfig(key, minVal = 1) {
+  const raw = backendServices.getRequiredAppDetail(key);
+  const parsed = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(parsed) || parsed < minVal) {
     throw new Error("Invalid integer value for App Details key '" + key + "': " + raw);
   }
   return parsed;
@@ -9918,14 +11799,14 @@ function getDynamicIntConfig(key, _unusedDefault = null, minVal = 1) {
 * Returns the configured application display name directly from App Details (throws if missing).
 */
 function getDynamicAppName() {
-  return getRequiredAppDetail("appName");
+  return backendServices.getRequiredAppDetail("appName");
 }
 
 /**
 * Returns the configured application version label directly from App Details config.
 */
 function getDynamicAppVersion() {
-  const cfg = getAppDetailsConfig();
+  const cfg = backendServices.getAppDetailsConfig();
   return (cfg && cfg.appVersion !== undefined && cfg.appVersion !== null) ? String(cfg.appVersion).trim() : "";
 }
 
@@ -9933,28 +11814,27 @@ function getDynamicAppVersion() {
 * Returns the active production portal URL directly from App Details (throws if missing).
 */
 function getDynamicPortalUrl() {
-  return getRequiredAppDetail("appProdUrl");
+  return backendServices.getRequiredAppDetail("appProdUrl");
 }
 
-/**
-* Returns the optional VIP birthday email in lowercase if configured in App Details.
-*/
-function getDynamicVipBirthdayEmail() {
-  try {
-    const cfg = getAppDetailsConfig();
-    const raw = cfg && cfg.vipBirthdayEmail ? String(cfg.vipBirthdayEmail).trim() : "";
-    return raw.toLowerCase();
-  } catch (e) {
-    return "";
-  }
-}
+/** Reads private birthday customization from App Details. */
+backendServices.getVipBirthdaySettings = function getVipBirthdaySettings() {
+  const config = backendServices.getAppDetailsConfig();
+  return {
+    email: extractCleanEmail(getAppConfigValue(config, ["vipBirthdayEmail"])),
+    date: getAppConfigValue(config, ["vipBirthdayDate"]),
+    name: getAppConfigValue(config, ["vipBirthdayName"]),
+    subject: getAppConfigValue(config, ["vipBirthdaySubject"]),
+    message: getAppConfigValue(config, ["vipBirthdayMessage"])
+  };
+};
 
 /**
 * Returns the configured spreadsheet URL for application operational data and Users sheet (throws if missing).
 */
-function getDynamicAppDataSpreadsheetUrl() {
-  return getRequiredAppDetail("appDataAndOtherContributionsSpreadsheetUrl");
-}
+backendServices.getDynamicAppDataSpreadsheetUrl = function getDynamicAppDataSpreadsheetUrl() {
+  return backendServices.getRequiredAppDetail("appDataAndOtherContributionsSpreadsheetUrl");
+};
 
 /**
 * Resolves an App Details setting by exact key or case-insensitive normalized key alias.
@@ -9988,25 +11868,25 @@ function getAppConfigValue(cfg, aliases) {
 /**
 * Returns the configured spreadsheet URL for Gold, Silver, and GMP data (throws if missing).
 */
-function getDynamicGoldSpreadsheetUrl() {
-  return getRequiredAppDetail("liveGoldSilverGMPSpreadsheetUrl");
-}
+backendServices.getDynamicGoldSpreadsheetUrl = function getDynamicGoldSpreadsheetUrl() {
+  return backendServices.getRequiredAppDetail("liveGoldSilverGMPSpreadsheetUrl");
+};
 
 /**
 * Returns the configured spreadsheet URL for Gold Transactions (checks optional goldSpreadsheetUrl, else requires liveGoldSilverGMPSpreadsheetUrl).
 */
-function getDynamicGoldTransactionsSpreadsheetUrl() {
-  const cfg = getAppDetailsConfig();
+backendServices.getDynamicGoldTransactionsSpreadsheetUrl = function getDynamicGoldTransactionsSpreadsheetUrl() {
+  const cfg = backendServices.getAppDetailsConfig();
   const specific = cfg && (cfg.goldTransactionsSpreadsheetUrl || cfg.goldSpreadsheetUrl);
   if (specific && String(specific).trim()) return String(specific).trim();
-  return getRequiredAppDetail("liveGoldSilverGMPSpreadsheetUrl");
-}
+  return backendServices.getRequiredAppDetail("liveGoldSilverGMPSpreadsheetUrl");
+};
 
 /**
 * Returns the configured maximum number of active Manager accounts allowed (throws if missing or invalid).
 */
 function getDynamicMaxActiveManagers() {
-  return getDynamicIntConfig("maxActiveManagers", null, 1);
+  return getDynamicIntConfig("maxActiveManagers");
 }
 
 /**
@@ -10021,33 +11901,32 @@ function getDynamicAppTitle() {
 /**
 * Clears cached App Details configuration and only clears workbook discovery when URL keys change.
 */
-function clearAppDetailsCache(clearUrlDiscovery = false) {
+function clearAppDetailsCache_(clearUrlDiscovery = false) {
   try {
-    _cache.appDetailsConfig = null;
-    _cache.allUsersSheetData = null;
-    _cache.liveGoldPrice = null;
-    _cache.liveSilverPrice = null;
+    executionCache.appDetailsConfig = null;
+    executionCache.allUsersSheetData = null;
+    executionCache.liveGoldPrice = null;
+    executionCache.liveSilverPrice = null;
     if (clearUrlDiscovery) {
-      _cache.appDetailsWorkbook = null;
-      _cache.appDetailsSheet = null;
-      _cache.usersWorkbook = null;
-      _cache.usersSheet = null;
-      _cache.goldWorkbook = null;
-      _cache.goldSheet = null;
-      _cache.goldCandidateWorkbooks = null;
-      _cache.liveGoldPrice = null;
-      _cache.liveSilverPrice = null;
+      executionCache.appDetailsWorkbook = null;
+      executionCache.appDetailsSheet = null;
+      executionCache.usersWorkbook = null;
+      executionCache.usersSheet = null;
+      executionCache.goldWorkbook = null;
+      executionCache.goldSheet = null;
+      executionCache.goldCandidateWorkbooks = null;
+      executionCache.liveGoldPrice = null;
+      executionCache.liveSilverPrice = null;
       try { PropertiesService.getScriptProperties().deleteProperty("AUTO_DISCOVERED_USERS_SPREADSHEET_URL"); } catch (pErr) {}
       try { PropertiesService.getScriptProperties().deleteProperty("AUTO_DISCOVERED_APP_DETAILS_SPREADSHEET_URL"); } catch (pErr2) {}
     }
     const sc = CacheService.getScriptCache();
-    const keysToRemove = ["app_details_config"];
+    const keysToRemove = ["app_details_config_v3", "app_details_config"];
     if (clearUrlDiscovery) {
       keysToRemove.push("wb_url_finance", "wb_url_gold", "wb_url_ceremony", "wb_url_tasks", "wb_url_base", "liveGoldPrice", "liveSilverPrice");
     }
     sc.removeAll(keysToRemove);
-    try { invalidateSummaryCache(); } catch (eInv) {}
-    invalidateSummaryCache();
+    invalidateSummaryCache_();
   } catch (e) {}
 }
 
@@ -10056,19 +11935,19 @@ function clearAppDetailsCache(clearUrlDiscovery = false) {
 */
 function getAppDetailsData(authToken, options) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
-  if (!session) return options ? { rows: [], page: 1, pageSize: 10, totalCount: 0, totalPages: 0 } : [];
-  const allRows = getOrComputeSummary("appDetailsData_admin", () => {
-    let sheet = getAppDetailsSheet();
+  if (!session) return options ? { success: false, message: "Sign in as a manager to view App Details." } : [];
+  const allRows = getOrComputeSummary_("appDetailsDirectory", () => {
+    let sheet = backendServices.getAppDetailsSheet();
     let vals = sheet ? sheet.getDataRange().getValues() : [];
     if (!vals || vals.length <= 1) {
-      _cache.appDetailsWorkbook = null;
-      _cache.appDetailsSheet = null;
-      sheet = getAppDetailsSheet();
+      executionCache.appDetailsWorkbook = null;
+      executionCache.appDetailsSheet = null;
+      sheet = backendServices.getAppDetailsSheet();
       vals = sheet ? sheet.getDataRange().getValues() : [];
     }
     if (!vals || vals.length <= 1) return [];
-    return buildAppDetailsRowsFromValues(vals);
-  });
+    return buildAppDetailsRowsFromValues_(vals);
+  }, options?.refresh === true);
   if (options && typeof options === "object" && options.page) {
     const pageSize = Math.max(1, Math.min(50, Number(options.pageSize) || 10));
     const sorted = (Array.isArray(allRows) ? allRows.slice() : []).sort((a, b) => String((a && a.key) || "").localeCompare(String((b && b.key) || "")));
@@ -10090,17 +11969,55 @@ function getAppDetailsData(authToken, options) {
 /**
 * Emails the management group when an App Details configuration key is created, updated, or deleted.
 */
-function notifyAppDetailChange(action, key, oldValue, newValue, callerEmailInput) {
-  try {
-    const allMgrs = getAllActiveManagerEmails_();
-    if (!allMgrs || allMgrs.length === 0) return;
-    const mgrTarget = allMgrs.join(",");
+backendServices.appSettingEmailValue = function appSettingEmailValue(key, raw) {
+  const clean = value => {
+    const text = String(value ?? "").trim();
+    return /[@\r\n]|https?:|www\.|[{}<>]/i.test(text) ? "" : text.slice(0, 150);
+  };
+  const name = String(key || "").trim().toLowerCase();
+  if (raw === null || raw === undefined || String(raw).trim() === "") return "(Empty)";
+  if (name === "allowsignup") return /^(yes|no)$/i.test(String(raw).trim()) ? clean(raw) : String(raw).trim();
+  if (name === "appslist" || name === "emaillist") {
+    let entries;
+    if (name === "appslist") {
+      entries = parseAppsListConfig(raw);
+    } else {
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return String(raw).trim();
+        entries = parsed.map(entry => ({ name: entry?.role, price: entry?.name }));
+      } catch (err) { return String(raw).trim(); }
+    }
+    return entries.map(entry => {
+      const label = clean(entry.name);
+      const cents = backendServices.billCents(entry.price);
+      if (!label || (!entry.free && cents === null)) return "";
+      return label + " (" + (entry.free ? "Free" : "₹" + (cents / 100).toFixed(2) + " per day") + ")";
+    }).filter(Boolean).join(", ") || "(Empty)";
+  }
+  if (name === "leadershipteam") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const formatted = parsed
+          .map(entry => [String(entry?.role || "").trim(), String(entry?.name || "").trim()].filter(Boolean).join(": "))
+          .filter(Boolean)
+          .join(", ");
+        if (formatted) return formatted.slice(0, 500);
+      }
+    } catch (err) {}
+  }
+  return String(raw).trim().slice(0, 500);
+};
 
-    const callerEmail = callerEmailInput && String(callerEmailInput).includes("@")
-    ? extractCleanEmail(callerEmailInput)
-    : getActiveOrLoggedInEmail(callerEmailInput);
-    const callerName = getUserNameByEmail(callerEmail) || (callerEmail ? callerEmail.split("@")[0] : "Administrator");
-    const performedByDisplay = callerEmail ? (callerName + " (" + callerEmail + ")") : callerName;
+backendServices.notifyAppDetailChange = function notifyAppDetailChange(action, key, oldValue, newValue, callerEmailInput) {
+  try {
+    const allMgrs = backendServices.getAllActiveManagerEmails();
+    const mgrTarget = (allMgrs || []).join(",");
+
+    const callerEmail = extractCleanEmail(callerEmailInput);
+    const callerName = backendServices.getUserNameByEmail(callerEmail) || (callerEmail ? callerEmail.split("@")[0] : "Manager");
+    const performedByDisplay = callerName;
     const timestampStr = formatDateIST(new Date(), "dd MMMM yyyy, hh:mm:ss a");
 
     let actionColor = "#3b82f6";
@@ -10117,28 +12034,30 @@ function notifyAppDetailChange(action, key, oldValue, newValue, callerEmailInput
     }
 
     let changeDetailsHtml = "";
+    const previousValue = backendServices.appSettingEmailValue(key, oldValue);
+    const nextValue = backendServices.appSettingEmailValue(key, newValue);
     if (action === "CREATED") {
       changeDetailsHtml = '<tr>' +
       '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; font-weight: 700; color: #475569; width: 35%;">New Value</td>' +
-      '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; color: #0f172a; word-break: break-all; font-size: 13px;">' + escapeHtml(newValue || "(Empty)") + '</td>' +
+      '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; color: #0f172a; word-break: break-all; font-size: 13px;">' + escapeHtml(nextValue) + '</td>' +
       '</tr>';
     } else if (action === "UPDATED") {
       changeDetailsHtml = '<tr>' +
       '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; font-weight: 700; color: #475569; width: 35%;">Previous Value</td>' +
-      '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; color: #64748b; word-break: break-all; font-size: 13px; text-decoration: line-through;">' + escapeHtml(oldValue || "(Empty)") + '</td>' +
+      '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; color: #64748b; word-break: break-all; font-size: 13px; text-decoration: line-through;">' + escapeHtml(previousValue) + '</td>' +
       '</tr>' +
       '<tr>' +
       '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; font-weight: 700; color: #475569; width: 35%;">New Value</td>' +
-      '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; color: #0f172a; word-break: break-all; font-size: 13px; font-weight: 700;">' + escapeHtml(newValue || "(Empty)") + '</td>' +
+      '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; color: #0f172a; word-break: break-all; font-size: 13px; font-weight: 700;">' + escapeHtml(nextValue) + '</td>' +
       '</tr>';
     } else if (action === "DELETED") {
       changeDetailsHtml = '<tr>' +
       '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; font-weight: 700; color: #475569; width: 35%;">Deleted Value</td>' +
-      '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; color: #ef4444; word-break: break-all; font-size: 13px; text-decoration: line-through;">' + escapeHtml(oldValue || "(Empty)") + '</td>' +
+      '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; color: #ef4444; word-break: break-all; font-size: 13px; text-decoration: line-through;">' + escapeHtml(previousValue) + '</td>' +
       '</tr>';
     }
 
-    const bodyHtml = '<div style="font-family: Arial, sans-serif; max-width: 560px; color: #1e293b; margin: 0 auto;">' +
+    const bodyHtml = '<div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b; margin: 0 auto;">' +
     '<p style="font-size: 14px; line-height: 1.6; color: #334155; margin: 0 0 16px 0;">' +
     'An application configuration setting in <strong>App Details</strong> has been <strong>' + actionBadge.toLowerCase() + '</strong> by <strong>' + escapeHtml(performedByDisplay) + '</strong>:' +
     '</p>' +
@@ -10157,62 +12076,72 @@ function notifyAppDetailChange(action, key, oldValue, newValue, callerEmailInput
     '</div>' +
     '</div>';
 
-    const threadSubject = "App Configuration Updates";
-    let threads = null;
-    try {
-      threads = GmailApp.search('subject:"' + threadSubject + '" to:' + allMgrs[0], 0, 3);
-      if (!threads || threads.length === 0) {
-        threads = GmailApp.search('subject:"' + threadSubject + '"', 0, 3);
-      }
-    } catch (tErr) {}
-
-    if (threads && threads.length > 0) {
-      const msgs = threads[0].getMessages();
-      if (msgs && msgs.length > 0) {
-        replyMail(msgs, mgrTarget, bodyHtml, null, null, { noManagerCc: true }, false, mgrTarget);
-        return;
-      }
-    }
-
-    sendMail(threadSubject, mgrTarget, bodyHtml, null, null, false, mgrTarget, { noManagerCc: true });
+    backendServices.sendMail("App Configuration Updates", callerEmail || mgrTarget, bodyHtml, null, backendServices.getNotificationManagers(callerEmail).join(","), false, null, { replyToAccount: callerEmail });
   } catch (err) {}
-}
+};
 
 /**
 * Queues App Details email + audit log notifications to run asynchronously via a 1s time-based trigger.
 */
-function enqueueAsyncAppDetailNotification(taskPayload) {
+const ASYNC_JOB_PREFIX = "async_job_v2_";
+const ASYNC_QUEUE_HANDLER = "flushAsyncNotificationQueue";
+
+backendServices.scheduleAsyncNotificationQueue = function scheduleAsyncNotificationQueue(delayMs = 1000) {
+  const scheduled = ScriptApp.getProjectTriggers().some(trigger => trigger.getHandlerFunction() === ASYNC_QUEUE_HANDLER);
+  if (!scheduled) ScriptApp.newTrigger(ASYNC_QUEUE_HANDLER).timeBased().after(delayMs).create();
+};
+
+backendServices.enqueueAsyncAppDetailNotification = function enqueueAsyncAppDetailNotification(taskPayload) {
   try {
-    const props = PropertiesService.getScriptProperties();
-    const lock = LockService.getScriptLock();
-    const locked = lock.tryLock(2000);
-    try {
-      const raw = props.getProperty("PENDING_ASYNC_NOTIFY_QUEUE_V1");
-      const queue = raw ? JSON.parse(raw) : [];
-      queue.push(taskPayload);
-      props.setProperty("PENDING_ASYNC_NOTIFY_QUEUE_V1", JSON.stringify(queue.slice(-25)));
-    } finally {
-      if (locked) lock.releaseLock();
-    }
-    if (typeof ScriptApp !== "undefined" && typeof ScriptApp.newTrigger === "function") {
-      const existing = ScriptApp.getProjectTriggers().some((t) => t.getHandlerFunction() === "flushAsyncNotificationQueue");
-      if (!existing) {
-        ScriptApp.newTrigger("flushAsyncNotificationQueue").timeBased().after(1000).create();
+    return withScriptLock(() => {
+      const props = PropertiesService.getScriptProperties();
+      if (taskPayload && (taskPayload.type === "refreshChitOverview" || taskPayload.type === "checkMaxSafeUsers")) {
+        const allProps = props.getProperties();
+        const prefixKeys = Object.keys(allProps).filter((k) => k.startsWith(ASYNC_JOB_PREFIX) && !/_\d+$/.test(k));
+        for (const pk of prefixKeys) {
+          const count = Number(allProps[pk]) || 0;
+          let rawJson = "";
+          for (let i = 0; i < count; i++) rawJson += String(allProps[pk + "_" + i] || "");
+          try {
+            if (JSON.parse(rawJson).type === taskPayload.type) return true;
+          } catch (pErr) {}
+        }
+      }
+      const key = ASYNC_JOB_PREFIX + Date.now() + "_" + Utilities.getUuid();
+      // Keep each property below the Apps Script per-value size limit.
+      const chunks = JSON.stringify(taskPayload).match(/[\s\S]{1,1800}/gu);
+      const values = { [key]: String(chunks.length) };
+      chunks.forEach((chunk, index) => { values[key + "_" + index] = chunk; });
+      props.setProperties(values);
+      try {
+        if (!notificationWorkerRunning) backendServices.scheduleAsyncNotificationQueue();
+      } catch (err) {
+        // The caller may deliver inline when scheduling fails. Remove this copy before releasing the lock.
+        Object.keys(values).forEach(property => props.deleteProperty(property));
+        throw err;
       }
       return true;
-    }
-  } catch (e) {}
-  try {
-    processSingleAsyncNotificationTask(taskPayload);
-  } catch (fallbackErr) {}
-  return false;
-}
+    });
+  } catch (err) {
+    console.error("Could not enqueue background work: " + String(taskPayload.type || "unknown"));
+    return false;
+  }
+};
 
 /**
-* Executes notifyActiveUsersOnAppsListChange.
+* Broadcasts changes to daily app and email rates under the shared pricing subject.
 */
-function notifyActiveUsersOnAppsListChange(oldRaw, newRaw) {
+backendServices.notifyActiveUsersOnPricingChange = function notifyActiveUsersOnPricingChange(oldRaw, newRaw, actorEmail, setting) {
   try {
+    const price = amount => amount === 0 ? "Free" : "₹" + amount.toLocaleString("en-IN") + " per day";
+    if (setting === "emaillist") {
+      const previous = new Map(backendServices.getEmailAccessOptions(oldRaw).map(option => [option.key, option.price]));
+      const rates = backendServices.getEmailAccessOptions(newRaw).filter(option => previous.has(option.key) && previous.get(option.key) !== option.price);
+      if (!rates.length) return;
+      const changes = rates.map(({ key, name, price: current }) =>
+        `<li><strong>${escapeHtml(name)}</strong> changed from ${price(previous.get(key))} to ${price(current)}.</li>`);
+      return backendServices.sendPricingUpdate(actorEmail, "Email subscription pricing", changes);
+    }
     const oldList = parseAppsListConfig(oldRaw);
     const newList = parseAppsListConfig(newRaw);
     const oldByTab = {};
@@ -10222,10 +12151,6 @@ function notifyActiveUsersOnAppsListChange(oldRaw, newRaw) {
       if (it.name) oldByName[it.name.toLowerCase()] = it;
     });
 
-    const now = new Date();
-    const istY = Number(Utilities.formatDate(now, "Asia/Kolkata", "yyyy"));
-    const istM = Number(Utilities.formatDate(now, "Asia/Kolkata", "M"));
-    const lastDayStr = Utilities.formatDate(new Date(istY, istM, 0), "Asia/Kolkata", "dd MMMM yyyy");
     const changeLines = [];
 
     newList.forEach((it) => {
@@ -10241,105 +12166,117 @@ function notifyActiveUsersOnAppsListChange(oldRaw, newRaw) {
       if (oldName !== newName) {
         changeLines.push(`<li><b>Tab Renamed:</b> <b>${escapeHtml(oldName)}</b> is now <b>${escapeHtml(newName)}</b>. The old name will no longer be used anywhere.</li>`);
       }
-      if (oldFree && !newFree) {
-        changeLines.push(`<li><b>${escapeHtml(newName)} (Free to Paid):</b> This app is no longer free. The monthly fee is <b>₹${newPrice.toLocaleString("en-IN")}</b> and will be charged starting next month. If you do not wish to pay, please remove access from your Account Profile on or before <b>${escapeHtml(lastDayStr)}</b>.</li>`);
-      } else if (!oldFree && newFree) {
-        changeLines.push(`<li><b>${escapeHtml(newName)} (Paid to Free):</b> You no longer need to pay for this app from now on, and it remains available to you.</li>`);
-      } else if (!oldFree && !newFree && newPrice !== oldPrice) {
-        if (newPrice > oldPrice) {
-          changeLines.push(`<li><b>${escapeHtml(newName)} (Price Increased):</b> Monthly fee changed from <b>₹${oldPrice.toLocaleString("en-IN")}</b> to <b>₹${newPrice.toLocaleString("en-IN")}</b>. If you do not wish to pay the increased price, please remove access from your Account Profile on or before <b>${escapeHtml(lastDayStr)}</b>.</li>`);
-        } else {
-          changeLines.push(`<li><b>${escapeHtml(newName)} (Price Decreased):</b> Monthly fee changed from <b>₹${oldPrice.toLocaleString("en-IN")}</b> to <b>₹${newPrice.toLocaleString("en-IN")}</b>.</li>`);
-        }
+      if (newPrice !== oldPrice) {
+        changeLines.push(`<li><strong>${escapeHtml(newName)}</strong> changed from ${price(oldPrice)} to ${price(newPrice)}.</li>`);
       }
     });
 
-    if (changeLines.length === 0) return;
-
-    const allMgrs = getAllActiveManagerEmails_();
-    const activeEmails = getAllActiveUserEmails_();
-    if (activeEmails.length === 0 && allMgrs.length === 0) return;
-
-    const appTitle = getDynamicAppTitle();
-    const subject = "Portal Apps & Pricing Update";
-    const bodyHtml = `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto;">
-        <p>Dear Member,</p>
-        <p>The following updates have been made to <strong>${escapeHtml(appTitle)}</strong> apps and pricing:</p>
-        <ul style="padding-left: 18px; line-height: 1.65; color: #334155;">${changeLines.join("")}</ul>
-        <b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-      </div>
-    `;
-    const primaryTo = allMgrs[0] || activeEmails[0];
-    const bccStr = activeEmails.filter((e) => e !== primaryTo).join(",");
-    const threads = GmailApp.search(`subject:"${subject.replace(/"/g, '\\"')}"`, 0, 1);
-    if (threads && threads.length > 0) {
-      replyMail(threads[0].getMessages(), primaryTo, bodyHtml, null, groupEmail || null, null, bccStr || false, groupEmail || null);
-    } else {
-      sendMail(subject, primaryTo, bodyHtml, null, groupEmail || null, bccStr || false, groupEmail || null);
-    }
+    if (changeLines.length) return backendServices.sendPricingUpdate(actorEmail, "App access and pricing", changeLines);
   } catch (e) {}
-}
+};
+
+backendServices.sendPricingUpdate = function sendPricingUpdate(actorEmail, heading, changes) {
+  const body = `<p><strong>${escapeHtml(heading)}</strong> has changed in ${escapeHtml(getDynamicAppTitle())}.</p>` +
+    `<ul>${changes.join("")}</ul><p>Review your selections under Current Access in your account.</p>`;
+  return backendServices.sendMemberBroadcast("Portal Access & Pricing Update", body, actorEmail, backendServices.getAllActiveUserEmails());
+};
 
 /**
 * Creates or updates an App Details configuration setting strictly after verifying Admin session.
 */
-function saveAppDetail(key, value, authToken) {
+function saveAppDetail(key, value, authToken, description) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
-  if (!session) return { success: false, message: "Unauthorized: Admin or Manager session required." };
-  if (checkAndBlockMaliciousInput({ key, value }, "saveAppDetail", session.email)) {
+  if (!session) return { success: false, message: "Unauthorized: Manager session required." };
+  if (checkAndBlockMaliciousInput({ key, value, description }, "saveAppDetail", session.email)) {
     return { success: false, message: "Security alert triggered. Request blocked." };
   }
   if (!key || !String(key).trim()) return { success: false, message: "Key name cannot be empty." };
   const cleanKey = sanitizeSheetInput(String(key).trim());
-  const cleanVal = sanitizeSheetInput(String(value !== undefined && value !== null ? value : "").trim());
+  let cleanVal = sanitizeSheetInput(String(value !== undefined && value !== null ? value : "").trim());
+  const hasDescArg = description !== undefined;
+  const cleanDesc = hasDescArg ? sanitizeSheetInput(String(description !== null ? description : "").trim()) : "";
+  const isBullionSchedule = cleanKey.toLowerCase() === liveBullionScheduleKey.toLowerCase();
+  let marketSchedule;
+  if (isBullionSchedule) {
+    marketSchedule = backendServices.parseMarketHours(cleanVal);
+    if (!marketSchedule) return { success: false, message: "Enter non-overlapping inactive windows for each day." };
+    cleanVal = JSON.stringify({ currency: JSON.parse(cleanVal).currency, ...marketSchedule });
+  }
+  if (cleanKey.toLowerCase() === "allowsignup" && !/^(yes|no)$/i.test(cleanVal)) {
+    return { success: false, message: "Set allowSignup to Yes or No." };
+  }
+  if (cleanKey.toLowerCase() === "vipbirthdaydate" && cleanVal && !/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(cleanVal)) {
+    return { success: false, message: "Enter vipBirthdayDate in MM-DD format." };
+  }
+  if (cleanKey.toLowerCase() === "applogourl" && cleanVal && !backendServices.normalizeAppLogoUrl(cleanVal)) {
+    return { success: false, message: "Use a Google Drive link or a supported Google-hosted image for the app logo." };
+  }
 
   return withScriptLock(() => {
-    const sheet = getAppDetailsSheet();
+    const sheet = backendServices.getAppDetailsSheet();
     const vals = sheet.getDataRange().getValues();
+    const cols = getAppDetailsColumnIndexes_(vals);
     let foundRow = -1;
     let oldVal = "";
+    let oldDesc = "";
     let actualKeyName = cleanKey;
 
     for (let i = 1; i < vals.length; i++) {
-      const decK = String(decryptValue(String(vals[i][0] || "")) || vals[i][0] || "").trim();
+      const decK = String(backendServices.decryptValue(String(vals[i][cols.keyIdx] || "")) || vals[i][cols.keyIdx] || "").trim();
       if (decK.toLowerCase() === cleanKey.toLowerCase()) {
         foundRow = i + 1;
         actualKeyName = decK || cleanKey;
-        const rawOldV = vals[i][1] !== undefined && vals[i][1] !== null ? vals[i][1] : "";
-        oldVal = String(decryptValue(String(rawOldV)) || rawOldV).trim();
+        const rawOldV = vals[i][cols.valIdx] !== undefined && vals[i][cols.valIdx] !== null ? vals[i][cols.valIdx] : "";
+        oldVal = String(backendServices.decryptValue(String(rawOldV)) || rawOldV).trim();
+        if (cols.descIdx >= 0) {
+          const rawOldD = vals[i][cols.descIdx] !== undefined && vals[i][cols.descIdx] !== null ? vals[i][cols.descIdx] : "";
+          oldDesc = String(backendServices.decryptValue(String(rawOldD)) || rawOldD).trim();
+        }
         break;
       }
     }
 
     const isCreate = (foundRow === -1);
-    const encKey = encryptValue(actualKeyName);
-    const encVal = cleanVal ? encryptValue(cleanVal) : "";
+    const nextDesc = hasDescArg ? cleanDesc : oldDesc;
+    const encKey = backendServices.encryptValue(actualKeyName);
+    const encDesc = nextDesc ? backendServices.encryptValue(nextDesc) : "";
+    const encVal = cleanVal ? backendServices.encryptValue(cleanVal) : "";
     if (!isCreate) {
-      sheet.getRange(foundRow, 1, 1, 2).setValues([[encKey, encVal]]);
-      vals[foundRow - 1][0] = encKey;
-      vals[foundRow - 1][1] = encVal;
+      if (cols.colCount >= 3) {
+        sheet.getRange(foundRow, 1, 1, 3).setValues([[encKey, encDesc, encVal]]);
+        vals[foundRow - 1][0] = encKey;
+        vals[foundRow - 1][1] = encDesc;
+        vals[foundRow - 1][2] = encVal;
+      } else {
+        sheet.getRange(foundRow, 1, 1, 2).setValues([[encKey, encVal]]);
+        vals[foundRow - 1][0] = encKey;
+        vals[foundRow - 1][1] = encVal;
+      }
+    } else if (cols.colCount >= 3) {
+      sheet.appendRow([encKey, encDesc, encVal]);
+      vals.push([encKey, encDesc, encVal]);
     } else {
       sheet.appendRow([encKey, encVal]);
       vals.push([encKey, encVal]);
     }
 
     const isUrlKey = cleanKey.toLowerCase().includes("url");
-    clearAppDetailsCache(isUrlKey);
+    clearAppDetailsCache_(isUrlKey);
     const warmedCfg = {};
     for (let i = 1; i < vals.length; i++) {
-      const k = String(decryptValue(String(vals[i][0] || "")) || vals[i][0] || "").trim();
-      const rawV = vals[i][1] !== undefined && vals[i][1] !== null ? vals[i][1] : "";
-      const v = String(decryptValue(String(rawV)) || rawV).trim();
+      const k = String(backendServices.decryptValue(String(vals[i][cols.keyIdx] || "")) || vals[i][cols.keyIdx] || "").trim();
+      const rawV = vals[i][cols.valIdx] !== undefined && vals[i][cols.valIdx] !== null ? vals[i][cols.valIdx] : "";
+      const v = String(backendServices.decryptValue(String(rawV)) || rawV).trim();
       if (k) warmedCfg[k] = v;
     }
     warmedCfg[actualKeyName] = cleanVal;
-    _cache.appDetailsConfig = warmedCfg;
-    const updatedRows = buildAppDetailsRowsFromValues(vals);
+    executionCache.appDetailsConfig = warmedCfg;
+    const updatedRows = buildAppDetailsRowsFromValues_(vals);
 
-    if (isCreate || oldVal !== cleanVal) {
+    if (isCreate || oldVal !== cleanVal || oldDesc !== nextDesc) {
+      if (actualKeyName.toLowerCase() === "appscheduledmaintanencedate" && cleanVal) PropertiesService.getScriptProperties().setProperty("maintenance_scheduled_by", session.email);
       if (actualKeyName.toLowerCase() === "appslist") {
-        try { syncAppCoreSheetsOnAppsListChange(oldVal, cleanVal); } catch (syncErr) {}
+        try { backendServices.syncAppCoreSheetsOnAppsListChange(oldVal, cleanVal); } catch (syncErr) {}
       }
       if (actualKeyName.toLowerCase() === "appscheduledmaintanencedate" && oldVal && !cleanVal) {
         try {
@@ -10349,7 +12286,7 @@ function saveAppDetail(key, value, authToken) {
           }
         } catch (mErr) {}
       }
-      enqueueAsyncAppDetailNotification({
+      backendServices.enqueueAsyncAppDetailNotification({
         type: "appDetailChange",
         action: isCreate ? "CREATED" : "UPDATED",
         key: actualKeyName,
@@ -10367,6 +12304,50 @@ function saveAppDetail(key, value, authToken) {
     return {
       success: true,
       message: "App detail '" + actualKeyName + "' " + (isCreate ? "created" : "updated") + " successfully.",
+      appDetails: updatedRows,
+      ...(cleanKey.toLowerCase() === "emaillist" ? { emailAccessOptions: backendServices.getConfiguredEmailAccess(warmedCfg) } : {}),
+      ...(isBullionSchedule ? { [liveBullionScheduleKey]: marketSchedule } : {}),
+      ...(cleanKey.toLowerCase() === "allowsignup" ? { allowSignup: cleanVal } : {})
+    };
+  });
+}
+
+/**
+* Deletes an App Details configuration row for privileged administrators/managers.
+*/
+function deleteAppDetail(key, authToken) {
+  const session = requireAuthSession(authToken, { requirePrivileged: true });
+  if (!session) return { success: false, message: "Unauthorized: Manager session required." };
+  const cleanKey = sanitizeSheetInput(String(key || "").trim());
+  if (!cleanKey) return { success: false, message: "Key name cannot be empty." };
+
+  return withScriptLock(() => {
+    const sheet = backendServices.getAppDetailsSheet();
+    const vals = sheet.getDataRange().getValues();
+    const cols = getAppDetailsColumnIndexes_(vals);
+    let foundRow = -1;
+    let deletedKeyName = cleanKey;
+
+    for (let i = 1; i < vals.length; i++) {
+      const decK = String(backendServices.decryptValue(String(vals[i][cols.keyIdx] || "")) || vals[i][cols.keyIdx] || "").trim();
+      if (decK.toLowerCase() === cleanKey.toLowerCase()) {
+        foundRow = i + 1;
+        deletedKeyName = decK || cleanKey;
+        break;
+      }
+    }
+    if (foundRow === -1) return { success: false, message: "Setting '" + cleanKey + "' was not found." };
+
+    sheet.deleteRow(foundRow);
+    vals.splice(foundRow - 1, 1);
+    const isUrlKey = cleanKey.toLowerCase().includes("url");
+    clearAppDetailsCache_(isUrlKey);
+    invalidateSummaryCache_();
+    const updatedRows = buildAppDetailsRowsFromValues_(vals);
+
+    return {
+      success: true,
+      message: "App detail '" + deletedKeyName + "' deleted successfully.",
       appDetails: updatedRows
     };
   });
@@ -10377,8 +12358,8 @@ function saveAppDetail(key, value, authToken) {
 */
 function cancelScheduledMaintenance(authToken) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
-  if (!session) return { success: false, message: "Unauthorized: Admin or Manager session required." };
-  const config = getAppDetailsConfig();
+  if (!session) return { success: false, message: "Unauthorized: Manager session required." };
+  const config = backendServices.getAppDetailsConfig();
   const rawVal = config.appScheduledMaintanenceDate;
 
   const saveRes = saveAppDetail("appScheduledMaintanenceDate", "", authToken);
@@ -10393,7 +12374,7 @@ function cancelScheduledMaintenance(authToken) {
         props.setProperty(prefix + "finished", new Date().toISOString());
       }
     } catch (mErr) {}
-    enqueueAsyncAppDetailNotification({
+    backendServices.enqueueAsyncAppDetailNotification({
       type: "cancelMaintenance",
       rawVal: rawVal,
       actorEmail: session.email
@@ -10410,3094 +12391,71 @@ function cancelScheduledMaintenance(authToken) {
 /**
 * Executes a privileged manual trigger job after verifying an Admin or Manager session.
 */
-function getManualTriggerScopeSet_(session) {
-  return (session && session.roleLower === "manager") ? getManagerTeamEmailsSet_(session.email) : null;
-}
+backendServices.getUserDirectoryContext = function getUserDirectoryContext(requesterEmail, allowPendingAccess = false) {
+  const email = extractCleanEmail(requesterEmail);
+  if (!email) return null;
+  const rows = backendServices.getAllUsersSheetData();
+  const cols = getUsersColumnIndices(rows[0]);
+  const users = rows.slice(1);
+  const requester = users.find(row => extractCleanEmail(row[cols.emailCol]) === email &&
+    !row[cols.sharedInternalEmailCol] && (backendServices.isActiveAccount(row[cols.statusCol]) ||
+      (allowPendingAccess && backendServices.isPendingModuleApproval(row[cols.statusCol]))));
+  if (!requester) return null;
+  const role = String(requester[cols.roleCol] || "").trim().toLowerCase();
+  if (role !== "admin" && role !== "manager") return null;
+  return { users, cols, teamOnly: role === "manager", requesterId: String(requester[cols.uuidCol] || ""),
+    active: backendServices.isActiveAccount(requester[cols.statusCol]) };
+};
 
-/**
-* Executes a privileged manual trigger job after verifying an Admin or Manager session.
-*/
-function executeManualTriggerAction(actionFn, fallbackMessage, authToken, triggerName = "ManualTrigger") {
-  const session = requireAuthSession(authToken, { requirePrivileged: true });
-  if (!session) {
-    return { success: false, message: "Unauthorized: Admin or Manager session required." };
-  }
-  try {
-    const res = actionFn(session);
-    return res || fallbackMessage;
-  } catch (e) {
-    return { success: false, message: "Error executing action: " + (e.message || e) };
-  }
-}
-
-/**
-* Manually triggers chit profit email dispatch for privileged users.
-*/
-function executeManualChitProfitEmail(authToken) {
-  return executeManualTriggerAction((s) => sendChitProfitMail(true, getManualTriggerScopeSet_(s)), "Success - Chit profit email triggered successfully", authToken, "executeManualChitProfitEmail");
-}
-
-/**
-* Manually refreshes chit overview amounts for privileged users.
-*/
-function executeManualChitOverviewAmount(authToken) {
-  return executeManualTriggerAction(() => { refreshChitOverview(); return "Success - Chit overview amounts updated successfully"; }, "Success - Chit overview amounts updated successfully", authToken, "executeManualChitOverviewAmount");
-}
-
-/**
-* Manually triggers daily IPO GMP alert email dispatch for privileged users.
-*/
-function executeManualGmpAlertEmail(authToken) {
-  return executeManualTriggerAction(() => sendDailyIpoGmpEmail(), "Success - Live GMP email check triggered successfully", authToken, "executeManualGmpAlertEmail");
-}
-
-/**
-* Manually triggers daily gold and silver price email dispatch for privileged users.
-*/
-function executeManualGoldPriceEmail(authToken) {
-  return executeManualTriggerAction(() => sendDailyGoldPriceEmail(true), "Success - Live Gold & Silver price email triggered successfully", authToken, "executeManualGoldPriceEmail");
-}
-
-/**
-* Manually triggers daily task reminder email dispatch for privileged users.
-*/
-function executeManualTaskReminders(authToken) {
-  return executeManualTriggerAction((s) => sendDailyTaskReminders(getManualTriggerScopeSet_(s)), "Success - Daily task reminders triggered successfully", authToken, "executeManualTaskReminders");
-}
-
-/**
-* Manually dispatches monthly bill emails to all active users.
-*/
-function executeManualMonthlyBills(authToken) {
-  return executeManualTriggerAction((s) => sendMonthlyBills(true, getManualTriggerScopeSet_(s)), "Success - Monthly bill emails processed", authToken, "executeManualMonthlyBills");
-}
-
-/**
-* Manually enforces monthly bill payment check (normally runs on the 15th).
-*/
-function executeManualEnforceBillPayments(authToken) {
-  return executeManualTriggerAction((s) => enforceMonthlyBillPayments(true, getManualTriggerScopeSet_(s)), "Success - Monthly bill payment enforcement completed", authToken, "executeManualEnforceBillPayments");
-}
-
-/**
-* Encrypts or decrypts a string for privileged Admin/Manager manual trigger utility.
-*/
-function executeManualCryptoString(mode, text, authToken) {
-  const session = requireAuthSession(authToken, { requirePrivileged: true });
-  if (!session) return { success: false, message: "Unauthorized: Admin or Manager session required." };
-  const raw = String(text === undefined || text === null ? "" : text);
-  if (!raw) return { success: false, message: "Please enter a string." };
-  const isDecrypt = String(mode || "").toLowerCase() === "decrypt";
-  const result = isDecrypt ? String(decryptValue(raw) || "") : String(encryptValue(raw) || "");
-  return { success: true, result };
-}
-
-/**
-* Manually cleans expired OTP entries from Forgot Password History for privileged users.
-*/
-function executeManualCleanExpiredOtp(authToken) {
-  return executeManualTriggerAction(() => "Success - Expired OTP cleanup completed (" + cleanExpiredForgotPasswordHistory() + " entries removed)", "Success - Expired OTP cleanup completed", authToken, "executeManualCleanExpiredOtp");
-}
-
-/**
-* Manually cleans up closed tasks older than configured closedTasksRetentionDays (default 15 days).
-*/
-function executeManualCleanupClosedTasks(authToken) {
-  const days = getDynamicIntConfig("closedTasksRetentionDays", 15, 1);
-  return executeManualTriggerAction(() => cleanupOldClosedTasks(days), "Success - Closed tasks older than " + days + " days cleaned successfully", authToken, "executeManualCleanupClosedTasks");
-}
-
-/**
-* Manually triggers estimated chit amount email dispatch for the selected month ("current" or "last").
-*/
-function executeManualEstimatedChitEmail(monthMode, authToken) {
-  return executeManualTriggerAction((s) => {
-    estimatedChitAmount(monthMode || "current", getManualTriggerScopeSet_(s));
-    return "Success - Estimated chit email triggered for " + (String(monthMode || "current").toLowerCase() === "last" ? "Last Month" : "This Month");
-  }, "Success - Estimated chit email triggered successfully", authToken, "executeManualEstimatedChitEmail");
-}
-
-/**
-* Manually triggers consolidated monthly financial report emails for the selected month ("current" or "last").
-*/
-function executeManualMonthlyReportEmail(monthMode, authToken) {
-  return executeManualTriggerAction((s) => {
-    prepareOwnerMonthlyReport(true, monthMode || "current", getManualTriggerScopeSet_(s));
-    return "Success - Monthly report triggered for " + (String(monthMode || "current").toLowerCase() === "last" ? "Last Month" : "This Month");
-  }, "Success - Monthly report triggered successfully", authToken, "executeManualMonthlyReportEmail");
-}
-
-/**
-* Manually runs 32-day user inactivity check for privileged users.
-*/
-function executeManualInactiveUsersCheck(authToken) {
-  return executeManualTriggerAction((s) => processInactiveUsers(getManualTriggerScopeSet_(s)), "Success - Inactive users check completed", authToken, "executeManualInactiveUsersCheck");
-}
-
-/**
-* Manually runs zero-entry month-end check for privileged users.
-*/
-function executeManualZeroEntryReminder(authToken) {
-  return executeManualTriggerAction((s) => {
-    reminderForAssigningZero(getManualTriggerScopeSet_(s));
-    return "Success - Zero-entry month-end check completed";
-  }, "Success - Zero-entry month-end check completed", authToken, "executeManualZeroEntryReminder");
-}
-
-/**
-* Manually triggers daily birthday greeting emails for privileged users.
-*/
-function executeManualBirthdayGreetings(authToken) {
-  return executeManualTriggerAction((s) => {
-    sendDailyBirthdayGreetings(true, "", getManualTriggerScopeSet_(s));
-    return "Success - Birthday greetings check completed";
-  }, "Success - Birthday greetings check completed", authToken, "executeManualBirthdayGreetings");
-}
-
-/**
-* Manually runs scheduled maintenance alert notifications for privileged users.
-*/
-function executeManualMaintenanceAlerts(authToken) {
-  return executeManualTriggerAction(() => {
-    sendScheduledMaintenanceAlerts();
-    return "Success - Scheduled maintenance alerts check completed";
-  }, "Success - Scheduled maintenance alerts check completed", authToken, "executeManualMaintenanceAlerts");
-}
-
-/**
-* Manually marks pending OTP codes older than configured otpExpiryMinutes as Expired for privileged users.
-*/
-function executeManualExpirePendingOtps(authToken) {
-  return executeManualTriggerAction(() => {
-    expirePendingOtps();
-    return "Success - Pending OTPs expired check completed";
-  }, "Success - Pending OTPs expired check completed", authToken, "executeManualExpirePendingOtps");
-}
-
-/**
-* Manually fills unassigned monthly balance cells with zeros across active finance sheets.
-*/
-function executeManualAssignZeros(authToken) {
-  return executeManualTriggerAction((s) => {
-    assignZeros(getManualTriggerScopeSet_(s));
-    return "Success - Unassigned cells filled with zeros";
-  }, "Success - Unassigned cells filled with zeros", authToken, "executeManualAssignZeros");
-}
-
-/**
-* Manually archives and resets finance sheets for a new calendar year.
-*/
-function executeManualResetSheets(authToken) {
-  return executeManualTriggerAction(() => {
-    resetSheets();
-    return "Success - Annual finance sheets reset completed";
-  }, "Success - Annual finance sheets reset completed", authToken, "executeManualResetSheets");
-}
-
-/**
-* Manually checks active finance sheets for missing mobile numbers and sends threaded alerts.
-*/
-function executeManualMissingMobileAlerts(authToken) {
-  return executeManualTriggerAction((s) => sendMissingMobileNumberAlerts(getManualTriggerScopeSet_(s)), "Success - Missing mobile number alerts check completed", authToken, "executeManualMissingMobileAlerts");
-}
-
-/**
-* Manually creates Plan My Day tasks for chits ending in the next 2 months within caller's team scope.
-*/
-function executeManualChitsEndingInTwoMonths(authToken) {
-  return executeManualTriggerAction((s) => notifyChitsEndingInTwoMonths(true, getManualTriggerScopeSet_(s)), "Success - Chits ending in 2 months check completed", authToken, "executeManualChitsEndingInTwoMonths");
-}
-
-/**
-* Manually clears all portal data (Finance, Gold, Events, Tasks) for selected Inactive users.
-*/
-function executeManualClearInactiveUsersData(userEmailsJson, authToken) {
-  return executeManualTriggerAction((session) => {
-    let emails = [];
-    try {
-      const parsed = typeof userEmailsJson === "string" ? JSON.parse(userEmailsJson) : userEmailsJson;
-      if (Array.isArray(parsed)) emails = parsed;
-    } catch (e) {}
-    const cleanEmails = [...new Set(emails.map((e) => extractCleanEmail(e) || String(e || "").trim().toLowerCase()).filter(Boolean))];
-    if (cleanEmails.length === 0) return "Error - Please select at least one inactive user.";
-
-    const allUsers = getAllUsersSheetData();
-    const cols = getUsersColumnIndices((allUsers && allUsers[0]) || []);
-    const mgrScope = getManualTriggerScopeSet_(session);
-    const inactiveSet = new Set();
-    for (let i = 1; i < (allUsers ? allUsers.length : 0); i++) {
-      const em = extractCleanEmail(allUsers[i][cols.emailCol]) || String(allUsers[i][cols.emailCol] || "").trim().toLowerCase();
-      const st = String(allUsers[i][cols.statusCol] || "").trim().toLowerCase();
-      if (em && st === "inactive" && (!mgrScope || mgrScope.has(em))) inactiveSet.add(em);
-    }
-
-    const validTargets = cleanEmails.filter((em) => inactiveSet.has(em));
-    if (validTargets.length === 0) return "Error - Only Inactive users in your team can have their data cleared.";
-
-    validTargets.forEach((em, idx) => {
-      if (idx === 0) {
-        purgeUserDataAsync_(em, session ? session.email : "Admin", "Cleared Manually via Admin Portal");
-      } else {
-        enqueueAsyncAppDetailNotification({
-          type: "purgeUserData",
-          targetEmail: em,
-          actorEmail: session ? session.email : "Admin",
-          reason: "Cleared Manually via Admin Portal"
-        });
-      }
-    });
-    invalidateFinCache_();
-    invalidateSummaryCache();
-    return "Success - Data cleared for " + validTargets.length + " inactive user(s).";
-  }, "Success - Selected inactive user data cleared", authToken, "executeManualClearInactiveUsersData");
-}
-
-// --- 1.8 ADDITIONAL WEB APP HELPERS ---
-
-/**
-* Asynchronous client RPC returning sanitized public App Details configuration.
-*/
-function getPublicAppConfig() {
-  return buildPublicAppConfig(getAppDetailsConfig());
-}
-
-/**
-* Builds the decrypted App Details key-value array directly from in-memory sheet rows.
-*/
-function buildAppDetailsRowsFromValues(vals) {
-  const result = [];
-  if (!Array.isArray(vals) || vals.length <= 1) return result;
-  for (let i = 1; i < vals.length; i++) {
-    const k = String(decryptValue(String(vals[i][0] || "")) || vals[i][0] || "").trim();
-    const rawV = vals[i][1] !== undefined && vals[i][1] !== null ? vals[i][1] : "";
-    const v = String(decryptValue(String(rawV)) || rawV).trim();
-    if (k) result.push({ key: k, value: v, rowIndex: i + 1 });
-  }
-  return result;
-}
-
-/**
-* Parses a scheduled maintenance date range string and evaluates whether it is currently active.
-*/
-function parseMaintenanceWindow(val) {
-  if (!val) return { isUnderMaintenance: false, startStr: "", endStr: "", startDate: null, endDate: null };
-  const str = String(val).trim();
-  if (!str) return { isUnderMaintenance: false, startStr: "", endStr: "", startDate: null, endDate: null };
-
-  let startPart = "";
-  let endPart = "";
-
-  if (str.includes(" to ")) {
-    const parts = str.split(" to ");
-    startPart = parts[0].trim();
-    endPart = parts[1].trim();
-  } else if (str.includes(" - ")) {
-    const parts = str.split(" - ");
-    startPart = parts[0].trim();
-    endPart = parts[1].trim();
-  } else if (str.includes("|")) {
-    const parts = str.split("|");
-    startPart = parts[0].trim();
-    endPart = parts[1].trim();
-  } else if (str.startsWith("{") && str.endsWith("}")) {
-    try {
-      const obj = JSON.parse(str);
-      startPart = obj.start || obj.startDate || obj.startDateTime || "";
-      endPart = obj.end || obj.endDate || obj.endDateTime || "";
-    } catch (e) {}
-  }
-
-  const startDate = startPart ? new Date(startPart) : null;
-  const endDate = endPart ? new Date(endPart) : null;
-  const now = new Date();
-
-  let isUnderMaintenance = false;
-  if (startDate && !isNaN(startDate.getTime()) && endDate && !isNaN(endDate.getTime())) {
-    isUnderMaintenance = (now >= startDate && now <= endDate);
-  } else if (startDate && !isNaN(startDate.getTime())) {
-    isUnderMaintenance = (now >= startDate);
-  }
-
-  return {
-    isUnderMaintenance: isUnderMaintenance,
-    startStr: startPart,
-    endStr: endPart,
-    startDate: startDate && !isNaN(startDate.getTime()) ? startDate : null,
-    endDate: endDate && !isNaN(endDate.getTime()) ? endDate : null
-  };
-}
-
-/**
-* Returns the active maintenance window status from configuration.
-*/
-function checkIsUnderMaintenance() {
-  const config = getAppDetailsConfig();
-  return {
-    isUnderMaintenance: Boolean(config.isUnderMaintenance),
-    startStr: config.maintenanceStart || "",
-    endStr: config.maintenanceEnd || "",
-    startDate: config.maintStartTs ? new Date(config.maintStartTs) : null,
-    endDate: config.maintEndTs ? new Date(config.maintEndTs) : null
-  };
-}
-
-/**
-* Cancels scheduled maintenance strictly for Admin users and notifies active members. Broadcasts maintenance cancellation/restoration email to active users.
-*/
-function sendMaintenanceCancelledBroadcast(rawVal) {
-  if (!rawVal) return;
-  const maintWindow = parseMaintenanceWindow(rawVal);
-  const tz = "Asia/Kolkata";
-  const startFmt = maintWindow.startDate ? Utilities.formatDate(maintWindow.startDate, tz, "dd MMM yyyy, hh:mm a") : "";
-  const endFmt = maintWindow.endDate ? Utilities.formatDate(maintWindow.endDate, tz, "dd MMM yyyy, hh:mm a") : "";
-
-  const activeUserEmails = getAllActiveUserEmails_();
-
-  const body = `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
-      <h3 style="margin-top:0; color:#10b981; font-size:18px;">Scheduled Maintenance Cancelled - Services Restored</h3>
-      <p style="font-size:14px; color:#475569;">The scheduled maintenance window for ${escapeHtml(getDynamicAppName())} has been cancelled. All services and normal access for members have been fully restored.</p>
-      <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin:20px 0; font-size:13.5px;">
-        ${startFmt ? `<div style="margin-bottom:8px;"><strong>Cancelled Window:</strong> ${startFmt} ${endFmt ? ' to ' + endFmt : ''}</div>` : ''}
-        <div><strong>Status:</strong> <span style="display:inline-block; padding:3px 10px; border-radius:12px; background:#dcfce7; color:#15803d; font-weight:700; font-size:12px;">Cancelled / Normal Service</span></div>
-      </div>
-      <p style="font-size:13px; color:#64748b;">Thank you for your patience.</p>
-      <br>
-      <b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-    </div>
-  `;
-
-  const threadSubject = "Scheduled Maintenance";
-  const allMgrs = getAllActiveManagerEmails_();
-  const primaryRecipient = allMgrs[0] || "";
-  const ccRecipient = allMgrs.slice(1).join(",") || null;
-  const mgrSet = new Set(allMgrs);
-  const bccRecipients = [...new Set(activeUserEmails.filter(e => e && !mgrSet.has(e)))].join(",");
-
-  sendMail(
-  threadSubject,
-  primaryRecipient,
-  body,
-  null,
-  ccRecipient,
-  bccRecipients,
-  allMgrs.join(",") || null,
-  { noManagerCc: true }
-  );
-}
-
-// ============================================================================
-
-/**
-* Fills unassigned monthly balance cells with zeros across active sheets.
-*/
-function assignZeros(allowedEmails = null) {
-  const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows;
-  const activePartiesMap = new Map();
-  partiesRows
-    .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
-    .forEach((p) => {
-      if (allowedEmails) {
-        const pEm = extractCleanEmail(p[2]) || String(p[2] || "").trim().toLowerCase();
-        if (!allowedEmails.has(pEm)) return;
-      }
-      activePartiesMap.set(String(p[0] || ""), p);
-    });
-  const nonAucRows = readDecryptedFinTab_(FIN_TABS.NON_AUCTION).rows;
-
-  const currMonthName = monthNames[date.getMonth()].toLowerCase();
-  const ledgerRows = readDecryptedFinTab_(FIN_TABS.LEDGER).rows.map((r) => r.slice());
-  let changed = false;
-  ledgerRows.forEach((r) => {
-    const pid = String(r[0] || "");
-    const party = activePartiesMap.get(pid);
-    if (!party || String(r[2] || "").toLowerCase() !== currMonthName) return;
-    if (r[8] === "" || r[8] === null || r[8] === undefined) {
-      r[8] = "0";
-      changed = true;
-    }
-    if (String(party[7] || "").toUpperCase() === "FALSE" && (r[11] === "" || r[11] === null || r[11] === undefined)) {
-      const termNum = Number(r[9]);
-      if (termNum >= 1 && termNum <= 20) {
-        const targetOrg = normalizeOrganiserName_(party[1]);
-        const targetVal = Number(r[10]) || 0;
-        const orgMatches = nonAucRows.filter((nr) => normalizeOrganiserName_(nr[0]) === targetOrg);
-        const naRow = (orgMatches.length > 1 && targetVal > 0)
-          ? (orgMatches.find((nr) => Number(nr[1]) === targetVal) || orgMatches[0])
-          : orgMatches[0];
-        if (naRow && naRow[2 + (termNum - 1)] !== "" && naRow[2 + (termNum - 1)] !== undefined && naRow[2 + (termNum - 1)] !== null) {
-          r[11] = Number(naRow[2 + (termNum - 1)]);
-          changed = true;
-        }
-      }
-    }
-  });
-  if (changed) writeFinTabRows_(FIN_TABS.LEDGER, ledgerRows);
-  else invalidateSummaryCache();
-}
-
-/**
-* Deletes expired or used OTP records older than configured otpHistoryRetentionDays (default 30 days).
-*/
-function cleanExpiredForgotPasswordHistory() {
-  let sheet = null;
-  try {
-    const cachedLoc = CacheService.getScriptCache().get("otp_sheet_loc") || PropertiesService.getScriptProperties().getProperty("AUTO_DISCOVERED_OTP_SHEET_LOC");
-    if (cachedLoc) {
-      const parsed = JSON.parse(cachedLoc);
-      if (parsed && parsed.url && parsed.sheetName) {
-        const wbC = SpreadsheetApp.openByUrl(parsed.url);
-        sheet = wbC ? wbC.getSheetByName(parsed.sheetName) : null;
-      }
-    }
-  } catch (eCache) {}
-  if (!sheet) {
-    const wb = getUsersWorkbook();
-    sheet = wb ? wb.getSheetByName("Forgot Password History") : null;
-    try {
-      if (wb && sheet) {
-        const locJson = JSON.stringify({ url: wb.getUrl(), sheetName: sheet.getName() });
-        CacheService.getScriptCache().put("otp_sheet_loc", locJson, 21600);
-        PropertiesService.getScriptProperties().setProperty("AUTO_DISCOVERED_OTP_SHEET_LOC", locJson);
-      }
-    } catch (ePut) {}
-  }
-  if (!sheet || sheet.getLastRow() < 2) return 0;
-
-  const vals = sheet.getDataRange().getValues();
-  const now = new Date().getTime();
-  const startMs = Date.now();
-  const retentionDays = getDynamicIntConfig("otpHistoryRetentionDays", 30, 1);
-  const retentionMs = retentionDays * 24 * 60 * 60 * 1000;
-  let deletedCount = 0;
-  let runStart = -1;
-  let runCount = 0;
-  const flushDeleteRun = () => {
-    if (runStart !== -1 && runCount > 0) {
-      sheet.deleteRows(runStart, runCount);
-      deletedCount += runCount;
-      runStart = -1;
-      runCount = 0;
-    }
-  };
-
-  for (let r = vals.length - 1; r >= 1; r--) {
-    if (Date.now() - startMs > 240000) {
-      flushDeleteRun();
-      break;
-    }
-    const rawTs = vals[r][2];
-    const timestamp = (rawTs instanceof Date) ? rawTs : decryptValue(String(rawTs || "")).trim();
-    const status = String(decryptValue(String(vals[r][3] || "")) || vals[r][3] || "").trim().toLowerCase();
-    let rowDate = null;
-    if (timestamp instanceof Date) {
-      rowDate = timestamp;
-    } else if (timestamp) {
-      rowDate = new Date(timestamp);
-    }
-
-    if (rowDate && !isNaN(rowDate.getTime())) {
-      const ageMs = now - rowDate.getTime();
-      if (ageMs > retentionMs && (status === "expired" || status === "used")) {
-        const rowNum = r + 1;
-        if (runStart === -1) {
-          runStart = rowNum;
-          runCount = 1;
-        } else if (rowNum === runStart - 1) {
-          runStart = rowNum;
-          runCount++;
-        } else {
-          flushDeleteRun();
-          runStart = rowNum;
-          runCount = 1;
-        }
-        continue;
-      }
-    }
-    flushDeleteRun();
-  }
-  flushDeleteRun();
-
-  return deletedCount;
-}
-
-/**
-* Deletes closed tasks older than configured closedTasksRetentionDays (default 15 days; supports manual override).
-*/
-function cleanupOldClosedTasks(daysOverride = null) {
-  try {
-    const retentionDays = (daysOverride !== null && daysOverride !== undefined && !isNaN(Number(daysOverride)) && Number(daysOverride) >= 1)
-    ? Math.floor(Number(daysOverride))
-    : getDynamicIntConfig("closedTasksRetentionDays", 15, 1);
-    const sheet = getTasksSheet();
-    const allRows = sheet.getDataRange().getValues();
-    if (allRows.length <= 1) return "No tasks to clean up.";
-
-    const header = allRows[0];
-    const dataRows = allRows.slice(1);
-
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
-    const cutoffStr = Utilities.formatDate(cutoffDate, "Asia/Kolkata", "yyyy-MM-dd");
-
-    let clearedCount = 0;
-    const retainedRows = [];
-
-    const cols = getTaskSheetColumnIndices(header);
-    dataRows.forEach((r) => {
-      const isCol1Id = String(r[0] || "").startsWith("TSK-");
-      const isRecAtD = isCol1Id && (cols.isHeaderRecAtD || cols.idxRec === 3 || header.length >= 10);
-      const rawStatus = cols.idxStatus !== -1 ? r[cols.idxStatus] : (isCol1Id ? (isRecAtD ? (r[6] !== undefined ? r[6] : r[5]) : r[4]) : r[5]);
-      const status = decryptTaskField(rawStatus).toLowerCase();
-      const rawDue = cols.idxDueDate !== -1 ? r[cols.idxDueDate] : (isCol1Id ? (isRecAtD ? (r[7] !== undefined ? r[7] : r[6]) : r[5]) : r[4]);
-      const dueDate = decryptTaskField(rawDue, "yyyy-MM-dd");
-
-      const isClosed = (status === "closed" || status === "completed");
-      const isOlderThanMonth = dueDate && dueDate < cutoffStr;
-
-      if (isClosed && isOlderThanMonth) {
-        clearedCount++;
-      } else {
-        retainedRows.push(r);
-      }
-    });
-
-    if (clearedCount > 0) {
-      sheet.clearContents();
-      sheet.getRange(1, 1, 1, header.length).setValues([header]);
-      if (retainedRows.length > 0) {
-        sheet.getRange(2, 1, retainedRows.length, header.length).setValues(retainedRows);
-      }
-    }
-
-    return "Success - Cleared " + clearedCount + " closed tasks older than " + retentionDays + " days.";
-  } catch (e) {
-    return "Error - Failed to clean up tasks: " + (e.message || e);
-  }
-}
-
-/**
-* Runs on the 15th of each month: sets unpaid non-internal users to Pending Bill Payment, or unchecks Mark Bill Paid if already paid.
-*/
-function enforceMonthlyBillPayments(bypassDateCheck = false, allowedEmails = null) {
-  const today = new Date();
-  const istDay = Number(Utilities.formatDate(today, "Asia/Kolkata", "d"));
-  if (bypassDateCheck !== true && istDay !== 15) {
-    return "Skipped - Today is not the 15th of the month.";
-  }
-  const cfg = getAppDetailsConfig();
-  const appsMeta = parseAppsListConfig(cfg.appsList);
-  const priceMap = {};
-  appsMeta.forEach((a) => { priceMap[a.name.toLowerCase()] = a; });
-
-  const usersSheet = getUsersSheet();
-  const allUsers = decryptUsersMatrix(usersSheet.getDataRange().getValues());
-  if (!allUsers || allUsers.length <= 1) return "No users found.";
-  const cols = getUsersColumnIndices(allUsers[0] || []);
-  const allMgrs = getAllActiveManagerEmails_();
-  const monthLabel = Utilities.formatDate(today, "Asia/Kolkata", "MMMM yyyy");
-  const appTitle = getDynamicAppTitle();
-  let pendingCount = 0;
-  let clearedCount = 0;
-
-  for (let i = 1; i < allUsers.length; i++) {
-    const row = allUsers[i];
-    const status = String(row[cols.statusCol] || "").trim().toLowerCase();
+backendServices.collectUserDirectoryReport = function collectUserDirectoryReport(directory, requesterEmail) {
+  const { users, cols, teamOnly } = directory;
+  return users.flatMap((row, index) => {
     const email = extractCleanEmail(row[cols.emailCol]);
-    if (status !== "active" || !email) continue;
-    if (allowedEmails && !allowedEmails.has(email.toLowerCase())) continue;
-    if (isTruthyUserFlag(row[cols.internalEmployeeCol])) continue;
+    if (!backendServices.isValidMailbox(email) ||
+      (teamOnly && email !== requesterEmail && !backendServices.parseUserManagers(row[cols.managersCol]).includes(requesterEmail))) return [];
+    const lastLogin = row[cols.lastLoginCol];
+    const displayedEmail = extractCleanEmail(row[cols.sharedInternalEmailCol]) || email;
+    return [[row[cols.nameCol], displayedEmail, row[cols.statusCol], row[cols.roleCol],
+      lastLogin instanceof Date ? formatDateIST(lastLogin, "dd MMM yyyy, h:mm a") : backendServices.stripMailTimezoneLabel(lastLogin), index + 2]];
+  });
+};
 
-    const mods = normalizePortalModules(row[cols.moduleAccessCol]);
-    let totalDue = 0;
-    mods.forEach((m) => {
-      const entry = priceMap[m.toLowerCase()];
-      if (entry && !entry.free && entry.price > 0) totalDue += entry.price;
-    });
-    if (totalDue <= 0) continue;
-
-    const isPaid = isTruthyUserFlag(row[cols.billPaidCol]);
-    if (isPaid) {
-      usersSheet.getRange(i + 1, cols.billPaidCol + 1).setValue(encryptValue("No"));
-      clearedCount++;
-    } else {
-      const userName = String(row[cols.nameCol] || email).split("(")[0].trim();
-      usersSheet.getRange(i + 1, cols.statusCol + 1).setValue(encryptValue("Pending Bill Payment"));
-      pendingCount++;
-      const subject = "Payment Overdue";
-      const dueDateText = Utilities.formatDate(today, "Asia/Kolkata", "dd MMMM yyyy");
-      const body = `
-        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto;">
-          <p>Dear <b>${escapeHtml(userName)}</b>,</p>
-          <p>Your monthly bill of <strong>₹${totalDue.toLocaleString("en-IN")}</strong> for <strong>${escapeHtml(monthLabel)}</strong> has not been received by <strong>${escapeHtml(dueDateText)}</strong>.</p>
-          <p>Your account status has been updated to <strong>Pending Bill Payment</strong>. Login access will remain paused until your payment is made.</p>
-          <b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-        </div>
-      `;
-      const userMgrs = getUserManagers(email);
-      const ccEmail = userMgrs.filter((m) => m !== email).join(",") || null;
-      const replyToEmail = userMgrs.join(",") || allMgrs.join(",") || null;
-      sendThreadedBillingEmail_(subject, email, body, ccEmail, null, replyToEmail);
-    }
-  }
-  _cache.allUsersSheetData = null;
-  invalidateSummaryCache();
-  return `Success - Bill enforcement completed: ${pendingCount} moved to Pending Bill Payment, ${clearedCount} paid flag(s) reset.`;
+function getUserDirectoryReportCount(authToken) {
+  const session = requireAuthSession(authToken, { requirePrivileged: true });
+  const directory = session && backendServices.getUserDirectoryContext(session.email, true);
+  if (!directory) return null;
+  const count = directory.users.filter(row => backendServices.isValidMailbox(extractCleanEmail(row[directory.cols.emailCol]))).length;
+  return { count, teamOnly: directory.teamOnly, canRequest: directory.active && Boolean(directory.requesterId) };
 }
 
-/**
-* Calculates and emails estimated monthly chit payable amounts per owner and organiser.
-*/
-function estimatedChitAmount(monthMode = "current", allowedEmails = null) {
-  const data = buildChitOverviewMatrix_().values;
-  const organiserRow = data[0];
-  const usersSheetValues = getAllUserNameEmailPairs();
-  const ownersRow = data[6].map((value) => {
-    const cleanVal = extractCleanEmail(value);
-    const matchingRow = usersSheetValues.find((row) => row[1] === value || (cleanVal && extractCleanEmail(row[1]) === cleanVal));
-    return matchingRow ? matchingRow[0] : null;
+function requestUserDirectoryReport(authToken) {
+  const session = requireAuthSession(authToken, { requirePrivileged: true });
+  const directory = session && backendServices.getUserDirectoryContext(session.email);
+  if (!directory) return "You do not have access to this report.";
+  if (!directory.requesterId) return "Your account could not be verified for this report.";
+  const queued = backendServices.enqueueAsyncAppDetailNotification({
+    type: "userDirectoryReport", requesterEmail: session.email, requesterId: directory.requesterId, teamOnly: directory.teamOnly
   });
+  return queued ? "Your directory report will arrive by email." : "Could not request the report. Please try again.";
+}
 
-  const chitDataRows = data.slice(7);
-  const targetMonthIndex = (String(monthMode || "").toLowerCase() === "last")
-  ? (date.getMonth() === 0 ? 11 : date.getMonth() - 1)
-  : date.getMonth();
-  const prevMonthIndex = (targetMonthIndex - 1 + 12) % 12;
-  const currentMonth = monthNames[targetMonthIndex];
-  const currentMonthLower = currentMonth.toLowerCase();
-
-  const chitSheetData = new Map();
-  const ownerInterestSheetsMap = {};
-
-  const resolveOwnerNameFromEmail = (rawEmailVal) => {
-    const cleanVal = extractCleanEmail(rawEmailVal);
-    const matchingRow = usersSheetValues.find((row) => row[1] === rawEmailVal || (cleanVal && extractCleanEmail(row[1]) === cleanVal));
-    return matchingRow ? matchingRow[0] : null;
+backendServices.sendUserDirectoryReport = function sendUserDirectoryReport(task) {
+  const requesterEmail = extractCleanEmail(task.requesterEmail);
+  if (!backendServices.isValidMailbox(requesterEmail) || !task.requesterId) return;
+  const directory = backendServices.getUserDirectoryContext(requesterEmail);
+  if (!directory || task.requesterId !== directory.requesterId || task.teamOnly !== directory.teamOnly) return;
+  const heading = ["Name", "Email", "Status", "Role", "Last logged in", "Sheet row"];
+  const formatCell = value => {
+    const text = String(value ?? "");
+    const safe = /^[\t\r\n]|^\s*[=+@\-]/.test(text.normalize("NFKC")) ? "'" + text : text;
+    return '"' + safe.replace(/"/g, '""') + '"';
   };
-
-  readDecryptedFinTab_(FIN_TABS.PARTIES).rows
-  .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
-  .forEach((p) => {
-    if (allowedEmails) {
-      const pEm = extractCleanEmail(p[2]) || String(p[2] || "").trim().toLowerCase();
-      if (!allowedEmails.has(pEm)) return;
-    }
-    const sheetName = p[1];
-    const { grid } = buildVirtualPartyGrid_(p);
-    const row = grid.slice(2, 14).find((r) => String(r[0] || "").trim().toLowerCase() === currentMonthLower);
-    if (!row) return;
-    chitSheetData.set(sheetName, row);
-
-    const ownerName = resolveOwnerNameFromEmail(p[2]);
-    if (!ownerName) return;
-
-    const cleanInterestType = String(p[6] || "").trim().toLowerCase();
-    const interestAmt = Number(row[4]) || 0;
-    if (interestAmt <= 0) return;
-
-    let includeInterest = false;
-    if (cleanInterestType === "monthly") {
-      includeInterest = true;
-    } else if (cleanInterestType === "yearly") {
-      let txDateObj = null;
-      if (row[1]) {
-        const d = new Date(row[1]);
-        if (!isNaN(d.getTime())) txDateObj = d;
-      }
-      if (!txDateObj) {
-        for (let rIdx = 2; rIdx < 14; rIdx++) {
-          if (grid[rIdx] && grid[rIdx][1]) {
-            const d = new Date(grid[rIdx][1]);
-            if (!isNaN(d.getTime())) {
-              txDateObj = d;
-              break;
-            }
-          }
-        }
-      }
-      if (txDateObj && txDateObj.getMonth() === targetMonthIndex) {
-        includeInterest = true;
-      }
-    }
-
-    if (includeInterest) {
-      if (!ownerInterestSheetsMap[ownerName]) ownerInterestSheetsMap[ownerName] = [];
-      ownerInterestSheetsMap[ownerName].push({ sheetName, amount: interestAmt });
-    }
-  });
-
-  let ownersData = { grandTotal: 0 };
-  const appliedOwnerExtraInterest = new Set();
-
-  for (let col = 1; col < organiserRow.length; col++) {
-    const fullOrganiser = organiserRow[col];
-    const owner = ownersRow[col];
-    if (!owner || !fullOrganiser) continue;
-    if (allowedEmails) {
-      const colEm = extractCleanEmail(data[6][col]) || String(data[6][col] || "").trim().toLowerCase();
-      if (!allowedEmails.has(colEm)) continue;
-    }
-
-    const organiser = fullOrganiser.toLowerCase().split("-")[0].trim();
-    const currChitRow = chitSheetData.get(fullOrganiser);
-    if (!currChitRow) continue;
-
-    const chitTerm = currChitRow[7];
-    const lastChitAmount =
-    chitTerm !== 1 ? Number(chitDataRows[chitTerm - 2]?.[col]) || 0 : "";
-
-    let currChitAmount = 0;
-    if (data[3][col]) {
-      currChitAmount = lastChitAmount ? lastChitAmount + 250 : "";
-    } else {
-      const chitRow = JSON.parse(getChitTermAmount(organiser, currChitRow[8], null, true));
-      currChitAmount = chitRow.includes("Error") ? "" : chitRow[chitTerm - 1];
-    }
-
-    const ownChitInterest = Number(currChitRow[4]) || 0;
-    let interestParts = ownChitInterest > 0 ? [{ sheetName: fullOrganiser, amount: ownChitInterest }] : [];
-
-    if (!appliedOwnerExtraInterest.has(owner)) {
-      appliedOwnerExtraInterest.add(owner);
-      const ownerEligible = ownerInterestSheetsMap[owner] || [];
-      ownerEligible.forEach((item) => {
-        if (item.sheetName !== fullOrganiser) {
-          interestParts.push(item);
-        }
-      });
-    }
-
-    const interestTotal = interestParts.reduce((sum, p) => sum + p.amount, 0);
-    const interest = interestTotal > 0 ? interestTotal : "";
-    let interestDisplay = "";
-    if (interestParts.length > 1) {
-      const fmtPart = (n) => Number(n).toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
-      interestDisplay = interestParts.map((p) => fmtPart(p.amount)).join(" + ") + " = " + fmtPart(interestTotal);
-    } else if (interestTotal > 0) {
-      interestDisplay = interestTotal.toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
-    }
-
-    const payableAmount = Number(currChitAmount) - interestTotal;
-    const chitEntry = {
-      currChitTerm: chitTerm,
-      lastChitAmount,
-      currChitAmount,
-      interestAmount: interest,
-      interestDisplay,
-      payableAmount,
-    };
-
-    const cleanOwner = extractCleanEmail(owner) || String(owner || "").trim().toLowerCase();
-    if (!ownersData[owner]) ownersData[owner] = { total: 0, organisers: {}, _ownerEmail: cleanOwner };
-    if (!ownersData[owner].organisers[organiser]) {
-      ownersData[owner].organisers[organiser] = {
-        chitsData: [],
-        lastChitAmountTotal: 0,
-        currChitAmountTotal: 0,
-        interestAmountTotal: 0,
-        payableAmountTotal: 0,
-      };
-    }
-    const org = ownersData[owner].organisers[organiser];
-    org.chitsData.push(chitEntry);
-    org.lastChitAmountTotal += Number(lastChitAmount);
-    org.currChitAmountTotal += Number(currChitAmount);
-    org.interestAmountTotal += Number(interest);
-    org.payableAmountTotal += Number(payableAmount);
-    ownersData[owner].total += Number(payableAmount);
-    ownersData.grandTotal += Number(payableAmount);
-  }
-
-  const allMgrs = getAllActiveManagerEmails_();
-  const inactiveByMgr = {};
-  const dispatchEstChit = (subsetOwners, toAddr, ccAddr, replyToAddr) => {
-    const htmlPage = HtmlService.createTemplateFromFile("EstimatedChitAmountMail");
-    htmlPage.appName = getDynamicAppName();
-    htmlPage.lastMonth = monthNames[prevMonthIndex];
-    htmlPage.currMonth = currentMonth.toLowerCase();
-    htmlPage.ownersData = subsetOwners;
-    htmlPage.dateAndTime = date.toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
-    const htmlContent = htmlPage.evaluate().getContent();
-    const threads = GmailApp.search(`subject:"Estimated Chit Amount" to:${toAddr.split(",")[0]} from:me in:sent`);
-    if (threads.length > 0) {
-      replyMail(threads[0].getMessages(), toAddr, htmlContent, null, ccAddr || null, { noManagerCc: true }, false, replyToAddr);
-    } else {
-      sendMail("Estimated Chit Amount", toAddr, htmlContent, null, ccAddr || null, false, replyToAddr, { noManagerCc: true });
-    }
-  };
-
-  Object.keys(ownersData).forEach((ownerKey) => {
-    if (ownerKey === "grandTotal") return;
-    const entry = ownersData[ownerKey];
-    const ownerEm = entry._ownerEmail || extractCleanEmail(ownerKey) || "";
-    const found = ownerEm ? findUserRowByIdentifier(ownerEm) : null;
-    const isActive = found && found.row && String(found.row[found.cols.statusCol] || "").trim().toLowerCase() === "active";
-    const mgrs = ownerEm ? getUserManagers(ownerEm) : [];
-    const effMgrs = mgrs.length > 0 ? mgrs : allMgrs;
-
-    if (isActive && ownerEm) {
-      const sub = { grandTotal: entry.total || 0 };
-      sub[ownerKey] = entry;
-      dispatchEstChit(sub, ownerEm, mgrs.join(",") || null, effMgrs.join(",") || ownerEm);
-    } else {
-      effMgrs.forEach((m) => {
-        if (!inactiveByMgr[m]) inactiveByMgr[m] = { grandTotal: 0 };
-        inactiveByMgr[m][ownerKey] = entry;
-        inactiveByMgr[m].grandTotal += Number(entry.total) || 0;
-      });
-    }
-  });
-
-  Object.keys(inactiveByMgr).forEach((mgrEmail) => {
-    dispatchEstChit(inactiveByMgr[mgrEmail], mgrEmail, null, mgrEmail);
-  });
-}
-
-/**
-* Marks pending OTP records older than configured otpExpiryMinutes (default 10 minutes) as Expired.
-*/
-function expirePendingOtps() {
-  let sheet = null;
-  try {
-    const cachedLoc = CacheService.getScriptCache().get("otp_sheet_loc") || PropertiesService.getScriptProperties().getProperty("AUTO_DISCOVERED_OTP_SHEET_LOC");
-    if (cachedLoc) {
-      const parsed = JSON.parse(cachedLoc);
-      if (parsed && parsed.url && parsed.sheetName) {
-        const wbC = SpreadsheetApp.openByUrl(parsed.url);
-        sheet = wbC ? wbC.getSheetByName(parsed.sheetName) : null;
-      }
-    }
-  } catch (eCache) {}
-  if (!sheet) {
-    const wb = getUsersWorkbook();
-    sheet = wb ? wb.getSheetByName("Forgot Password History") : null;
-    try {
-      if (wb && sheet) {
-        const locJson = JSON.stringify({ url: wb.getUrl(), sheetName: sheet.getName() });
-        CacheService.getScriptCache().put("otp_sheet_loc", locJson, 21600);
-        PropertiesService.getScriptProperties().setProperty("AUTO_DISCOVERED_OTP_SHEET_LOC", locJson);
-      }
-    } catch (ePut) {}
-  }
-  if (!sheet) return 0;
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return 0;
-
-  const vals = sheet.getRange(2, 3, lastRow - 1, 2).getValues();
-  const now = new Date().getTime();
-  const expiryMinutes = getDynamicIntConfig("otpExpiryMinutes", 10, 1);
-  const expiryMs = expiryMinutes * 60 * 1000;
-  let expiredCount = 0;
-  const colDOut = vals.map(r => [r[1]]);
-
-  for (let r = 0; r < vals.length; r++) {
-    const rawTs = vals[r][0];
-    const rawStatus = vals[r][1];
-    if (!rawTs && !rawStatus) continue;
-    const status = String(decryptValue(String(rawStatus || "")) || rawStatus || "").trim();
-    if (status === "Requested") {
-      const timestamp = (rawTs instanceof Date) ? rawTs : decryptValue(String(rawTs || "")).trim();
-      let rowDate = null;
-      if (timestamp instanceof Date) {
-        rowDate = timestamp;
-      } else if (timestamp) {
-        rowDate = new Date(timestamp);
-      }
-      if (rowDate && !isNaN(rowDate.getTime()) && (now - rowDate.getTime()) > expiryMs) {
-        colDOut[r][0] = encryptValue("Expired");
-        expiredCount++;
-      }
-    }
-  }
-
-  if (expiredCount > 0) {
-    sheet.getRange(2, 4, colDOut.length, 1).setValues(colDOut);
-  }
-
-  return expiredCount;
-}
-
-/**
-* Trigger handler draining queued App Details email and audit log tasks in the background.
-*/
-function flushAsyncNotificationQueue() {
-  try {
-    if (typeof ScriptApp !== "undefined" && typeof ScriptApp.getProjectTriggers === "function") {
-      ScriptApp.getProjectTriggers().forEach((t) => {
-        if (t.getHandlerFunction() === "flushAsyncNotificationQueue") {
-          try { ScriptApp.deleteTrigger(t); } catch (dErr) {}
-        }
-      });
-    }
-  } catch (e) {}
-  const props = PropertiesService.getScriptProperties();
-  let queue = [];
-  const lock = LockService.getScriptLock();
-  const locked = lock.tryLock(3000);
-  try {
-    const raw = props.getProperty("PENDING_ASYNC_NOTIFY_QUEUE_V1");
-    queue = raw ? JSON.parse(raw) : [];
-    props.deleteProperty("PENDING_ASYNC_NOTIFY_QUEUE_V1");
-  } catch (e) {
-    queue = [];
-  } finally {
-    if (locked) lock.releaseLock();
-  }
-  if (!Array.isArray(queue)) return;
-  queue.forEach((task) => {
-    try { processSingleAsyncNotificationTask(task); } catch (tErr) {}
-  });
-}
-
-/**
-* Generates and emails monthly consolidated financial reports per owner.
-*/
-function prepareOwnerMonthlyReport(bypassEndOfMonth = false, monthMode = "current", allowedEmails = null) {
-  const isManualBypass = (bypassEndOfMonth === true);
-  if (!isManualBypass && !isLastDayOfMonth_(date)) return;
-
-  const targetMonthIndex = (String(monthMode || "").toLowerCase() === "last")
-  ? (date.getMonth() === 0 ? 11 : date.getMonth() - 1)
-  : date.getMonth();
-
-  let totalPrinciple = 0,
-  totalActualInterestAmount = 0,
-  totalPreviousMonthBalance = 0;
-  let totalInterestAmountReceived = 0,
-  totalChitType = 0,
-  totalChitAmount = 0;
-  let totalChitAmountPaid = 0,
-  totalInterestCurrentBalance = 0;
-
-  const ownerDataArr = [];
-  const usersData = getAllUserNameEmailPairs();
-  const emailToOwnerName = {};
-  usersData.forEach((row) => {
-    const uName = row[0] ? String(row[0]).trim() : "";
-    const uEmail = row[1] ? String(row[1]).trim().toLowerCase() : "";
-    if (uEmail && uName) emailToOwnerName[uEmail] = uName;
-  });
-
-  const currMonthName = monthNames[targetMonthIndex].toLowerCase();
-  const reportByOwnerEmail = {};
-
-  readDecryptedFinTab_(FIN_TABS.PARTIES).rows
-  .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
-  .forEach((p) => {
-    const b1Email = String(p[2] || "").trim().toLowerCase();
-    if (!b1Email || !emailToOwnerName[b1Email]) return;
-    if (allowedEmails && !allowedEmails.has(extractCleanEmail(b1Email) || b1Email)) return;
-
-    const { grid: sheetVals } = buildVirtualPartyGrid_(p);
-    const dataRange = sheetVals.slice(2, 15);
-    const row = dataRange.find((r) => String((r && r[0]) || "").toLowerCase() === currMonthName);
-    if (!row) return;
-
-    if (!reportByOwnerEmail[b1Email]) {
-      reportByOwnerEmail[b1Email] = {
-        owner: emailToOwnerName[b1Email],
-        ownerEmail: b1Email,
-        interest: [],
-        totalPrinciple: 0,
-        totalActualInterestAmount: 0,
-        totalPreviousMonthBalance: 0,
-        totalInterestAmountReceived: 0,
-        totalChitType: 0,
-        totalChitAmount: 0,
-        totalChitAmountPaidRaw: 0,
-        totalInterestCurrentBalance: 0
-      };
-    }
-    const bucket = reportByOwnerEmail[b1Email];
-    bucket.interest.push({
-      name: String(p[1] || "").split("-")[0].trim(),
-      transactiondate: row[1]
-      ? new Date(row[1]).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })
-      : "",
-      principle: row[2],
-      interest: row[3],
-      actualinterestamount: row[4],
-      previousmonthbalance: row[5],
-      interestamountreceived: row[6],
-      chitmonth: row[7],
-      chittype: row[8],
-      chitamount: row[9],
-      currentbalance: Number(row[10])
-    });
-    bucket.totalPrinciple += Number(row[2]) || 0;
-    bucket.totalActualInterestAmount += Number(row[4]) || 0;
-    bucket.totalPreviousMonthBalance += Number(row[5]) || 0;
-    bucket.totalInterestAmountReceived += Number(row[6]) || 0;
-    bucket.totalChitType += Number(row[8]) || 0;
-    bucket.totalChitAmount += Number(row[9]) || 0;
-    if (row[9] != null && Number(row[6]) < 0) {
-      bucket.totalChitAmountPaidRaw += Number(row[6]) || 0;
-    }
-    bucket.totalInterestCurrentBalance += Number(row[10]) || 0;
-  });
-
-  const allMgrs = getAllActiveManagerEmails_();
-  const inactiveByMgr = {};
-
-  const dispatchOwnerReport = (arr, toAddr, ccAddr, replyToAddr) => {
-    if (!arr || arr.length === 0) return;
-    let tP = 0, tA = 0, tPB = 0, tIR = 0, tCT = 0, tCA = 0, tCP = 0, tCB = 0;
-    arr.forEach((item) => {
-      const m = item.monthData;
-      tP += Number(m.totalPrinciple) || 0;
-      tA += Number(m.totalActualInterestAmount) || 0;
-      tPB += Number(m.totalPreviousMonthBalance) || 0;
-      tIR += Number(m.totalInterestAmountReceived) || 0;
-      tCT += Number(m.totalChitType) || 0;
-      tCA += Number(m.totalChitAmount) || 0;
-      tCP += Number(m.totalChitAmountPaid) || 0;
-      tCB += Number(m.totalInterestCurrentBalance) || 0;
-    });
-    const htmlPage = HtmlService.createTemplateFromFile("OwnerMonthlyReportMail");
-    htmlPage.appName = getDynamicAppName();
-    htmlPage.dateAndTime = date.toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
-    htmlPage.totalPrinciple = tP;
-    htmlPage.ownerDataArr = arr;
-    htmlPage.totalActualInterestAmount = tA;
-    htmlPage.totalPreviousMonthBalance = tPB;
-    htmlPage.totalInterestAmountReceived = tIR;
-    htmlPage.totalChitType = tCT;
-    htmlPage.totalChitAmount = tCA;
-    htmlPage.totalChitAmountPaid = tCP;
-    htmlPage.totalInterestCurrentBalance = tCB;
-    htmlPage.monthName = monthNames[targetMonthIndex];
-    const htmlContent = htmlPage.evaluate().getContent();
-    const threads = GmailApp.search(`subject:"Monthly Finance Report" to:${toAddr.split(",")[0]} from:me in:sent`);
-    if (threads.length > 0) {
-      replyMail(threads[0].getMessages(), toAddr, htmlContent, null, ccAddr || null, { noManagerCc: true }, false, replyToAddr);
-    } else {
-      sendMail("Monthly Finance Report", toAddr, htmlContent, null, ccAddr || null, false, replyToAddr, { noManagerCc: true });
-    }
-  };
-
-  Object.keys(reportByOwnerEmail).forEach((ownerEmail) => {
-    const b = reportByOwnerEmail[ownerEmail];
-    const monthData = {
-      interest: b.interest,
-      totalPrinciple: b.totalPrinciple,
-      totalActualInterestAmount: b.totalActualInterestAmount,
-      totalPreviousMonthBalance: b.totalPreviousMonthBalance,
-      totalInterestAmountReceived: b.totalInterestAmountReceived,
-      totalChitAmountPaid: b.totalChitAmountPaidRaw.toString().replace(/^-+/, ""),
-      totalChitType: b.totalChitType,
-      totalChitAmount: b.totalChitAmount,
-      totalInterestCurrentBalance: b.totalInterestCurrentBalance
-    };
-    const rowObj = { owner: b.owner, monthData };
-    const cleanEm = extractCleanEmail(ownerEmail) || String(ownerEmail || "").trim().toLowerCase();
-    const found = cleanEm ? findUserRowByIdentifier(cleanEm) : null;
-    const isActive = found && found.row && String(found.row[found.cols.statusCol] || "").trim().toLowerCase() === "active";
-    const mgrs = cleanEm ? getUserManagers(cleanEm) : [];
-    const effMgrs = mgrs.length > 0 ? mgrs : allMgrs;
-
-    if (isActive && cleanEm) {
-      dispatchOwnerReport([rowObj], cleanEm, mgrs.join(",") || null, effMgrs.join(",") || cleanEm);
-    } else {
-      effMgrs.forEach((m) => {
-        if (!inactiveByMgr[m]) inactiveByMgr[m] = [];
-        inactiveByMgr[m].push(rowObj);
-      });
-    }
-  });
-
-  Object.keys(inactiveByMgr).forEach((mgrEmail) => {
-    dispatchOwnerReport(inactiveByMgr[mgrEmail], mgrEmail, null, mgrEmail);
-  });
-}
-
-/**
-* Daily trigger that warns users at 25/31 days of inactivity and deactivates at 32 days.
-*/
-function processInactiveUsers(allowedEmails = null) {
-  const usersSheet = getUsersSheet();
-  const allUsersWithHeader = decryptUsersMatrix(usersSheet.getDataRange().getValues());
-  if (allUsersWithHeader.length <= 1) return "No users found";
-
-  const allUsers = allUsersWithHeader.slice(1);
-  const now = new Date().getTime();
-  const props = PropertiesService.getScriptProperties();
-  const oneDayMs = 24 * 60 * 60 * 1000;
-  const portalUrl = getDynamicPortalUrl();
-
-  const warnDay1 = getDynamicIntConfig("inactiveWarnDay1", 25, 1);
-  const warnDay2 = getDynamicIntConfig("inactiveWarnDay2", 31, 1);
-  const deactivateDays = getDynamicIntConfig("inactiveDeactivateDays", 32, 1);
-  let countProcessed = 0;
-
-  allUsers.forEach((userRow, idx) => {
-    const userName = String(userRow[0] || "").trim();
-    const userEmail = String(userRow[1] || "").trim().toLowerCase();
-    const userStatus = String(userRow[3] || "").trim();
-
-    if (!userEmail || userStatus.toLowerCase() !== "active") return;
-    if (allowedEmails && !allowedEmails.has(userEmail)) return;
-
-    const lastLoginRaw = userRow[8];
-    let lastLoginDate = null;
-    if (lastLoginRaw instanceof Date) {
-      lastLoginDate = lastLoginRaw;
-    } else if (lastLoginRaw) {
-      const p = new Date(lastLoginRaw);
-      if (!isNaN(p.getTime())) lastLoginDate = p;
-    }
-
-    if (!lastLoginDate) {
-      const pinDateRaw = userRow[7];
-      if (pinDateRaw instanceof Date) {
-        lastLoginDate = pinDateRaw;
-      } else if (pinDateRaw) {
-        const p2 = new Date(pinDateRaw);
-        if (!isNaN(p2.getTime())) lastLoginDate = p2;
-      }
-    }
-
-    if (!lastLoginDate) return;
-
-    const daysInactive = Math.floor((now - lastLoginDate.getTime()) / oneDayMs);
-    const userLifecycleSubject = "User Account Update";
-
-    if (daysInactive >= deactivateDays) {
-      const propKey = "inactivity_deactivated_" + userEmail;
-      if (!props.getProperty(propKey)) {
-        usersSheet.getRange(idx + 2, 4).setValue(encryptValue("Inactive"));
-        const body = `
-          <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
-            <h3 style="margin-top:0; color:#ef4444; font-size:18px;">Account Deactivated Due to Inactivity</h3>
-            <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
-            <p style="font-size:14px; color:#475569;">
-              Your account on <strong>${escapeHtml(getDynamicAppName())}</strong> has been deactivated because you have not logged in for the past <strong>${deactivateDays} days</strong>.
-            </p>
-            <p style="font-size:13.5px; color:#64748b;">
-              If you wish to restore access to your account and records, please contact an administrator or request account reactivation.
-            </p>
-            <div style="margin:22px 0; text-align:center;">
-              <a href="${portalUrl}" style="background-color:#6366f1; color:#ffffff; padding:12px 24px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">Open ${escapeHtml(getDynamicAppName())}</a>
-            </div>
-            <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-          </div>
-        `;
-        sendMail(userLifecycleSubject, userEmail, body, null, null, false, getUserManagers(userEmail).join(",") || null);
-        props.setProperty(propKey, new Date().toISOString());
-        countProcessed++;
-      }
-    } else if (daysInactive >= warnDay2) {
-      const propKey = "inactivity_warn_1day_" + userEmail;
-      if (!props.getProperty(propKey)) {
-        const body = `
-          <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
-            <h3 style="margin-top:0; color:#f59e0b; font-size:18px;">Urgent: Account Deactivation in 1 Day</h3>
-            <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
-            <p style="font-size:14px; color:#475569;">
-              Your account on <strong>${escapeHtml(getDynamicAppName())}</strong> has been inactive for <strong>${warnDay2} days</strong>.
-            </p>
-            <p style="font-size:14px; color:#dc2626; font-weight:600;">
-              Your account will be deactivated tomorrow (in 1 day) if you do not log in.
-            </p>
-            <div style="margin:22px 0; text-align:center;">
-              <a href="${portalUrl}" style="background-color:#6366f1; color:#ffffff; padding:12px 24px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">Log In Now to Stay Active</a>
-            </div>
-            <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-          </div>
-        `;
-        sendMail(userLifecycleSubject, userEmail, body, null, null, false, getUserManagers(userEmail).join(",") || null);
-        props.setProperty(propKey, new Date().toISOString());
-        countProcessed++;
-      }
-    } else if (daysInactive >= warnDay1) {
-      const propKey = "inactivity_warn_1week_" + userEmail;
-      if (!props.getProperty(propKey)) {
-        const body = `
-          <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
-            <h3 style="margin-top:0; color:#f59e0b; font-size:18px;">Notice: Account Inactivity Warning (7 Days Remaining)</h3>
-            <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
-            <p style="font-size:14px; color:#475569;">
-              We noticed that you have not logged in to <strong>${escapeHtml(getDynamicAppName())}</strong> for <strong>${warnDay1} days</strong>.
-            </p>
-            <p style="font-size:14px; color:#475569;">
-              Accounts inactive for ${deactivateDays} days are automatically deactivated for security purposes. Please log in within the next <strong>${Math.max(1, deactivateDays - warnDay1)} days</strong> to maintain active status.
-            </p>
-            <div style="margin:22px 0; text-align:center;">
-              <a href="${portalUrl}" style="background-color:#6366f1; color:#ffffff; padding:12px 24px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">Log In to ${escapeHtml(getDynamicAppName())}</a>
-            </div>
-            <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-          </div>
-        `;
-        sendMail(userLifecycleSubject, userEmail, body, null, null, false, getUserManagers(userEmail).join(",") || null);
-        props.setProperty(propKey, new Date().toISOString());
-        countProcessed++;
-      }
-    }
-  });
-
-  return "Processed inactive users. Actions taken: " + countProcessed;
-}
-
-/**
-* Processes a single queued App Details notification and audit log task.
-*/
-function processSingleAsyncNotificationTask(task) {
-  if (!task || typeof task !== "object") return;
-  if (task.type === "appDetailChange") {
-    try {
-      notifyAppDetailChange(task.action, task.key, task.oldVal, task.newVal, task.actorEmail);
-      if (String(task.key || "").toLowerCase() === "appslist") {
-        notifyActiveUsersOnAppsListChange(task.oldVal, task.newVal);
-      }
-    } catch (nErr) {}
-  } else if (task.type === "cancelMaintenance" && task.rawVal) {
-    try {
-      sendMaintenanceCancelledBroadcast(task.rawVal);
-    } catch (mErr) {}
-  } else if (task.type === "purgeUserData" && task.targetEmail) {
-    try {
-      purgeUserDataAsync_(task.targetEmail, task.actorEmail, task.reason);
-    } catch (pErr) {}
-  } else if (task.type === "sendMail" && task.toEmail) {
-    try {
-      let attachment = null;
-      if (task.icsSpec && task.icsSpec.content) {
-        attachment = [Utilities.newBlob(task.icsSpec.content, "text/calendar; charset=utf-8; method=REQUEST", task.icsSpec.filename || "task.ics")];
-      }
-      if (task.threadedBilling) {
-        sendThreadedBillingEmail_(task.subject, task.toEmail, task.bodyHtml, task.ccEmail || null, attachment, task.replyToEmail || null);
-      } else {
-        sendMail(task.subject, task.toEmail, task.bodyHtml, attachment, task.ccEmail || null, task.bccEmail !== undefined ? task.bccEmail : false, task.replyToEmail || null, task.options || undefined);
-      }
-    } catch (mErr) {}
-  } else if (task.type === "refreshChitOverview") {
-    try {
-      refreshChitOverview();
-    } catch (rErr) {}
-  }
-  if (task.auditEvent) {
-    try {
-      writeSecurityAuditEventsBatchSync([{
-          ts: Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss 'IST'"),
-          eventType: task.auditEvent,
-          severity: task.auditSeverity || "INFO",
-          actorEmail: task.actorEmail,
-          source: task.auditSource || "saveAppDetail",
-          details: task.auditDetails || "",
-          actionTaken: task.auditAction || ""
-      }]);
-    } catch (aErr) {}
-  }
-}
-
-/**
-* Refreshes ChitOverview table from active Parties and MonthlyLedger.
-*/
-function refreshChitOverview() {
-  const targetMonthIndex = new Date().getMonth();
-  const chitSheetDetails = getAllChitSheetDetails(targetMonthIndex);
-  if (!chitSheetDetails || chitSheetDetails.length === 0) {
-    invalidateFinCache_();
-    return;
-  }
-
-  const existingChitRows = readDecryptedFinTab_(FIN_TABS.CHIT).rows;
-  const backupTermsByName = new Map();
-  existingChitRows.forEach((cr) => {
-    if (cr[1]) backupTermsByName.set(String(cr[1]).toLowerCase(), cr.slice(3, 23));
-  });
-
-  const newChitRows = chitSheetDetails.map((c) => {
-    const existingTerms = backupTermsByName.get(c.name.toLowerCase()) || new Array(20).fill("");
-    return [
-      c.partyId || "",
-      c.name,
-      c.chitValue,
-      ...existingTerms
-    ];
-  });
-
-  writeFinTabRows_(FIN_TABS.CHIT, newChitRows);
-  updateChitOverviewAmount(chitSheetDetails);
-}
-
-/**
-* Checks for missing zero entries at month-end and creates reminder tasks.
-*/
-function reminderForAssigningZero(allowedEmails = null) {
-  const missingSheets = [];
-  const currMonthIdx = date.getMonth();
-
-  readDecryptedFinTab_(FIN_TABS.PARTIES).rows
-  .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
-  .forEach((p) => {
-    if (allowedEmails) {
-      const pEm = extractCleanEmail(p[2]) || String(p[2] || "").trim().toLowerCase();
-      if (!allowedEmails.has(pEm)) return;
-    }
-    const { grid } = buildVirtualPartyGrid_(p);
-    const targetRow = grid[currMonthIdx + 2] || [];
-    const chitReceivedCell = targetRow[9] !== undefined ? targetRow[9] : "";
-    const chitTypeCell = targetRow[8] !== undefined ? targetRow[8] : "";
-    let isChitMissing = false;
-    let isInterestMissing = false;
-
-    if (chitReceivedCell === "" && chitTypeCell !== "") {
-      isChitMissing = true;
-    }
-
-    const cleanInterestType = String(p[6] || "").trim().toLowerCase();
-    const interestReceivedCell = targetRow[6];
-    const isInterestEmpty = (interestReceivedCell === "" || interestReceivedCell === null || interestReceivedCell === undefined);
-
-    if (cleanInterestType === "monthly") {
-      if (isInterestEmpty) isInterestMissing = true;
-    } else if (cleanInterestType === "yearly") {
-      let txDateObj = null;
-      const rowTxDate = targetRow[1];
-      if (rowTxDate) {
-        const d = new Date(rowTxDate);
-        if (!isNaN(d.getTime())) txDateObj = d;
-      }
-      if (!txDateObj) {
-        for (let r = 2; r < 14; r++) {
-          if (grid[r] && grid[r][1]) {
-            const d = new Date(grid[r][1]);
-            if (!isNaN(d.getTime())) {
-              txDateObj = d;
-              break;
-            }
-          }
-        }
-      }
-
-      if (txDateObj && txDateObj.getMonth() === date.getMonth()) {
-        if (isInterestEmpty) isInterestMissing = true;
-      }
-    }
-
-    if (isChitMissing || isInterestMissing) {
-      missingSheets.push({
-        ownerRaw: String(p[2] || "").trim().toLowerCase(),
-        name: p[1],
-        isChitMissing: isChitMissing,
-        isInterestMissing: isInterestMissing
-      });
-    }
-  });
-
-  if (missingSheets.length === 0) return;
-
-  const allUsersFull = decryptUsersMatrix(getUsersSheet().getDataRange().getValues());
-  const uCols = getUsersColumnIndices(allUsersFull[0] || []);
-  const allUsers = allUsersFull.slice(1);
-  const managerEmails = getAllActiveManagerEmails_();
-
-  const lastDay = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
-  const dueDateStr = Utilities.formatDate(
-  new Date(date.getFullYear(), date.getMonth(), lastDay),
-  "Asia/Kolkata",
-  "yyyy-MM-dd"
-  );
-  const nowStr = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss");
-
-  const tasksSheet = getTasksSheet();
-  const taskHeaders = (tasksSheet.getRange(1, 1, 1, Math.max(1, tasksSheet.getLastColumn())).getValues()[0] || [])
-  .map((h) => String(h || "").trim().toLowerCase());
-  const hasTaskIdCol = taskHeaders.some(
-  (h) => h.includes("task id") || h.includes("unique id") || h === "id"
-  );
-  const hasCalCol = taskHeaders.some(
-  (h) => h.includes("calendar") || h.includes("invite") || h.includes("event")
-  );
-
-  const existingRows = tasksSheet.getDataRange().getValues().slice(1);
-  const consolidatedByAssignee = new Map();
-
-  missingSheets.forEach((item) => {
-    const b1Raw = item.ownerRaw || "";
-    const ownerUser = allUsers.find((r) => {
-      const email = extractCleanEmail(r[uCols.emailCol]) || String(r[uCols.emailCol] || "").trim().toLowerCase();
-      const name = String(r[uCols.nameCol] || "").toLowerCase();
-      return email === b1Raw || name === b1Raw || b1Raw.includes(email) || (name && b1Raw.includes(name));
-    });
-    const ownerEmail = ownerUser
-      ? (extractCleanEmail(ownerUser[uCols.emailCol]) || String(ownerUser[uCols.emailCol] || "").toLowerCase())
-      : (extractCleanEmail(b1Raw) || b1Raw);
-    const ownerStatus = ownerUser ? String(ownerUser[uCols.statusCol] || "").trim().toLowerCase() : "";
-    const isOwnerActive = ownerStatus === "active";
-    const ownerMods = ownerUser ? normalizePortalModules(ownerUser[uCols.moduleAccessCol]) : [];
-    const hasPlanAccess = ownerMods.includes("Plan My Day");
-    const ownerMgrs = ownerEmail ? getUserManagers(ownerEmail) : [];
-
-    let assignees = [];
-    if (ownerEmail && isOwnerActive && hasPlanAccess) {
-      assignees = [ownerEmail];
-    } else {
-      assignees = ownerMgrs.length > 0 ? ownerMgrs.slice() : managerEmails.slice();
-    }
-
-    const reasons = [];
-    if (item.isInterestMissing) reasons.push("Interest Received");
-    if (item.isChitMissing) reasons.push("Chit Amount");
-    const entryLabel = `${item.name} (${reasons.join(" & ")})`;
-
-    assignees.forEach((assignee) => {
-      const key = String(assignee || "").trim().toLowerCase();
-      if (!key) return;
-      if (!consolidatedByAssignee.has(key)) consolidatedByAssignee.set(key, []);
-      consolidatedByAssignee.get(key).push(entryLabel);
-    });
-  });
-
-  const monthLabel = `${monthNames[date.getMonth()]} ${date.getFullYear()}`;
-  consolidatedByAssignee.forEach((itemsList, assignee) => {
-    const desc = `Update missing details for ${monthLabel}: ${itemsList.join("; ")}`;
-    const alreadyExists = existingRows.some((row) => {
-      const rowAssignee = decryptValue(row[1]).toLowerCase();
-      const rowDesc = decryptValue(row[2]).toLowerCase();
-      const rowStatus = String(row[6] || row[4] || "").toLowerCase();
-      return (
-        rowAssignee === assignee &&
-        rowDesc.includes("update missing details") &&
-        rowDesc.includes(monthLabel.toLowerCase()) &&
-        rowStatus !== "closed"
-      );
-    });
-
-    if (!alreadyExists) {
-      const taskId = "TSK-" + Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyyMMdd") + "-" + Math.floor(1000 + Math.random() * 9000);
-      let newRow = [];
-      if (hasTaskIdCol) {
-        if (hasCalCol || taskHeaders.length >= 10) {
-          newRow = [
-            taskId,
-            encryptValue(assignee),
-            encryptValue(desc),
-            encryptValue("None"),
-            encryptValue("No"),
-            encryptValue("High"),
-            encryptValue("Open"),
-            encryptValue(dueDateStr),
-            encryptValue(nowStr),
-            encryptValue("System")
-          ];
-        } else {
-          newRow = [
-            taskId,
-            encryptValue(assignee),
-            encryptValue(desc),
-            encryptValue("High"),
-            encryptValue("Open"),
-            encryptValue(dueDateStr),
-            encryptValue(nowStr),
-            encryptValue("System"),
-            encryptValue("None")
-          ];
-        }
-      } else {
-        newRow = [
-          encryptValue(assignee),
-          encryptValue(desc),
-          encryptValue("None"),
-          encryptValue("High"),
-          encryptValue("No"),
-          encryptValue("Open"),
-          encryptValue(dueDateStr),
-          encryptValue(nowStr),
-          encryptValue("System")
-        ];
-      }
-      tasksSheet.appendRow(newRow);
-    }
-  });
-}
-
-/**
-* Annual trigger that archives and resets finance sheets for the new calendar year.
-*/
-function resetSheets() {
-  if (date.getMonth() !== 11) return;
-
-  const originalSpreadsheet = getSpreadsheet();
-  const origName = String(originalSpreadsheet.getName() || "").trim();
-  const currYear = date.getFullYear();
-  const nextYear = currYear + 1;
-  const baseNameNoYear = origName.replace(/\b\d{4}\b/g, "").replace(/\s{2,}/g, " ").trim();
-  const backupName = (origName.includes(String(currYear)) ? origName : (baseNameNoYear + " " + currYear)) + " Backup";
-  const nextYearWbName = origName.includes(String(currYear))
-  ? origName.replace(new RegExp(String(currYear), "g"), String(nextYear))
-  : (baseNameNoYear + " " + nextYear);
-
-  const clonedWorkbook = DriveApp.getFileById(
-  originalSpreadsheet.getId(),
-  ).makeCopy(backupName);
-
-  let totalActualInterestAmount = 0,
-  totalAmountReceived = 0,
-  totalChitAmount = 0,
-  totalCurrentBalance = 0;
-
-  let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${date.getFullYear()}.<br><br><div style="width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; margin:8px 0;"><table border='1' style='width: 100%; border-collapse: collapse; font-size: 12.5px;'><thead><tr><th style='font-weight: bold; padding: 8px;'>Name</th><th style='font-weight: bold; padding: 8px;'>Total Actual Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Chit Amount</th><th style='font-weight: bold; padding: 8px;'>Balance</th></tr></thead><tbody>`;
-
-    const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows.map((r) => r.slice());
-    const allLedgerRows = readDecryptedFinTab_(FIN_TABS.LEDGER).rows.map((r) => r.slice());
-
-    partiesRows
-    .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
-    .forEach((p) => {
-const { grid } = buildVirtualPartyGrid_(p);
-const actualInterestAmount = Number(grid[14][4]) || 0;
-const amountReceived = Number(grid[14][6]) || 0;
-const chitAmount = Number(grid[14][9]) || 0;
-const currentBalance = Number(grid[14][10]) || 0;
-
-htmlBody += `<tr><td style='padding: 8px;'>${escapeHtml(p[1])}</td><td style='padding: 8px;'>${actualInterestAmount}</td><td style='padding: 8px;'>${amountReceived}</td><td style='padding: 8px;'>${chitAmount}</td><td style='padding: 8px;'>${currentBalance}</td></tr>`;
-
-totalActualInterestAmount += actualInterestAmount;
-totalAmountReceived += amountReceived;
-totalChitAmount += chitAmount;
-totalCurrentBalance += currentBalance;
-    });
-
-    htmlBody += `<tr><th style='font-weight: bold; padding: 8px;'>Total</th><th style='font-weight: bold; padding: 8px;'>${totalActualInterestAmount}</th><th style='font-weight: bold; padding: 8px;'>${totalAmountReceived}</th><th style='font-weight: bold; padding: 8px;'>${totalChitAmount}</th><th style='font-weight: bold; padding: 8px;'>${totalCurrentBalance}</th></tr></tbody></table></div><br><b>${date.getFullYear()} Backup Sheet Url:</b> ${SpreadsheetApp.openById(clonedWorkbook.getId()).getUrl()}`;
-    htmlBody += `<br><br><b><center>✨ Advance Happy New Year ${date.getFullYear() + 1}!!! ✨</center></b><br><br><span>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</span>`;
-
-    const threads = GmailApp.search(
-    'subject: "Yearly Finance Report" from:me in:sent',
-    );
-    const attachment = [
-originalSpreadsheet
-.getAs(MimeType.PDF)
-.setName(`${date.getFullYear()} - Yearly Report.pdf`),
-    ];
-
-    const mgrTarget = getAllActiveManagerEmails_().join(",");
-    if (mgrTarget) {
-      if (threads.length > 0) {
-        replyMail(threads[0].getMessages(), mgrTarget, htmlBody, attachment, null, { noManagerCc: true }, false, mgrTarget);
-      } else {
-        sendMail("Yearly Finance Report", mgrTarget, htmlBody, attachment, null, false, mgrTarget, { noManagerCc: true });
-      }
-    }
-
-    const nextLedgerRows = allLedgerRows.filter((lr) => {
-const p = partiesRows.find((pr) => String(pr[0]) === String(lr[0]));
-return p && String(p[9] || "").toLowerCase() === "closed";
-    });
-
-    partiesRows
-    .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
-    .forEach((p) => {
-const mRows = getPartyLedgerRows_(p[0]);
-const { calcRows } = buildVirtualPartyGrid_(p, mRows);
-const dec = calcRows[11] || [];
-const txDate = dec[3] || "";
-const principle = dec[4] !== undefined ? dec[4] : "";
-const interest = dec[5] !== undefined ? dec[5] : "";
-const janPrevBal = dec[12] !== "" && dec[12] !== undefined ? dec[12] : 0;
-
-let isThisChitSheet = dec[9] !== "" && dec[9] !== undefined;
-let chitTerm = isThisChitSheet ? Number(dec[9]) : 0;
-const chitType = isThisChitSheet ? (dec[10] || "") : "";
-
-const yearRows = [];
-for (let i = 0; i < 12; i++) {
-  let currentChitTerm = "";
-  let currentChitType = "";
-  if (isThisChitSheet) {
-    if (chitTerm >= 20) chitTerm = 0;
-    currentChitTerm = ++chitTerm;
-    currentChitType = chitType;
-  }
-  yearRows.push([
-    p[0],
-    String(nextYear),
-    monthNames[i],
-    txDate,
-    principle,
-    interest,
-    "",
-    i === 0 ? janPrevBal : "",
-    "",
-    currentChitTerm,
-    currentChitType,
-    "",
-    "",
-    "FALSE"
-  ]);
-}
-nextLedgerRows.push(...recalcPartyLedger_(p, yearRows).rows);
-    });
-
-    writeFinTabRows_(FIN_TABS.PARTIES, partiesRows);
-    writeFinTabRows_(FIN_TABS.LEDGER, nextLedgerRows);
-    DriveApp.getFileById(originalSpreadsheet.getId()).setName(nextYearWbName);
-    invalidateFinCache_();
-  }
-
-/**
-* Calculates and emails profit summaries for chits reaching their final term.
-*/
-function sendChitProfitMail(bypassDateCondition = false, allowedEmails = null) {
-  if (bypassDateCondition !== true && !isLastDayOfMonth_(date)) return "Skipped - Not end of month";
-
-  const ov = buildChitOverviewMatrix_();
-  const values = ov.values;
-  if (!values || !values[0] || values[0].length <= 1) return "No chits found in overview sheet";
-
-  const endingChitsCols = [];
-  for (let col = 1; col < values[0].length; col++) {
-    if (!values[0][col]) continue;
-    if (allowedEmails) {
-      const colOwnerEm = extractCleanEmail(values[6][col]) || String(values[6][col] || "").trim().toLowerCase();
-      if (!allowedEmails.has(colOwnerEm)) continue;
-    }
-    let allTermsFilled = true;
-    for (let r = 7; r <= 26; r++) {
-      const v = values[r] ? values[r][col] : "";
-      if (v === "" || v === null || v === undefined) {
-        allTermsFilled = false;
-        break;
-      }
-    }
-    if (allTermsFilled) {
-      endingChitsCols.push(col);
-    }
-  }
-
-  if (endingChitsCols.length > 0) {
-    let htmlBody = `Dear,<br><br>The following chits are ending in ${monthNames[date.getMonth()]} ${date.getFullYear()}. Please find its profit details below.<center><h3>Chit Details</h3></center>`;
-    const usersData = getAllUserNameEmailPairs();
-
-    endingChitsCols.forEach((col) => {
-      const chitName = String(values[0][col] || "");
-      const organiser = chitName.split("-")[0].trim();
-      const type = values[3][col] === true ? "Auction" : "Non-Auction";
-      const paidChitAmt = [];
-      for (let r = 7; r <= 26; r++) paidChitAmt.push(Number(values[r][col]) || 0);
-      const totalPaidAmt = Number(values[27][col] || 0).toFixed(2);
-      const profitAmt = Number(values[29][col] || 0);
-      const chitValNum = Number(values[1][col] || 0);
-      const commPctNum = Number(values[2][col] || 0);
-      const commAmtNum = Number(values[28][col] || 0);
-      const ownerEmail = String(values[6][col] || "");
-
-      const interestForChitAmt_008Per = paidChitAmt.map((v, i) =>
-      Number((v * 0.008 * (paidChitAmt.length - i)).toFixed(2)),
-      );
-      const interestForChitAmt_009Per = paidChitAmt.map((v, i) =>
-      Number((v * 0.009 * (paidChitAmt.length - i)).toFixed(2)),
-      );
-      const interestForChitAmt_100Per = paidChitAmt.map((v, i) =>
-      Number((v * 0.01 * (paidChitAmt.length - i)).toFixed(2)),
-      );
-      const interestForChitAmt_125Per = paidChitAmt.map((v, i) =>
-      Number((v * 0.0125 * (paidChitAmt.length - i)).toFixed(2)),
-      );
-
-      // Computes total interest profit earned across a completed chit's linked records.
-      function calculateInterests(paidChitAmt, profitAmt) {
-        const arrLen = paidChitAmt.length,
-        precision = 1e-12;
-        const totalSimple = (rate) =>
-        paidChitAmt.reduce(
-        (sum, amt, i) => sum + amt * rate * (arrLen - i),
-        0,
-        );
-
-        let slow = 0,
-        shigh = 1;
-        while (shigh - slow > precision) {
-          const mid = (slow + shigh) / 2;
-          totalSimple(mid) < profitAmt ? (slow = mid) : (shigh = mid);
-        }
-
-        const simpleRate = (slow + shigh) / 2;
-        const simpleInterestArray = paidChitAmt.map((amt, i) =>
-        Number((amt * simpleRate * (arrLen - i)).toFixed(2)),
-        );
-
-        const totalCompound = (rate) => {
-          let balance = 0,
-          principal = 0;
-          paidChitAmt.forEach((c) => {
-            balance += c;
-            balance *= 1 + rate;
-            principal += c;
-          });
-          return balance - principal;
-        };
-
-        let clow = 0,
-        chigh = 0.01;
-        while (totalCompound(chigh) < profitAmt) chigh *= 2;
-        for (let i = 0; i < 200; i++) {
-          const mid = (clow + chigh) / 2;
-          totalCompound(mid) > profitAmt ? (chigh = mid) : (clow = mid);
-        }
-
-        const compoundRate = (clow + chigh) / 2;
-        let cbalance = 0,
-        cprincipal = 0;
-        const compoundInterestArray = paidChitAmt.map((c) => {
-          cbalance += c;
-          cbalance *= 1 + compoundRate;
-          cprincipal += c;
-          return Number((cbalance - cprincipal).toFixed(2));
-        });
-
-        return {
-          simpleRate,
-          simpleInterestArray,
-          compoundRate,
-          compoundInterestArray,
-        };
-      }
-
-      const result = calculateInterests(paidChitAmt, profitAmt);
-      const ownerNameRow = usersData.find((row) => row[1] === ownerEmail);
-      const ownerName = ownerNameRow ? ownerNameRow[0] : ownerEmail;
-
-      let sectionHtml = `<b><i><u>${chitName}</u></i></b><br><br><b>Owner:</b> ${ownerName}<br><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b><br><div style='width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; margin:8px 0;'><table style='width:100%; min-width:520px; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:left;'><tr><th style='padding:8px; border:1px solid #334155;'>Chit Term</th><th style='padding:8px; border:1px solid #334155;'>Paid Amount</th><th style='padding:8px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th style='padding:8px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th style='padding:8px; border:1px solid #334155;'>0.8% Interest</th><th style='padding:8px; border:1px solid #334155;'>0.9% Interest</th><th style='padding:8px; border:1px solid #334155;'>1% Interest</th><th style='padding:8px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
-
-      for (let i = 0; i < paidChitAmt.length; i++) {
-        const bgColor = i % 2 === 0 ? "#ffffff" : "#f8fafc";
-        sectionHtml += `<tr style='background-color:${bgColor}; color:#1e293b;'><td style='padding:8px; border:1px solid #e2e8f0;'>${i + 1}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${paidChitAmt[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${result.simpleInterestArray[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${result.compoundInterestArray[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${interestForChitAmt_008Per[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${interestForChitAmt_009Per[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${interestForChitAmt_100Per[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${interestForChitAmt_125Per[i]}</td></tr>`;
-      }
-
-      sectionHtml += `<tr style='background-color:#f1f5f9; color:#0f172a; font-weight:bold;'><td style='padding:8px; border:1px solid #cbd5e1;'>Total</td><td style='padding:8px; border:1px solid #cbd5e1;'>${totalPaidAmt}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
-      if (!globalThis.__chitProfitConsentBuckets) {
-        globalThis.__chitProfitConsentBuckets = {};
-      }
-      const recip = resolveProfitMailRecipients_(ownerEmail);
-      const bucketKey = `${recip.to}|${recip.cc || ""}`;
-      if (!globalThis.__chitProfitConsentBuckets[bucketKey]) {
-        globalThis.__chitProfitConsentBuckets[bucketKey] = {
-          to: recip.to,
-          cc: recip.cc,
-          replyTo: recip.replyTo,
-          consentTarget: ownerEmail,
-          html: ""
-        };
-      }
-      globalThis.__chitProfitConsentBuckets[bucketKey].html += sectionHtml;
-    });
-
-    const buckets = globalThis.__chitProfitConsentBuckets || {};
-    delete globalThis.__chitProfitConsentBuckets;
-    const footerStr = "<br><b>Thanks,<br>Team " + getDynamicAppName() + "</b>";
-    Object.values(buckets).forEach((bucket) => {
-      if (!bucket || !bucket.html) return;
-      const threads = GmailApp.search(`subject:"Chit Earnings Report" to:${bucket.to} from:me in:sent`);
-      if (threads.length > 0) {
-        replyMail(threads[0].getMessages(), bucket.to, htmlBody + bucket.html + footerStr, null, bucket.cc, { consentTargetEmail: bucket.consentTarget, forceReplyToGroup: true }, bucket.cc ? null : false, bucket.replyTo);
-      } else {
-        sendMail("Chit Earnings Report", bucket.to, htmlBody + bucket.html + footerStr, null, bucket.cc, bucket.cc ? null : false, bucket.replyTo, { consentTargetEmail: bucket.consentTarget, forceReplyToGroup: true });
-      }
-    });
-    return "Success - Chit profit emails sent (" + endingChitsCols.length + " ending chits processed)";
-  }
-  return "Notice - No chits ending in current cycle";
-}
-
-/**
-* Daily trigger that sends birthday greetings to users whose birthday matches today.
-*/
-function sendDailyBirthdayGreetings(bypassDateCondition = false, onlyTargetEmail = "", allowedEmails = null) {
-  try {
-    const today = new Date();
-    const todayMonth = today.getMonth();
-    const todayDay = today.getDate();
-    const filterEmail = onlyTargetEmail ? extractCleanEmail(onlyTargetEmail) : "";
-
-    const isDec30 = (todayMonth === 11 && todayDay === 30);
-    let countSent = 0;
-
-    const vipBdayEmail = getDynamicVipBirthdayEmail();
-    if (isDec30 && vipBdayEmail && (!filterEmail || filterEmail === vipBdayEmail) && (!allowedEmails || allowedEmails.has(vipBdayEmail.toLowerCase()))) {
-      const specialRecipient = getDynamicVipBirthdayEmail();
-      const specialName = "Ashok Kumar / Lokshith";
-      const specialRole = "Kutty Admin & Cutie";
-      const specialSubject = "Happy Birthday to our Esteemed Kutty admin, Lokshith!";
-      const specialBody = `
-        <div style="text-align: center; padding: 12px 0 22px 0;">
-          <div style="font-size: 38px; margin-bottom: 8px;">&#127874; &#127880; &#129395; &#127873; &#10024; &#128150;</div>
-          <h2 style="margin: 0 0 6px 0; color: #1e293b; font-size: 22px; font-weight: 800; letter-spacing: -0.02em;">
-            Happiest Birthday to our Sweetest Cutie! &#127874;&#127881;
-          </h2>
-          <div style="display: inline-block; padding: 5px 18px; background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%); color: #ffffff; border-radius: 20px; font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 14px; box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);">
-            &#127881; Kutty Admin &bull; Our Little Cutie
-          </div>
-        </div>
-
-        <p style="font-size: 15px; line-height: 1.65; color: #334155; margin: 0 0 16px 0;">
-          Dear sweetest <strong>Kutty admin, Lokshith</strong> & adorable <strong>cutie</strong>,
-        </p>
-        <p style="font-size: 14.5px; line-height: 1.65; color: #334155; margin: 0 0 16px 0;">
-          On this very special day, December 30, the entire ${escapeHtml(getDynamicAppName())} team sends our most affectionate congratulations, heaps of love, huge hugs, and the happiest birthday wishes to our sweetest <strong>Kutty admin</strong> and lovely <strong>cutie</strong>! May your special day be overflowing with delightful toys, sweet chocolates, playful laughter, and endless giggles! &#127874;&#127880;&#127873;
-        </p>
-        <div style="background-color: #fdf2f8; border: 1px solid #fbcfe8; border-left: 4px solid #6366f1; border-radius: 8px; padding: 16px 18px; margin: 20px 0;">
-          <p style="margin: 0; font-size: 14px; line-height: 1.6; color: #831843; font-style: italic;">
-            &ldquo;Wishing our brilliant little child and sweetest cutie a magical year of joyful discoveries, wonderful adventures, good health, and cheerful smiles every single moment! Keep spreading your radiant sunshine!&rdquo;
-          </p>
-        </div>
-        <div style="background: linear-gradient(135deg, rgba(99, 102, 241, 0.08) 0%, rgba(236, 72, 153, 0.08) 100%); border: 1px solid rgba(236, 72, 153, 0.25); border-radius: 10px; padding: 16px 18px; margin: 20px 0; text-align: center;">
-          <p style="margin: 0; font-size: 14.5px; font-weight: 700; color: #4338ca; line-height: 1.6;">
-            &#10084;&#65039; &ldquo;No matter how tall you grow or where life takes you, you will always be our precious little cutie and favourite Kutty admin! I'm there for you always!&rdquo;
-          </p>
-        </div>
-        <p style="font-size: 14px; line-height: 1.65; color: #334155; margin: 0 0 20px 0;">
-          Have the most wonderful, fun-packed birthday celebration ever! Enjoy every bite of cake and every colorful balloon! &#127881;&#128150;&#10024;
-        </p>
-        <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 20px;">
-          <p style="margin: 0; font-size: 13px; color: #64748b;">
-            Thanks,<br>
-            <strong style="color: #1e293b;">Team ${escapeHtml(getDynamicAppName())}</strong>
-          </p>
-        </div>
-      `;
-      const specMgrs = getUserManagers(specialRecipient);
-      const specCc = (specMgrs.length > 0 ? specMgrs : getAllActiveManagerEmails_()).filter((m) => m !== specialRecipient).join(",") || null;
-      sendMail(specialSubject, specialRecipient, specialBody, null, specCc, false, specCc || specialRecipient, { noManagerCc: true });
-      countSent++;
-
-    }
-
-    const values = getAllUsersSheetData();
-    if (!values || values.length <= 1) return;
-    const bdayCols = getUsersColumnIndices(values[0] || []);
-
-    for (let i = 1; i < values.length; i++) {
-      const row = values[i];
-      const name = String(row[bdayCols.nameCol] || "").trim();
-      const email = extractCleanEmail(row[bdayCols.emailCol]) || String(row[bdayCols.emailCol] || "").trim().toLowerCase();
-      const rawDob = row[bdayCols.dobCol];
-      const status = String(row[bdayCols.statusCol] || "").trim();
-      const role = String(row[bdayCols.roleCol] || "User").trim();
-
-      if (status !== "Active" || !email || !rawDob) continue;
-      if (filterEmail && email !== filterEmail) continue;
-      if (allowedEmails && !allowedEmails.has(email.toLowerCase())) continue;
-      const vipBdayEmail = getDynamicVipBirthdayEmail();
-      if (isDec30 && vipBdayEmail && email === vipBdayEmail) continue;
-
-      let decDob = rawDob;
-      if (typeof rawDob === "string") {
-        decDob = decryptValue(rawDob);
-      }
-
-      let isBirthday = false;
-      if (decDob instanceof Date && !isNaN(decDob.getTime())) {
-        if (decDob.getMonth() === todayMonth && decDob.getDate() === todayDay) {
-          isBirthday = true;
-        }
-      } else {
-        const dobStr = String(decDob).trim();
-        const isoMatch = dobStr.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-        if (isoMatch) {
-          const m = parseInt(isoMatch[2], 10) - 1;
-          const d = parseInt(isoMatch[3], 10);
-          if (m === todayMonth && d === todayDay) isBirthday = true;
-        } else {
-          const parsed = new Date(dobStr);
-          if (!isNaN(parsed.getTime())) {
-            if (parsed.getMonth() === todayMonth && parsed.getDate() === todayDay) {
-              isBirthday = true;
-            }
-          }
-        }
-      }
-
-      if (isBirthday) {
-        const isAdminOrManager = (role.toLowerCase() === "admin" || role.toLowerCase() === "manager");
-        let subject = "Happy Birthday!";
-        let bodyContent = "";
-
-        if (isAdminOrManager) {
-          bodyContent = `
-            <div style="text-align: center; padding: 12px 0 22px 0;">
-              <div style="font-size: 34px; margin-bottom: 8px;">&#127874; &#10024; &#128081;</div>
-              <h2 style="margin: 0 0 6px 0; color: #1e293b; font-size: 21px; font-weight: 800; letter-spacing: -0.02em;">
-                Warmest Birthday Greetings!
-              </h2>
-              <div style="display: inline-block; padding: 5px 16px; background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%); color: #ffffff; border-radius: 20px; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(99, 102, 241, 0.35);">
-                Executive Leadership &bull; ${role}
-              </div>
-            </div>
-
-            <p style="font-size: 14.5px; line-height: 1.65; color: #334155; margin: 0 0 16px 0;">
-              Dear <strong>${name}</strong>,
-            </p>
-            <p style="font-size: 14px; line-height: 1.65; color: #334155; margin: 0 0 16px 0;">
-              On this special day, the entire ${escapeHtml(getDynamicAppName())} team extends our heartfelt congratulations, deepest gratitude, and warmest birthday greetings!
-            </p>
-            <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #6366f1; border-radius: 8px; padding: 16px 18px; margin: 20px 0;">
-              <p style="margin: 0; font-size: 13.5px; line-height: 1.6; color: #334155; font-style: italic;">
-                &ldquo;Thank you for your exceptional leadership, vision, and dedication in stewarding our financial management operations. Your strategic guidance inspires excellence, integrity, and trust across our entire family.&rdquo;
-              </p>
-            </div>
-            <div style="background: linear-gradient(135deg, rgba(99, 102, 241, 0.08) 0%, rgba(124, 58, 237, 0.08) 100%); border: 1px solid rgba(99, 102, 241, 0.25); border-radius: 10px; padding: 16px 18px; margin: 18px 0; text-align: center;">
-              <p style="margin: 0; font-size: 14px; font-weight: 700; color: #4338ca; line-height: 1.6;">
-                &#10024; &ldquo;Through every milestone, challenge, and triumph, know that I'm there for you always! Thank you for walking beside us with unwavering dedication.&rdquo;
-              </p>
-            </div>
-            <p style="font-size: 14px; line-height: 1.65; color: #334155; margin: 0 0 20px 0;">
-              May your year ahead be blessed with good health, continued success, immense happiness, and great personal accomplishments!
-            </p>
-            <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 20px;">
-              <p style="margin: 0; font-size: 13px; color: #64748b;">
-                With highest regards and endless gratitude,<br>
-                <strong style="color: #1e293b;">Team ${escapeHtml(getDynamicAppName())}</strong>
-              </p>
-            </div>
-          `;
-        } else {
-          bodyContent = `
-            <div style="text-align: center; padding: 12px 0 22px 0;">
-              <div style="font-size: 34px; margin-bottom: 8px;">&#127874; &#127880; &#127873;</div>
-              <h2 style="margin: 0 0 6px 0; color: #1e293b; font-size: 20px; font-weight: 800; letter-spacing: -0.02em;">
-                Happy Birthday, ${name}!
-              </h2>
-              <p style="margin: 0; color: #64748b; font-size: 13px;">Wishing you joy, health, and prosperity today and always!</p>
-            </div>
-
-            <p style="font-size: 14px; line-height: 1.65; color: #334155; margin: 0 0 16px 0;">
-              Dear <strong>${name}</strong>,
-            </p>
-            <p style="font-size: 14px; line-height: 1.65; color: #334155; margin: 0 0 16px 0;">
-              Wishing you a very joyful, blessed, and magnificent Birthday! May this upcoming year bring you abundant happiness, great health, and continued success in all your dreams and endeavors.
-            </p>
-            <div style="background: linear-gradient(135deg, rgba(99, 102, 241, 0.08) 0%, rgba(124, 58, 237, 0.08) 100%); border: 1px solid rgba(99, 102, 241, 0.25); border-radius: 10px; padding: 16px 18px; margin: 18px 0; text-align: center;">
-              <p style="margin: 0; font-size: 14px; font-weight: 700; color: #4338ca; line-height: 1.6;">
-                &#127800; &ldquo;On your special day and in every chapter ahead, know from the bottom of my heart: I'm there for you always! Have an unforgettable celebration! &#127881;&rdquo;
-              </p>
-            </div>
-            <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 20px;">
-              <p style="margin: 0; font-size: 13px; color: #64748b;">
-                Warmest regards and love,<br>
-                <strong style="color: #1e293b;">Team ${escapeHtml(getDynamicAppName())}</strong>
-              </p>
-            </div>
-          `;
-        }
-
-        sendMail(subject, email, bodyContent);
-        countSent++;
-        try {
-          if (!globalThis.__bdayTasksByMgr) globalThis.__bdayTasksByMgr = new Map();
-          const bMgrs = getUserManagers(email);
-          const targetMgrs = bMgrs.length > 0 ? bMgrs : getAllActiveManagerEmails_();
-          targetMgrs.forEach((m) => {
-            if (!globalThis.__bdayTasksByMgr.has(m)) globalThis.__bdayTasksByMgr.set(m, new Set());
-            globalThis.__bdayTasksByMgr.get(m).add(name);
-          });
-        } catch (bErr) {}
-      }
-    }
-    if (globalThis.__bdayTasksByMgr) {
-      const todayDue = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd");
-      globalThis.__bdayTasksByMgr.forEach((namesSet, mgrEmail) => {
-        const namesList = Array.from(namesSet);
-        if (namesList.length > 0) {
-          createSystemTask_(mgrEmail, `Wish Happy Birthday to: ${namesList.join(", ")}`, todayDue, "System", "wish happy birthday");
-        }
-      });
-      delete globalThis.__bdayTasksByMgr;
-    }
-  } catch (err) {
-  }
-}
-
-/**
-* Runs on the 1st of every month to create Plan My Day tasks for chits ending in the next 2 months.
-*/
-function notifyChitsEndingInTwoMonths(bypassDateCondition = false, scopeSet = null) {
-  const now = new Date();
-  if (bypassDateCondition !== true && now.getDate() !== 1) {
-    return "Skipped - Runs only on the 1st of every month";
-  }
-
-  const allUsersFull = getAllUsersSheetData();
-  const cols = getUsersColumnIndices(allUsersFull[0] || []);
-  const userRows = allUsersFull.slice(1);
-  const dueTwoMonthsStr = Utilities.formatDate(
-    new Date(now.getFullYear(), now.getMonth() + 2, now.getDate()),
-    "Asia/Kolkata",
-    "yyyy-MM-dd"
-  );
-
-  const targetRow = now.getMonth() + 3;
-  const tasksByRecipient = new Map();
-
-  readDecryptedFinTab_(FIN_TABS.PARTIES).rows
-    .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
-    .forEach((p) => {
-      const { grid: block } = buildVirtualPartyGrid_(p);
-      const ownerRaw = String((block[0] && block[0][1]) || p[2] || "").trim();
-      const ownerEmail = extractCleanEmail(ownerRaw) || ownerRaw.toLowerCase();
-      if (scopeSet && !scopeSet.has(ownerEmail)) return;
-      const targetRowValues = block[targetRow - 1] || [];
-      const chitTermThisMonth = Number(targetRowValues[7]) || 0;
-      if (chitTermThisMonth <= 0) return;
-
-      const remainingTerms = 20 - chitTermThisMonth;
-      if (remainingTerms !== 2) return;
-
-      const endDate = new Date(now.getFullYear(), now.getMonth() + remainingTerms, 1);
-      const endLabel = endDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
-      const label = `${p[1]} (Term ${chitTermThisMonth}/20, ends ${endLabel})`;
-
-      const uRow = userRows.find((r) => extractCleanEmail(r[cols.emailCol]) === ownerEmail);
-      const isActive = uRow && String(uRow[cols.statusCol] || "").trim().toLowerCase() === "active";
-      const hasTaskAccess = uRow && normalizePortalModules(uRow[cols.moduleAccessCol] || "").includes("Plan My Day");
-
-      const recipients = (isActive && hasTaskAccess)
-        ? [ownerEmail]
-        : (getUserManagers(ownerEmail).length > 0 ? getUserManagers(ownerEmail) : getAllActiveManagerEmails_());
-
-      recipients.forEach((rec) => {
-        if (!rec) return;
-        if (!tasksByRecipient.has(rec)) tasksByRecipient.set(rec, []);
-        tasksByRecipient.get(rec).push(label);
-      });
-    });
-
-  let created = 0;
-  tasksByRecipient.forEach((chitsList, recipientEmail) => {
-    const uniqueChits = Array.from(new Set(chitsList));
-    const desc = `Chit Ending in 2 Months: Please follow up on upcoming chit completion for ${uniqueChits.join(", ")}.`;
-    if (createSystemTask_(recipientEmail, desc, dueTwoMonthsStr, "System", "chit ending in 2 months")) {
-      created++;
-    }
-  });
-
-  return `Success - Created ${created} chit ending reminder task(s)`;
-}
-
-/**
-* Sends daily live Gold and Silver price digest emails.
-*/
-function sendDailyGoldPriceEmail(bypassDateCondition = false) {
-  const now = new Date();
-  const dayOfWeek = now.getDay();
-  if (bypassDateCondition !== true && dayOfWeek === 0) {
-    return "Skipped - Sunday market closed";
-  }
-
-  let liveData;
-  try {
-    liveData = JSON.parse(getCachedGoldLivePrice());
-  } catch (e) {
-    return "Error - Unable to parse live Gold price data.";
-  }
-  if (!Array.isArray(liveData) || liveData.length < 2) {
-    return "Error - Live Gold price sheet data is unavailable.";
-  }
-
-  const parseCell = (row, col) => {
-    const cellData =
-    liveData[row] && liveData[row][col] ? String(liveData[row][col]) : "";
-    const parts = cellData.split(" (");
-    const rawValue = parts[0] ? Number(parts[0].replace(/,/g, "").slice(1)) : 0;
-    const rawChange = parts[1] ? parts[1].replace(")", "").trim() : "0";
-    const changeNum = Number(rawChange.replace(/,/g, "")) || 0;
-    return { value: rawValue, change: changeNum };
-  };
-
-  const fmt = (n) =>
-  "₹" +
-  (Number(n) || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
-
-  const rate24Gram = parseCell(1, 1);
-  const rate22Gram = parseCell(1, 2);
-  const rate24Sovereign = parseCell(2, 1);
-  const rate22Sovereign = parseCell(2, 2);
-
-  const changeCell = (c) => {
-    const color = c.change >= 0 ? "#10b981" : "#ef4444";
-    const bg = c.change >= 0 ? "rgba(16, 185, 129, 0.1)" : "rgba(239, 68, 68, 0.1)";
-    const arrow = c.change >= 0 ? "▲" : "▼";
-    return `<span style="color:${color}; font-size:11.5px; font-weight:bold; background:${bg}; padding:2px 6px; border-radius:4px; white-space:nowrap;">(${fmt(Math.abs(c.change))} ${arrow})</span>`;
-  };
-
-  const todayStr = Utilities.formatDate(now, tz, "MMMM d, yyyy");
-
-  let silverRowsHtml = "";
-  try {
-    const silverData = JSON.parse(getCachedSilverLivePrice());
-    let silverList = [];
-    if (Array.isArray(silverData) && silverData.length > 0) {
-      const startRow = (silverData[0] && String(silverData[0][0]).toLowerCase().includes("gram")) ? 1 : 0;
-      for (let r = startRow; r < silverData.length; r++) {
-        const row = silverData[r];
-        if (row && row[0] !== undefined && row[0] !== "") {
-          silverList.push(row);
-        }
-      }
-    }
-    if (silverList.length === 0) {
-      silverList = [
-        ["1", "₹184.90", "₹185", "- ₹0.10"],
-        ["8", "₹1,479.20", "₹1,480", "- ₹0.80"],
-        ["10", "₹1,849", "₹1,850", "- ₹1"],
-        ["100", "₹18,490", "₹18,500", "- ₹10"],
-        ["1000", "₹1,84,900", "₹1,85,000", "- ₹100"]
-      ];
-    }
-    silverRowsHtml = silverList.map((row) => {
-      const gram = row[0];
-      const today = row[1] || "-";
-      const yday = row[2] || "-";
-      const chg = String(row[3] || "0").trim();
-      const isNeg = chg.includes("-");
-      const isPos = chg.includes("+") || (!isNeg && chg.trim() !== "0" && chg.trim() !== "₹0" && chg.trim() !== "-");
-      const chgColor = isNeg ? "#ef4444" : (isPos ? "#10b981" : "#64748b");
-      const chgBg = isNeg ? "rgba(239, 68, 68, 0.1)" : (isPos ? "rgba(16, 185, 129, 0.1)" : "rgba(148, 163, 184, 0.1)");
-      const arrow = isNeg ? "▼" : (isPos ? "▲" : "");
-      const gramNum = String(gram).replace(/[^0-9]/g, "");
-      const gramLabel = gramNum === "1000" ? "1000g (1 kg)" : (String(gram).endsWith("g") ? gram : `${gram}g`);
-
-      return `<tr>
-      <td style="padding:9px 14px; border:1px solid #e2e8f0; font-weight:bold; text-align:left;">${gramLabel}</td>
-      <td style="padding:9px 14px; border:1px solid #e2e8f0; text-align:right; font-weight:600;">
-        <span style="color:#0f172a; font-weight:bold; margin-right:6px;">${today}</span>
-        <span style="color:${chgColor}; font-size:11.5px; font-weight:bold; background:${chgBg}; padding:2px 6px; border-radius:4px; white-space:nowrap;">
-          (${chg} ${arrow})
-        </span>
-      </td>
-    </tr>`;
-    }).join("");
-  } catch (sErr) {
-  }
-
-  const body = `
-      <div style="font-family: Arial, sans-serif; max-width: 520px; color:#1e293b;">
-          <!-- Gold Rates Section -->
-          <div style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
-              <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Gold Rates - ${todayStr}</h2>
-          </div>
-          <table style="border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 24px;">
-              <tr style="background:#f1f5f9;">
-                  <th style="padding:10px; border:1px solid #e2e8f0; text-align:left;">Gold Purity</th>
-                  <th style="padding:10px; border:1px solid #e2e8f0; text-align:center;">1 Gram</th>
-                  <th style="padding:10px; border:1px solid #e2e8f0; text-align:center;">1 Sovereign (8g)</th>
-              </tr>
-              <tr>
-                  <td style="padding:10px; border:1px solid #e2e8f0; font-weight:bold;">24K (Pure)</td>
-                  <td style="padding:10px; border:1px solid #e2e8f0; text-align:center; font-weight:bold;"><span style="color:#0f172a; font-weight:bold; margin-right:4px;">${fmt(rate24Gram.value)}</span> ${changeCell(rate24Gram)}</td>
-                  <td style="padding:10px; border:1px solid #e2e8f0; text-align:center; font-weight:bold;"><span style="color:#0f172a; font-weight:bold; margin-right:4px;">${fmt(rate24Sovereign.value)}</span> ${changeCell(rate24Sovereign)}</td>
-              </tr>
-              <tr>
-                  <td style="padding:10px; border:1px solid #e2e8f0; font-weight:bold;">22K (Standard)</td>
-                  <td style="padding:10px; border:1px solid #e2e8f0; text-align:center; font-weight:bold;"><span style="color:#0f172a; font-weight:bold; margin-right:4px;">${fmt(rate22Gram.value)}</span> ${changeCell(rate22Gram)}</td>
-                  <td style="padding:10px; border:1px solid #e2e8f0; text-align:center; font-weight:bold;"><span style="color:#0f172a; font-weight:bold; margin-right:4px;">${fmt(rate22Sovereign.value)}</span> ${changeCell(rate22Sovereign)}</td>
-              </tr>
-          </table>
-
-          <!-- Silver Rates Section -->
-          <div style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
-              <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Silver Rates - ${todayStr}</h2>
-          </div>
-          <table style="border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 12px;">
-              <tr style="background:#f1f5f9;">
-                  <th style="padding:10px 14px; border:1px solid #e2e8f0; text-align:left; width:40%;">Gram</th>
-                  <th style="padding:10px 14px; border:1px solid #e2e8f0; text-align:right; width:60%;">Today Price</th>
-              </tr>
-              ${silverRowsHtml}
-          </table>
-      </div>`;
-
-  const activeEmails = getAllActiveUserEmails_();
-  if (activeEmails.length === 0) {
-    return "Notice - No active users found to send Live Gold & Silver Update.";
-  }
-  const allMgrs = getAllActiveManagerEmails_();
-  const primaryTo = allMgrs.find((m) => activeEmails.includes(m)) || activeEmails[0];
-  const bccList = activeEmails.filter((e) => e !== primaryTo).join(",");
-  const sent = sendMail(
-    "Live Gold & Silver Update",
-    primaryTo,
-    body,
-    null,
-    null,
-    bccList || false,
-    allMgrs.join(",") || primaryTo,
-    { noManagerCc: true }
-  );
-  if (sent === false) {
-    return "Error - Failed to send Live Gold & Silver Update email.";
-  }
-  return "Success - Live Gold & Silver price email sent to " + activeEmails.length + " active user(s).";
-}
-
-/**
-* Fetches Live GMP Price data from the Gold, Silver & GMP workbook,.
-*/
-function sendDailyIpoGmpEmail() {
-  try {
-
-    const wb = getGoldWorkbook();
-    if (!wb) {
-      return "Error: Gold, Silver & GMP workbook unavailable.";
-    }
-
-    let sheet = wb.getSheetByName("Live GMP Price") || wb.getSheetByName("Live GMP Prie");
-    if (!sheet) {
-      const allSheets = wb.getSheets();
-      sheet = allSheets.find(s => s.getName().toLowerCase().includes("gmp"));
-    }
-    if (!sheet) {
-      return "Error: 'Live GMP Price' sheet not found.";
-    }
-
-    const data = sheet.getDataRange().getValues();
-    if (!data || data.length < 2) {
-
-      return "No data found in Live GMP Price sheet.";
-    }
-
-    const headers = (data[0] || []).map(h => String(h || "").trim().toLowerCase());
-
-    const idxCompany = headers.findIndex(h => h.includes("company") || h.includes("ipo") || h.includes("name"));
-    const colCompany = idxCompany !== -1 ? idxCompany : 0;
-
-    const idxGmp = headers.findIndex(h => h.includes("gmp"));
-    const colGmp = idxGmp !== -1 ? idxGmp : 1;
-
-    const idxRating = headers.findIndex(h => h.includes("rating") || h.includes("fire"));
-    const colRating = idxRating !== -1 ? idxRating : -1;
-
-    const idxSub = headers.findIndex(h => h.includes("sub") || h.includes("status"));
-    const colSub = idxSub !== -1 ? idxSub : -1;
-
-    const idxPrice = headers.findIndex(h => (h.includes("price") || h.includes("band")) && !h.includes("gmp") && !h.includes("listing"));
-    const colPrice = idxPrice !== -1 ? idxPrice : 2;
-
-    const idxIpoSize = headers.findIndex(h => h.includes("ipo size") || (h.includes("size") && !h.includes("lot")));
-    const colIpoSize = idxIpoSize !== -1 ? idxIpoSize : -1;
-
-    const idxLot = headers.findIndex(h => h.includes("lot"));
-    const colLot = idxLot !== -1 ? idxLot : -1;
-
-    const idxOpen = headers.findIndex(h => h.includes("open"));
-    const colOpen = idxOpen !== -1 ? idxOpen : -1;
-
-    const idxDate = headers.findIndex(h => h.includes("close") || h.includes("due") || h.includes("end") || h.includes("date"));
-    const colDate = idxDate !== -1 ? idxDate : 4;
-
-    const idxBoa = headers.findIndex(h => h.includes("boa") || h.includes("allot"));
-    const colBoa = idxBoa !== -1 ? idxBoa : -1;
-
-    const idxListing = headers.findIndex(h => h.includes("listing") || h.includes("est"));
-    const colListing = idxListing !== -1 ? idxListing : 3;
-
-    const idxType = headers.findIndex(h => h.includes("type") || h.includes("board") || h.includes("category"));
-    const colType = idxType !== -1 ? idxType : -1;
-
-    const cleanCellText = (val) => {
-      if (val === undefined || val === null || val === "") return "-";
-      if (val instanceof Date && !isNaN(val.getTime())) {
-        return Utilities.formatDate(val, "Asia/Kolkata", "dd-MMM-yyyy");
-      }
-      const cleaned = String(val).replace(/\*/g, "").replace(/\s{2,}/g, " ").trim();
-      return cleaned || "-";
-    };
-
-    const cleanCompanyName = (val) => {
-      return String(val || "")
-      .replace(/\*/g, "")
-      .replace(/\s*IPO\s*[OCUT]*\b/gi, "")
-      .replace(/IPO[OCUT]*$/gi, "")
-      .replace(/\s{2,}/g, " ")
-      .trim();
-    };
-
-    const formatOpenCloseWithGmp = (val) => {
-      const cleaned = cleanCellText(val);
-      if (cleaned === "-") return "-";
-      const m = cleaned.match(/^(.*?)\s+GMP:\s*(.+)$/i);
-      if (m) {
-        const dtPart = m[1].trim();
-        const gmpPart = m[2].trim().replace(/^₹\s*/, "");
-        return `${dtPart} (GMP: ₹${gmpPart})`;
-      }
-      return cleaned;
-    };
-
-    const parseGmpAmount = (gmpRaw) => {
-      const s = String(gmpRaw || "").replace(/\*/g, "").trim();
-      const m = s.match(/₹?\s*([+-]?\d+(?:,\d+)*(?:\.\d+)?)/);
-      return m ? ("₹" + m[1]) : cleanCellText(gmpRaw);
-    };
-
-    const formatRatingHtml = (val) => {
-      const raw = String(val || "").replace(/\*/g, "").trim();
-      if (!raw) return "-";
-      const fireCount = (raw.match(/\uD83D\uDD25/g) || []).length;
-      if (fireCount > 0) {
-        return Array(fireCount).fill("&#128293;").join(" ");
-      }
-      const cleaned = raw.replace(/\uFFFD/g, "").replace(/\s{2,}/g, " ").trim();
-      return cleaned ? escapeHtml(cleaned) : "-";
-    };
-
-    const today = new Date();
-    const todayMonth = today.getMonth();
-    const todayDate = today.getDate();
-
-    const isDateToday = (val) => {
-      if (!val) return false;
-      if (val instanceof Date && !isNaN(val.getTime())) {
-        return val.getDate() === todayDate && val.getMonth() === todayMonth;
-      }
-      const dateOnlyStr = String(val).replace(/\*/g, "").split(/[\r\n]|gmp:/i)[0].trim().toLowerCase();
-      if (!dateOnlyStr) return false;
-      const parsed = new Date(dateOnlyStr);
-      if (!isNaN(parsed.getTime())) {
-        return parsed.getDate() === todayDate && parsed.getMonth() === todayMonth;
-      }
-      const months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-      const currentMonthStr = months[todayMonth];
-      const dayRegex = new RegExp("\\b0?" + todayDate + "\\b");
-      if (dateOnlyStr.includes(currentMonthStr) && dayRegex.test(dateOnlyStr)) {
-        return true;
-      }
-      return false;
-    };
-
-    const parseGmpPercent = (gmpRaw, priceRaw) => {
-      const gmpStr = String(gmpRaw || "").trim();
-      const pctMatch = gmpStr.match(/([+-]?\d+(?:\.\d+)?)\s*%/);
-      if (pctMatch) return parseFloat(pctMatch[1]);
-
-      const gmpNum = parseFloat(gmpStr.replace(/[^0-9.-]+/g, ""));
-      const priceNum = parseFloat(String(priceRaw || "").replace(/[^0-9.-]+/g, ""));
-      if (!isNaN(gmpNum) && !isNaN(priceNum) && priceNum > 0) {
-        return (gmpNum / priceNum) * 100;
-      }
-      return !isNaN(gmpNum) ? gmpNum : 0;
-    };
-
-    const isMainboard = (row) => {
-      const typeStr = (colType !== -1 && colType < row.length ? String(row[colType] || "") : "").toLowerCase();
-      const nameStr = (colCompany < row.length ? String(row[colCompany] || "") : "").toLowerCase();
-      if (typeStr.includes("main")) return true;
-      if (typeStr.includes("sme") || nameStr.includes("sme")) return false;
-      return true;
-    };
-
-    const qualifyingIpos = [];
-
-    for (let r = 1; r < data.length; r++) {
-      const row = data[r];
-      const company = cleanCompanyName(row[colCompany]);
-      if (!company) continue;
-
-      const dateVal = colDate < row.length ? row[colDate] : "";
-      const isClosingToday = isDateToday(dateVal);
-      const isMain = isMainboard(row);
-      const gmpRaw = colGmp < row.length ? row[colGmp] : "";
-      const priceRaw = colPrice < row.length ? row[colPrice] : "";
-      const gmpPct = parseGmpPercent(gmpRaw, priceRaw);
-
-      if (isClosingToday && isMain && gmpPct >= 5) {
-        qualifyingIpos.push({
-          company: company,
-          gmpAmount: parseGmpAmount(gmpRaw),
-          gmpPct: gmpPct.toFixed(1) + "%",
-          ratingHtml: colRating !== -1 && colRating < row.length ? formatRatingHtml(row[colRating]) : "-",
-          sub: colSub !== -1 && colSub < row.length ? cleanCellText(row[colSub]) : "-",
-          price: cleanCellText(priceRaw),
-          ipoSize: colIpoSize !== -1 && colIpoSize < row.length ? cleanCellText(row[colIpoSize]) : "-",
-          lot: colLot !== -1 && colLot < row.length ? cleanCellText(row[colLot]) : "-",
-          openDate: colOpen !== -1 && colOpen < row.length ? formatOpenCloseWithGmp(row[colOpen]) : "-",
-          closeDate: formatOpenCloseWithGmp(dateVal),
-          boaDate: colBoa !== -1 && colBoa < row.length ? cleanCellText(row[colBoa]) : "-",
-          listing: colListing < row.length ? cleanCellText(row[colListing]) : "-"
-        });
-      }
-    }
-
-    if (qualifyingIpos.length === 0) {
-      return "No qualifying Mainboard IPOs with >= 5% GMP closing today.";
-    }
-
-    let ipoCardsHtml = "";
-
-    qualifyingIpos.forEach(ipo => {
-      ipoCardsHtml += `
-        <div style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.04);">
-          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
-            <div style="font-size: 16px; font-weight: 800; color: #0f172a;">${escapeHtml(ipo.company)}</div>
-            <div style="display: inline-block; background: #ecfdf5; border: 1px solid #a7f3d0; color: #059669; font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 14px;">
-              &#9650; ${escapeHtml(ipo.gmpPct)} GMP (${escapeHtml(ipo.gmpAmount)})
-            </div>
-          </div>
-          <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="font-size: 13px; line-height: 1.5;">
-            <tr>
-              <td style="padding: 5px 6px 5px 0; color: #64748b; width: 33%;"><strong>Rating:</strong> <span style="color: #1e293b;">${ipo.ratingHtml}</span></td>
-              <td style="padding: 5px 6px 5px 0; color: #64748b; width: 33%;"><strong>Sub:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.sub)}</span></td>
-              <td style="padding: 5px 0; color: #64748b; width: 34%;"><strong>Price (&#8377;):</strong> <span style="color: #1e293b;">${escapeHtml(ipo.price)}</span></td>
-            </tr>
-            <tr>
-              <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>IPO Size:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.ipoSize)}</span></td>
-              <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>Lot:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.lot)}</span></td>
-              <td style="padding: 5px 0; color: #64748b;"><strong>BOA Dt:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.boaDate)}</span></td>
-            </tr>
-            <tr>
-              <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>Open:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.openDate)}</span></td>
-              <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>Close:</strong> <span style="color: #dc2626; font-weight: 700;">${escapeHtml(ipo.closeDate)}</span></td>
-              <td style="padding: 5px 0; color: #64748b;"><strong>Listing:</strong> <span style="color: #059669; font-weight: 700;">${escapeHtml(ipo.listing)}</span></td>
-            </tr>
-          </table>
-        </div>
-      `;
-    });
-
-    const emailSubject = "Live GMP Price Alert - Mainboard IPOs Closing Today";
-    const emailBody = `
-      <p style="font-size: 14px; color: #334155; line-height: 1.6; margin-top: 0; margin-bottom: 18px;">
-        Qualifying issues with Grey Market Premium &ge; 5% are listed below:
-      </p>
-
-      ${ipoCardsHtml}
-
-      <div style="background-color: #f8fafc; border-left: 4px solid #6366f1; padding: 12px 14px; border-radius: 6px; margin: 18px 0; font-size: 12px; color: #475569; line-height: 1.5;">
-        <strong>Reference:</strong> Rates retrieved live from <em>investorgain.com</em>.
-      </div>
-
-      <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 22px; font-size: 13px; color: #475569;">
-        Thanks,<br>
-        <strong style="color: #1e293b;">Team ${escapeHtml(getDynamicAppName())}</strong>
-      </div>
-    `;
-
-    const activeEmails = getAllActiveUserEmails_();
-    if (activeEmails.length === 0) {
-      return "Notice - No active users found to send Live GMP Price Alert.";
-    }
-    const allMgrs = getAllActiveManagerEmails_();
-    const primaryTo = allMgrs.find((m) => activeEmails.includes(m)) || activeEmails[0];
-    const bccList = activeEmails.filter((e) => e !== primaryTo).join(",");
-    const gmpThreads = GmailApp.search(`subject:"${emailSubject}" to:${primaryTo}`, 0, 1);
-    if (gmpThreads && gmpThreads.length > 0) {
-      replyMail(gmpThreads[0].getMessages(), primaryTo, emailBody, null, null, { noManagerCc: true }, bccList || false, allMgrs.join(",") || primaryTo);
-    } else {
-      sendMail(emailSubject, primaryTo, emailBody, null, null, bccList || false, allMgrs.join(",") || primaryTo, { noManagerCc: true });
-    }
-    return "Success: Sent Live GMP Price Alert for " + qualifyingIpos.length + " IPOs to " + activeEmails.length + " active user(s).";
-  } catch (err) {
-    return "Error: " + (err.message || err);
-  }
-}
-
-// ============================================================================
-
-/**
-* Daily trigger that emails each assignee a summary of their open tasks.
-*/
-function sendDailyTaskReminders(allowedEmails = null) {
-  try {
-    const sheet = getTasksSheet();
-    const rows = sheet.getDataRange().getValues();
-    if (rows.length <= 1) return "No tasks to remind.";
-
-    const dataRows = rows.slice(1);
-    const todayStr = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd");
-
-    const pendingByAssignee = new Map();
-
-    const cols = getTaskSheetColumnIndices(rows[0]);
-    dataRows.forEach((r) => {
-      const isCol1Id = String(r[0] || "").startsWith("TSK-");
-      const isRecAtD = isCol1Id && (cols.isHeaderRecAtD || cols.idxRec === 3 || rows[0].length >= 10);
-      const rawAssignee = cols.idxAssignee !== -1 ? r[cols.idxAssignee] : (isCol1Id ? r[1] : r[0]);
-      const assignee = decryptValue(rawAssignee).trim().toLowerCase();
-      const rawStatus = cols.idxStatus !== -1 ? r[cols.idxStatus] : (isCol1Id ? (isRecAtD ? (r[6] !== undefined ? r[6] : r[5]) : r[4]) : r[5]);
-      const status = decryptTaskField(rawStatus).toLowerCase() || "open";
-      if (!assignee || status === "closed" || status === "completed") return;
-
-      const rawDue = cols.idxDueDate !== -1 ? r[cols.idxDueDate] : (isCol1Id ? (isRecAtD ? (r[7] !== undefined ? r[7] : r[6]) : r[5]) : r[4]);
-      const dueDate = decryptTaskField(rawDue, "yyyy-MM-dd");
-      const rawPriority = cols.idxPriority !== -1 ? r[cols.idxPriority] : (isCol1Id ? (isRecAtD ? (r[5] !== undefined ? r[5] : r[4]) : r[3]) : r[3]);
-      const rawDesc = cols.idxDesc !== -1 ? r[cols.idxDesc] : (isCol1Id ? r[2] : r[1]);
-      const rawTaskId = (cols.idxTaskId !== -1 && String(r[cols.idxTaskId] || "").trim()) ? String(r[cols.idxTaskId]) : (isCol1Id ? String(r[0] || "") : String(r[7] || ""));
-
-      const decPriority = normalizeTaskPriority_(rawPriority, r);
-
-      const taskObj = {
-        taskId: rawTaskId,
-        description: decryptValue(rawDesc) || "",
-        priority: decPriority,
-        dueDate: dueDate,
-        isOverdue: dueDate && dueDate < todayStr,
-        isDueToday: dueDate && dueDate === todayStr
-      };
-
-      if (!pendingByAssignee.has(assignee)) pendingByAssignee.set(assignee, []);
-      pendingByAssignee.get(assignee).push(taskObj);
-    });
-
-    const portalUrl = getDynamicPortalUrl();
-    const allUsers = getAllUsersSheetData();
-    const userStatusMap = {};
-    if (allUsers && allUsers.length > 1) {
-      const uCols = getUsersColumnIndices(allUsers[0] || []);
-      allUsers.slice(1).forEach((r) => {
-        const em = extractCleanEmail(r[uCols.emailCol]);
-        if (em) userStatusMap[em] = String(r[uCols.statusCol] || "").trim().toLowerCase();
-      });
-    }
-
-    let emailsSent = 0;
-    pendingByAssignee.forEach((tasks, assigneeEmail) => {
-      const cleanAssignee = extractCleanEmail(assigneeEmail) || String(assigneeEmail || "").trim().toLowerCase();
-      if (allowedEmails && !allowedEmails.has(cleanAssignee)) return;
-      if (cleanAssignee && userStatusMap[cleanAssignee] && userStatusMap[cleanAssignee] !== "active") {
-        return;
-      }
-      let taskRowsHtml = "";
-      tasks.forEach((t) => {
-        const priorityColor = t.priority === "High" ? "#ef4444" : "#6366f1";
-        let dueLabel = t.dueDate || "No deadline";
-        if (t.isOverdue) dueLabel = `<span style="color:#ef4444; font-weight:700;">OVERDUE (${t.dueDate})</span>`;
-        else if (t.isDueToday) dueLabel = `<span style="color:#f59e0b; font-weight:700;">DUE TODAY (${t.dueDate})</span>`;
-
-        taskRowsHtml += `
-          <tr style="border-bottom: 1px solid #e2e8f0;">
-            <td style="padding: 10px 12px; font-weight: 700; color: ${priorityColor};">${t.priority}</td>
-            <td style="padding: 10px 12px; color: #1e293b;">
-              ${escapeHtml(String(t.description || "").length > 120 ? String(t.description || "").slice(0, 120).trim() + "..." : String(t.description || ""))}
-
-            </td>
-            <td style="padding: 10px 12px; text-align: center;">${dueLabel}</td>
-          </tr>
-        `;
-      });
-
-      const emailSubject = "Daily Plan My Day Briefing";
-      const emailBody = `
-        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 650px; margin: 0 auto; color: #334155; line-height: 1.5;">
-          <div style="background: linear-gradient(135deg, #312e81 0%, #4f46e5 50%, #6366f1 100%); padding: 24px; border-radius: 8px 8px 0 0; color: #ffffff; text-align: center;">
-            <h2 style="margin: 0; font-size: 20px; font-weight: 700;">Daily Plan My Day Briefing</h2>
-            <p style="margin: 6px 0 0; font-size: 13px; opacity: 0.9;">${escapeHtml(getDynamicAppTitle())}</p>
-          </div>
-          <div style="padding: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 8px 8px;">
-            <p style="font-size: 14px; margin-top: 0;">Good morning,</p>
-            <p style="font-size: 14px;">Here is your summary of active tasks pending in the system as of today (<b>${todayStr}</b>):</p>
-            <div style="width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0;">
-            <table style="width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid #e2e8f0;">
-              <thead>
-                <tr style="background: #f8fafc; text-align: left; border-bottom: 2px solid #e2e8f0;">
-                  <th style="padding: 10px 12px; width: 80px;">Priority</th>
-                  <th style="padding: 10px 12px;">Task Description</th>
-                  <th style="padding: 10px 12px; width: 140px; text-align: left;">Due Date</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${taskRowsHtml}
-              </tbody>
-            </table>
-            </div>
-            <div style="text-align: center; margin: 24px 0 12px;">
-              <a href="${portalUrl}" style="background-color: #6366f1; color: #ffffff; padding: 10px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block; font-size: 13.5px;">Open Plan My Day</a>
-            </div>
-            <p style="font-size: 12px; color: #94a3b8; text-align: center; margin-top: 20px;">This automated daily notification keeps your tasks on schedule.</p>
-          </div>
-        </div>
-      `;
-
-      const hasDueTodayOrOverdue = tasks.some((t) => t.isDueToday || t.isOverdue);
-      let mgrCc = null;
-      if (hasDueTodayOrOverdue) {
-        const mgrs = getUserManagers(cleanAssignee).filter((m) => m && m !== cleanAssignee);
-        if (mgrs.length > 0) mgrCc = mgrs.join(",");
-      }
-      const existingThreads = GmailApp.search(`subject:"${emailSubject}" to:${assigneeEmail}`, 0, 1);
-      if (existingThreads && existingThreads.length > 0) {
-        replyMail(existingThreads[0].getMessages(), assigneeEmail, emailBody, null, mgrCc, { noManagerCc: true }, false, assigneeEmail);
-      } else {
-        sendMail(emailSubject, assigneeEmail, emailBody, null, mgrCc, false, assigneeEmail, { noManagerCc: true });
-      }
-      emailsSent++;
-    });
-
-    return `Success - Sent daily task reminders to ${emailsSent} assignee(s).`;
-  } catch (e) {
-    return "Error - Failed to send reminders: " + (e.message || e);
-  }
-}
-
-/**
-* Checks active finance sheets for missing mobile numbers (I18) and sends threaded alerts to group or owner.
-*/
-function sendMissingMobileNumberAlerts(allowedEmails = null) {
-  const usersPairs = getAllUserNameEmailPairs();
-  const tasksByAssignee = new Map();
-  const allMgrs = getAllActiveManagerEmails_();
-
-  const addMissing = (assignee, sheetLabel) => {
-    const clean = extractCleanEmail(assignee) || String(assignee || "").trim().toLowerCase();
-    if (!clean) return;
-    if (!tasksByAssignee.has(clean)) tasksByAssignee.set(clean, new Set());
-    tasksByAssignee.get(clean).add(sheetLabel);
-  };
-
-  readDecryptedFinTab_(FIN_TABS.PARTIES).rows
-  .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
-  .forEach((p) => {
-    try {
-      if (String(p[11] || "").toUpperCase() === "TRUE") return;
-      const phone = String(p[4] || "").replace(/^'/, "").trim();
-      if (phone) return;
-
-      const b1Raw = String(p[2] || "").trim();
-      const b1Email = extractCleanEmail(b1Raw);
-      const userMatch = usersPairs.find((row) =>
-        row[1] === b1Raw || (b1Email && extractCleanEmail(row[1]) === b1Email)
-      );
-      const ownerEmail = userMatch
-        ? (extractCleanEmail(userMatch[1]) || String(userMatch[1] || "").trim().toLowerCase())
-        : (b1Email || "");
-      if (allowedEmails && !allowedEmails.has(ownerEmail || b1Raw.toLowerCase())) return;
-      const sheetName = p[1];
-      const assignees = resolveTaskAssigneesForUser_(ownerEmail || b1Raw);
-      (assignees.length > 0 ? assignees : allMgrs).forEach((em) => addMissing(em, sheetName));
-    } catch (err) {}
-  });
-
-  try {
-    const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows;
-    readDecryptedFinTab_(FIN_TABS.NON_AUCTION).rows.forEach((r) => {
-      const orgName = String(r[0] || "").trim();
-      if (!orgName) return;
-      const targetOrg = normalizeOrganiserName_(orgName);
-      const matchingParties = partiesRows.filter((p) => normalizeOrganiserName_(p[1]) === targetOrg);
-      const hasContact = matchingParties.some((p) => String(p[4] || "").replace(/^'/, "").trim() !== "");
-      if (!hasContact && matchingParties.length === 0) {
-        allMgrs.forEach((em) => addMissing(em, `${orgName} (Non-Auction Chit Overview)`));
-      }
-    });
-  } catch (nErr) {}
-
-  if (tasksByAssignee.size === 0) {
-    return "Notice - No active finance sheets missing mobile numbers";
-  }
-
-  const dueStr = Utilities.formatDate(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), "Asia/Kolkata", "yyyy-MM-dd");
-  let createdCount = 0;
-  tasksByAssignee.forEach((sheetsSet, assignee) => {
-    const listStr = Array.from(sheetsSet).join(", ");
-    const desc = `Update missing contact number for sheet(s): ${listStr}`;
-    if (createSystemTask_(assignee, desc, dueStr, "System", "update missing contact number")) {
-      createdCount++;
-    }
-  });
-
-  return `Success - Missing mobile number tasks assigned to ${createdCount} recipient(s).`;
-}
-
-/**
-* Sends separate threaded monthly bill emails to active users on the last day of the month.
-*/
-function sendMonthlyBills(bypassDateCheck = false, allowedEmails = null) {
-  if (bypassDateCheck !== true && !isLastDayOfMonth_(new Date())) {
-    return "Skipped - Today is not the last day of the month.";
-  }
-  const cfg = getAppDetailsConfig();
-  const appsMeta = parseAppsListConfig(cfg.appsList);
-  const priceMap = {};
-  appsMeta.forEach((a) => { priceMap[a.name.toLowerCase()] = a; });
-
-  const usersSheet = getUsersSheet();
-  const allUsers = decryptUsersMatrix(usersSheet.getDataRange().getValues());
-  if (!allUsers || allUsers.length <= 1) return "No users found.";
-  const cols = getUsersColumnIndices(allUsers[0] || []);
-  const allMgrs = getAllActiveManagerEmails_();
-  const now = new Date();
-  const istYear = Number(Utilities.formatDate(now, "Asia/Kolkata", "yyyy"));
-  const istMonth = Number(Utilities.formatDate(now, "Asia/Kolkata", "M"));
-  const monthLabel = Utilities.formatDate(now, "Asia/Kolkata", "MMMM yyyy");
-  const dueDateLabel = Utilities.formatDate(new Date(istYear, istMonth, 15), "Asia/Kolkata", "dd MMMM yyyy");
-  const appTitle = getDynamicAppTitle();
-  const appName = getDynamicAppName();
-  let sentCount = 0;
-
-  for (let i = 1; i < allUsers.length; i++) {
-    const row = allUsers[i];
-    const status = String(row[cols.statusCol] || "").trim().toLowerCase();
-    const email = extractCleanEmail(row[cols.emailCol]);
-    if (status !== "active" || !email) continue;
-    if (allowedEmails && !allowedEmails.has(email.toLowerCase())) continue;
-
-    const userName = String(row[cols.nameCol] || email).split("(")[0].trim();
-    const isInternal = isTruthyUserFlag(row[cols.internalEmployeeCol]);
-    const mods = normalizePortalModules(row[cols.moduleAccessCol]);
-    let totalDue = 0;
-    const itemRows = mods.map((m) => {
-      const entry = priceMap[m.toLowerCase()];
-      const isFree = !entry || entry.free || entry.price <= 0;
-      const price = isFree ? 0 : entry.price;
-      if (!isInternal) totalDue += price;
-      return `<tr>
-        <td style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; word-break: break-word;">${escapeHtml(m)}</td>
-        <td style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; white-space: nowrap;">${isInternal ? "Internal Employee (Waived)" : (isFree ? "Free" : "₹" + price.toLocaleString("en-IN"))}</td>
-      </tr>`;
-    }).join("");
-
-    if (!isInternal) {
-      usersSheet.getRange(i + 1, cols.billPaidCol + 1).setValue(encryptValue("No"));
-    }
-
-    const subject = "Monthly Bill";
-    const body = `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #1e293b; max-width: 600px; width: 100%; margin: 0 auto;">
-        <p style="margin: 0 0 10px;">Dear <b>${escapeHtml(userName)}</b>,</p>
-        <p style="margin: 0 0 12px;">Here is your monthly access summary for <strong>${escapeHtml(monthLabel)}</strong> in <strong>${escapeHtml(appTitle)}</strong>:</p>
-        <div style="width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 12px 0;">
-          <table style="width: 100%; border-collapse: collapse; font-size: 13.5px; table-layout: auto;">
-            <thead>
-              <tr style="background: #f1f5f9; text-align: left;">
-                <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left;">Accessible Tab</th>
-                <th style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left;">Monthly Fee</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${itemRows || `<tr><td colspan="2" style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left;">No active tabs</td></tr>`}
-              <tr style="background: #f8fafc; font-weight: 700;">
-                <td style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left;">Total Due${isInternal ? " (Internal Employee)" : ` (Due before ${escapeHtml(dueDateLabel)})`}</td>
-                <td style="padding: 8px 10px; border: 1px solid #e2e8f0; text-align: left; white-space: nowrap;">₹${totalDue.toLocaleString("en-IN")}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        ${isInternal ? `<p style="font-size: 13px; color: #059669; margin: 0 0 10px;">As an Internal Employee, no payment action is required.</p>` : `<p style="font-size: 13px; color: #475569; margin: 0 0 10px;">Please complete payment before <strong>${escapeHtml(dueDateLabel)}</strong> to avoid service interruption.</p>`}
-        <b>Thanks,<br>Team ${escapeHtml(appName)}</b>
-      </div>
-    `;
-    const userMgrsBill = getUserManagers(email);
-    const ccEmail = userMgrsBill.filter((m) => m !== email).join(",") || null;
-    const replyToBill = userMgrsBill.join(",") || allMgrs.join(",") || null;
-    sendThreadedBillingEmail_(subject, email, body, ccEmail, null, replyToBill);
-    sentCount++;
-  }
-  _cache.allUsersSheetData = null;
-  invalidateSummaryCache();
-  return `Success - Sent ${sentCount} monthly bill email(s).`;
-}
-
-/**
-* Time-driven trigger that sends upcoming and active maintenance alerts to active users.
-*/
-function sendScheduledMaintenanceAlerts() {
-  const config = getAppDetailsConfig();
-  const startTs = Number(config.maintStartTs) || 0;
-  const endTs = Number(config.maintEndTs) || 0;
-  if (!startTs || !endTs) return "No scheduled maintenance configured";
-
-  const now = new Date().getTime();
-
-  const props = PropertiesService.getScriptProperties();
-  const maintKeyPrefix = "maint_alert_" + startTs + "_";
-  if (props.getProperty(maintKeyPrefix + "cancelled")) {
-    return "Maintenance was cancelled; skipping alert.";
-  }
-
-  let milestone = "";
-  let milestoneTitle = "";
-  let milestoneMessage = "";
-
-  const oneWeekMs = 7 * 24 * 60 * 60 * 1000;
-  const oneDayMs = 24 * 60 * 60 * 1000;
-
-  if (now >= endTs) {
-    milestone = "finished";
-    milestoneTitle = "Maintenance Completed - Services Restored";
-    milestoneMessage = "The scheduled system maintenance for " + getDynamicAppName() + " has completed successfully. All services, transaction updates, and access have been fully restored. Thank you for your patience.";
-  } else if (now >= startTs && now < endTs) {
-    milestone = "in_progress";
-    milestoneTitle = "Maintenance in Progress";
-    milestoneMessage = getDynamicAppName() + " is currently undergoing scheduled maintenance. Non-administrative logins and data submissions are temporarily paused. Live Gold and Silver prices remain accessible.";
-  } else if (now >= (startTs - oneDayMs) && now < startTs) {
-    milestone = "1_day";
-    milestoneTitle = "Scheduled Maintenance Reminder (1 Day Away)";
-    milestoneMessage = "This is a reminder that scheduled maintenance for " + getDynamicAppName() + " will begin in 24 hours. Please plan your transaction entries and task updates accordingly.";
-  } else if (now >= (startTs - oneWeekMs) && now < startTs) {
-    milestone = "1_week";
-    milestoneTitle = "Advance Notice: Scheduled Maintenance (1 Week Away)";
-    milestoneMessage = getDynamicAppName() + " has scheduled routine system maintenance starting in one week. Live bullion price tracking will remain available during this window.";
-  }
-
-  if (!milestone) return "No maintenance notification threshold reached";
-
-  const propKey = maintKeyPrefix + milestone;
-  if (props.getProperty(propKey)) {
-    return "Maintenance alert for " + milestone + " already sent";
-  }
-
-  const activeUserEmails = getAllActiveUserEmails_();
-
-  const tz = "Asia/Kolkata";
-  const startFmt = Utilities.formatDate(new Date(startTs), tz, "dd MMM yyyy, hh:mm a");
-  const endFmt = Utilities.formatDate(new Date(endTs), tz, "dd MMM yyyy, hh:mm a");
-
-  const body = `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
-      <h3 style="margin-top:0; color:#4338ca; font-size:18px;">${milestoneTitle}</h3>
-      <p style="font-size:14px; color:#475569;">${milestoneMessage}</p>
-      <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin:20px 0; font-size:13.5px;">
-        <div style="margin-bottom:8px;"><strong>Scheduled Start:</strong> ${startFmt}</div>
-        <div style="margin-bottom:8px;"><strong>Scheduled End:</strong> ${endFmt}</div>
-        <div><strong>Status:</strong> <span style="display:inline-block; padding:3px 10px; border-radius:12px; background:${milestone === 'finished' ? '#dcfce7; color:#15803d' : '#fef3c7; color:#b45309'}; font-weight:700; font-size:12px;">${milestoneTitle}</span></div>
-      </div>
-      <p style="font-size:13px; color:#64748b;">During scheduled maintenance, live gold and silver rates remain accessible. Non-administrative users will be shown the maintenance screen during the active window.</p>
-      <br>
-      <b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
-    </div>
-  `;
-
-  const threadSubject = "Scheduled Maintenance";
-  const allMgrs = getAllActiveManagerEmails_();
-  const primaryRecipient = allMgrs[0] || "";
-  const ccRecipient = allMgrs.slice(1).join(",") || null;
-  const mgrSet = new Set(allMgrs);
-  const bccRecipients = [...new Set(activeUserEmails.filter(e => e && !mgrSet.has(e)))].join(",");
-
-  sendMail(
-  threadSubject,
-  primaryRecipient,
-  body,
-  null,
-  ccRecipient,
-  bccRecipients,
-  allMgrs.join(",") || null,
-  { noManagerCc: true }
-  );
-
-  props.setProperty(propKey, new Date().toISOString());
-  return "Sent maintenance alert for milestone: " + milestone;
-}
-
-/**
-* Updates monthly chit payable amounts in the ChitOverview table.
-*/
-function updateChitOverviewAmount(cachedDetails) {
-  const chitSheetDetails = (Array.isArray(cachedDetails) && cachedDetails.length > 0)
-  ? cachedDetails
-  : getAllChitSheetDetails();
-  if (!Array.isArray(chitSheetDetails) || chitSheetDetails.length === 0) {
-    invalidateFinCache_();
-    return;
-  }
-
-  const currMonthIdx = new Date().getMonth();
-  const currMonthName = monthNames[currMonthIdx].toLowerCase();
-  const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows;
-  const chitRows = readDecryptedFinTab_(FIN_TABS.CHIT).rows.map((r) => r.slice());
-
-  chitSheetDetails.forEach((chitObj) => {
-    let cRow = chitRows.find((r) => String(r[1] || "").toLowerCase() === chitObj.name.toLowerCase());
-    if (!cRow) return;
-    const party = partiesRows.find((p) => String(p[1] || "").toLowerCase() === chitObj.name.toLowerCase());
-    if (!party) return;
-
-    const mRows = getPartyLedgerRows_(party[0]);
-    let currentMonthRow = null;
-    mRows.forEach((row, rowIdx) => {
-      const monthStr = String(row[2] || "").trim().toLowerCase();
-      if (!monthStr) return;
-      const term = Number(row[9]);
-      const chitAmount = row[11];
-      const isCurrentMonth = monthStr === currMonthName;
-      const isPreviousMonth = rowIdx < currMonthIdx;
-      if (isCurrentMonth) currentMonthRow = row;
-
-      if (term >= 1 && term <= 20) {
-        const termCol = 3 + (term - 1);
-        if (isPreviousMonth) {
-          if (cRow[termCol] === "" || cRow[termCol] === null || cRow[termCol] === undefined) {
-            cRow[termCol] = (chitAmount !== "" && !isNaN(chitAmount)) ? Number(chitAmount) : "";
-          }
-        } else if (isCurrentMonth) {
-          if (chitAmount !== "" && chitAmount !== null && !isNaN(chitAmount)) {
-            cRow[termCol] = Number(chitAmount);
-          }
-        }
-      }
-    });
-
-    if (currentMonthRow && Number(currentMonthRow[9]) >= 1 && currentMonthRow[10] !== "") {
-      const currTerm = Number(currentMonthRow[9]);
-      for (let t = currTerm; t < 20; t++) {
-        cRow[3 + t] = "";
-      }
-    }
-  });
-
-  writeFinTabRows_(FIN_TABS.CHIT, chitRows);
-}
-
-/**
-* Returns a short deterministic hash key for a maintenance schedule string.
-*/
-function getMaintenanceKeyHash_(scheduleVal) {
-  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, String(scheduleVal || "").trim());
-  return bytes.map((b) => ("0" + ((b + 256) % 256).toString(16)).slice(-2)).join("").slice(0, 12);
-}
-
-/**
-* Persists dismissal of the scheduled maintenance banner for the authenticated user so it stays hidden on next login.
-*/
-function dismissMaintenanceBanner(scheduleVal, authToken) {
-  const session = requireAuthSession(authToken);
-  if (!session || !scheduleVal) return false;
-  const propKey = "maint_dismissed_" + session.email + "_" + getMaintenanceKeyHash_(scheduleVal);
-  PropertiesService.getScriptProperties().setProperty(propKey, "1");
-  return true;
-}
-
-/**
-* Checks whether the authenticated user has already dismissed the given scheduled maintenance banner.
-*/
-function isMaintenanceBannerDismissed(scheduleVal, authToken) {
-  const session = requireAuthSession(authToken);
-  if (!session || !scheduleVal) return false;
-  const propKey = "maint_dismissed_" + session.email + "_" + getMaintenanceKeyHash_(scheduleVal);
-  return PropertiesService.getScriptProperties().getProperty(propKey) === "1";
-}
-
-/**
-* Checks Principal and Gold milestones (personal and team) once per day on first login for the authenticated user.
-*/
-function checkLoginMilestones(authToken) {
-  const session = requireAuthSession(authToken);
-  if (!session) return JSON.stringify({ milestones: [] });
-
-  const todayIST = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd");
-  const propKey = "milestone_shown_" + session.email + "_" + todayIST;
-  const props = PropertiesService.getScriptProperties();
-  if (props.getProperty(propKey) === "1") {
-    return JSON.stringify({ milestones: [] });
-  }
-
-  const cfg = getAppDetailsConfig();
-  const principalStep = Math.max(1, Number(cfg.principalMilestoneStep || 1000000) || 1000000);
-  const goldStep = Math.max(1, Number(cfg.goldMilestoneStep || 100000) || 100000);
-  const isPrivileged = session.roleLower === "manager" || session.roleLower === "admin";
-  const currMonthIdx = new Date().getMonth();
-
-  let selfPrincipal = 0;
-  let teamPrincipal = 0;
-  try {
-    const dash = getDashboardFinanceChitsCached_(session.email);
-    teamPrincipal = Number(dash.totalPrincipal) || 0;
-    const partiesRows = readDecryptedFinTab_(FIN_TABS.PARTIES).rows;
-    partiesRows
-      .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
-      .forEach((p) => {
-        const ownerEm = extractCleanEmail(p[2]) || String(p[2] || "").trim().toLowerCase();
-        if (ownerEm === session.email) {
-          const { grid } = buildVirtualPartyGrid_(p);
-          selfPrincipal += Number((grid[currMonthIdx + 2] && grid[currMonthIdx + 2][2]) || 0) || 0;
-        }
-      });
-  } catch (pErr) {}
-
-  let selfGold = 0;
-  let teamGold = 0;
-  try {
-    const gSheet = getGoldSheet();
-    const goldValues = gSheet ? gSheet.getDataRange().getValues() : [];
-    for (let i = 1; i < goldValues.length; i++) {
-      const row = goldValues[i];
-      const decId = decryptValue(String(row[0] || ""));
-      if (!decId) continue;
-      const rowOwnerRaw = String(decryptValue(String(row[3] || "")) || row[3] || "").trim();
-      const emailMatch = rowOwnerRaw.match(/\(([^)]+@[^)]+)\)/);
-      let rowOwnerEmail = (emailMatch ? emailMatch[1] : (rowOwnerRaw.includes("@") ? rowOwnerRaw : "")).toLowerCase().trim();
-      if (!rowOwnerEmail && rowOwnerRaw) {
-        const matchedOwner = findUserRowByIdentifier(rowOwnerRaw);
-        if (matchedOwner && matchedOwner.row) {
-          rowOwnerEmail = extractCleanEmail(matchedOwner.row[matchedOwner.cols.emailCol]) || "";
-        }
-      }
-      const canAccess = canCallerAccessRecord(rowOwnerEmail || rowOwnerRaw, session.email);
-      if (!canAccess) continue;
-      const type = String(decryptValue(String(row[2] || "")) || row[2] || "").trim();
-      const price = Number(String(decryptValue(String(row[6] || "")) || row[6] || "0").replace(/[^0-9.-]+/g, "")) || 0;
-      const delta = type === "Buy" ? price : -price;
-      teamGold += delta;
-      if (rowOwnerEmail === session.email) {
-        selfGold += delta;
-      }
-    }
-  } catch (gErr) {}
-
-  const milestones = [];
-  if (selfPrincipal >= principalStep) {
-    const lvl = Math.floor(selfPrincipal / principalStep) * principalStep;
-    milestones.push({
-      scope: "Personal",
-      category: "Principal",
-      milestoneAmount: lvl,
-      actualAmount: selfPrincipal,
-      title: "Personal Principal Milestone!",
-      message: `Congratulations! Your personal Total Principal has crossed ₹${lvl.toLocaleString("en-IN")}!`
-    });
-  }
-  if (isPrivileged && teamPrincipal >= principalStep && teamPrincipal > selfPrincipal) {
-    const lvl = Math.floor(teamPrincipal / principalStep) * principalStep;
-    milestones.push({
-      scope: "Team",
-      category: "Principal",
-      milestoneAmount: lvl,
-      actualAmount: teamPrincipal,
-      title: "Team Principal Milestone!",
-      message: `Congratulations! Your combined Personal & Team Principal has crossed ₹${lvl.toLocaleString("en-IN")}!`
-    });
-  }
-  if (selfGold >= goldStep) {
-    const lvl = Math.floor(selfGold / goldStep) * goldStep;
-    milestones.push({
-      scope: "Personal",
-      category: "Gold",
-      milestoneAmount: lvl,
-      actualAmount: selfGold,
-      title: "Personal Gold Milestone!",
-      message: `Congratulations! Your personal Gold Holdings have crossed ₹${lvl.toLocaleString("en-IN")}!`
-    });
-  }
-  if (isPrivileged && teamGold >= goldStep && teamGold > selfGold) {
-    const lvl = Math.floor(teamGold / goldStep) * goldStep;
-    milestones.push({
-      scope: "Team",
-      category: "Gold",
-      milestoneAmount: lvl,
-      actualAmount: teamGold,
-      title: "Team Gold Milestone!",
-      message: `Congratulations! Your combined Personal & Team Gold Holdings have crossed ₹${lvl.toLocaleString("en-IN")}!`
-    });
-  }
-
-  props.setProperty(propKey, "1");
-  return JSON.stringify({ milestones });
-}
-
-/**
-* Returns all Active user emails from the Users sheet (excluding the system account).
-*/
-function getAllActiveUserEmails_() {
-  try {
-    const allUsers = getAllUsersSheetData();
-    if (!allUsers || allUsers.length <= 1) return [];
-    const cols = getUsersColumnIndices(allUsers[0] || []);
-    return [...new Set(
-      allUsers.slice(1)
-        .filter((r) => String(r[cols.statusCol] || "").trim().toLowerCase() === "active")
-        .map((r) => (extractCleanEmail(r[cols.emailCol]) || String(r[cols.emailCol] || "")).trim().toLowerCase())
-        .filter(Boolean)
-    )];
-  } catch (e) {
-    return [];
-  }
-}
+  const csv = [heading, ...backendServices.collectUserDirectoryReport(directory, requesterEmail)]
+    .map(row => row.map(formatCell).join(",")).join("\r\n");
+  const attachment = Utilities.newBlob(csv, "text/csv", "user-directory.csv");
+  return backendServices.sendMail("User Directory Report", requesterEmail, "<p>Your requested user directory is attached.</p>",
+    attachment, null, null, null,
+    { directRecipient: true, replyToAccount: requesterEmail,
+      replyToManagers: backendServices.getNotificationManagers(requesterEmail).join(","),
+      threadKey: directory.teamOnly ? "user-directory-team" : "user-directory-app" });
+};

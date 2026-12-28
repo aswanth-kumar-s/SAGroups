@@ -1,0 +1,60 @@
+# SA Groups (V2.0) — Automated Operations & Finance System
+
+A role-based Google Apps Script Web Application and Google Sheets backend for managing **Chit Funds & Interest Ledgers**, **Gold Holdings**, **Ceremony/Event Contributions**, **Plan My Day Tasks**, and **Automated Email & Billing Workflows**.
+
+---
+
+## Repository Structure
+
+| File | Purpose |
+| --- | --- |
+| `WebPageAndTriggerHandler.gs` | Core backend RPCs, authentication/session security, encryption helpers, Finance/Non-Auction, Gold, Events, Plan My Day, and Manager Portal handlers |
+| `TriggersAndSchedules.gs` | Time-driven scheduled jobs, Manager Portal manual trigger handlers, async queue worker, public config, maintenance checks, and year-end `resetSheets` rollover |
+| `AutomatedSelfTest.gs` | 7 modular Apps Script QA self-test suites (`runQaSuite1`–`runQaSuite7` and `runAllAutomatedSelfTests`) using an isolated dummy workbook with in-memory mail capture |
+| `WebPage.html` | Unified single-page frontend (Login, Sign Up, Forgot PIN, Home Dashboard, Finance, Gold, Events, Plan My Day, and Manager Portal: Users, App Details, Triggers) |
+| `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
+| `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
+| `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
+| `regression-tests.cjs` | Local Node.js regression suite (97 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `browser-regression-tests.cjs` | Browser end-to-end verification script |
+| `SA_Groups_Architecture_v2.0.docx` | End-to-end V2.0 Architecture Document |
+| `SA_Groups_QA_Testing_Report_v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
+| `archive/TempFinanceMigration.gs` | Archived one-time workbook migration utility (for reference) |
+
+---
+
+## Key Features
+
+- **Unified Auth & Security:** Email + PIN authentication, 6-digit email OTP verification (10-minute expiry), disposable email blocking, 3-attempt PIN lockout, PIN history reuse prevention, single active session per user, and Emergency/Scheduled Maintenance lockouts.
+- **Manager & User Portals:** Managers can switch between User View and Manager View (`Users`, `App Details`, `Triggers`) with strict team-level data isolation.
+- **Encrypted Finance & Non-Auction Chits:** Encrypted `Parties`, `MonthlyLedger`, `ChitOverview`, and `NonAuctionChits` tables with automatic previous-month balance propagation, `Prev Bal Manual Override`, and Non-Auction schedule validation.
+- **Gold, Events & Plan My Day:** Live Gold/Silver rate tracking, multi-karat holdings, per-user ceremony contribution tracking, and assignable Plan My Day tasks with Google Calendar integration.
+- **Automated Triggers & QA Popup:** Scheduled daily/monthly/year-end triggers plus a Manager Portal **Triggers** tab, including **Run Automated QA Self-Tests** with an interactive pass/fail results popup.
+
+---
+
+## Setup & Deployment (Google Apps Script)
+
+1. Open your Google Apps Script project and add/update:
+   - `WebPageAndTriggerHandler.gs`
+   - `TriggersAndSchedules.gs`
+   - `AutomatedSelfTest.gs`
+   - `WebPage.html`
+   - `EstimatedChitAmountMail.html`
+   - `OwnerMonthlyReportMail.html`
+   - `UserDataPurgeArchiveMail.html`
+2. Configure the required keys in the **App Details** sheet (or via **Manager Portal → App Details**).
+3. Deploy as a **Web App** (`Execute as: Me`).
+
+---
+
+## Running Tests
+
+### Local Node Regression Suite
+```bash
+node regression-tests.cjs
+```
+
+### Apps Script Automated QA Self-Tests
+- **From the Web App:** Log in as a Manager, open **Manager Portal → Triggers**, and click **Run Automated QA Self-Tests**.
+- **From the Apps Script Editor:** Run `runAllAutomatedSelfTests()` or any individual `runQaSuite1_*`–`runQaSuite7_*` function.
