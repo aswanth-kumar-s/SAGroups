@@ -855,9 +855,10 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     }
     const sheetName = p[1];
     const { grid } = backendServices.buildVirtualPartyGrid(p);
-    const row = grid.slice(2, 14).find((r) => String(r[0] || "").trim().toLowerCase() === currentMonthLower);
-    if (!row) return;
-    chitSheetData.set(sheetName, row);
+    const rowIndex = grid.findIndex((r, i) => i >= 2 && i < 14 && String(r[0] || "").trim().toLowerCase() === currentMonthLower);
+    if (rowIndex < 0) return;
+    const row = grid[rowIndex];
+    chitSheetData.set(sheetName, { row, previousAmount: rowIndex > 2 ? grid[rowIndex - 1]?.[9] : "" });
 
     const ownerName = resolveOwnerNameFromEmail(p[2]);
     if (!ownerName) return;
@@ -910,11 +911,12 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     }
 
     const organiser = fullOrganiser.toLowerCase().split("-")[0].trim();
-    const currChitRow = chitSheetData.get(fullOrganiser);
-    if (!currChitRow) continue;
+    const sheet = chitSheetData.get(fullOrganiser);
+    if (!sheet) continue;
+    const currChitRow = sheet.row;
 
     const chitTerm = currChitRow[7];
-    const { lastChitAmount, currChitAmount } = backendServices.estimateChitTerm(data, col, chitTerm, currChitRow[8]);
+    const { lastChitAmount, currChitAmount } = backendServices.estimateChitTerm(data, col, chitTerm, currChitRow[8], sheet.previousAmount);
 
     const ownChitInterest = Number(currChitRow[4]) || 0;
     let interestParts = ownChitInterest > 0 ? [{ sheetName: fullOrganiser, amount: ownChitInterest }] : [];

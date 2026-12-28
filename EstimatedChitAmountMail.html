@@ -252,7 +252,7 @@
             <? } ?>
 
             <div class="owner-card">
-              <span style="color: #64748b;"><?= owner ?>'s Total Payable:</span>
+              <span style="color: #64748b;"><?= owner ?>'s Expected Total Payable:</span>
               <span style="color: #1e1b4b; font-size: 15px; font-weight: 700; margin-left: 6px;">
                 <?= ownerData.total.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?>
               </span>
@@ -260,7 +260,7 @@
           <? } ?>
 
           <div class="grand-total-card">
-            <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.5px; color: #4338ca; margin-bottom: 4px;">Grand Total Payable</div>
+            <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.5px; color: #4338ca; margin-bottom: 4px;">Expected Grand Total Payable</div>
             <div style="font-size: 24px; font-weight: 800; color: #1e1b4b; letter-spacing: -0.02em;">
               <?= ownersData.grandTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?>
             </div>

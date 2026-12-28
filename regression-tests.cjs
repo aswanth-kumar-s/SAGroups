@@ -2422,6 +2422,69 @@ run("27th reminder queues one email per new consolidated task and skips encrypte
     assert.equal(taskRows.length, 3);
 });
 
+run("managers share unlinked non-auction schemes without sharing other teams' links or unrelated party contacts", () => {
+    const {context} = makeServer();
+    const services = context.backendServices;
+    const tabs = {
+        Parties: [
+            ["a","Shared - 1","a@test.example","","1111111111","a@test.example","","FALSE",20,5,"","Active","","","A"],
+            ["b","Shared - 2","b@test.example","","2222222222","b@test.example","","FALSE",20,5,"","Active","","","B"],
+            ["c","Solo","b@test.example","","3333333333","private@test.example","","TRUE",20,5,"","Active","","",""],
+            ["d","Closed","a@test.example","","","","","FALSE",20,5,"","Closed","","","D"]
+        ],
+        MonthlyLedger: [["a","2026","January","","","","","","","",1,10000]],
+        NonAuctionChits: [["A","Shared",10000],["B","Shared",10000],["C","Shared",10000],["S","Solo",5000],["D","Closed",5000]]
+    };
+    services.readDecryptedFinTab = name => ({headers:["Non Auction Id","Organiser","Chit Value"],rows:tabs[name]});
+    services.getNonAuctionMetaMap = () => ({C:{contactNumber:"9999999999",email:"shared@test.example"}});
+    services.getAllUserNameEmailPairs = () => [];
+    context.canCallerAccessRecord = (owner,email) => owner === email;
+    context.requireAuthSession = session => session;
+    const view = (roleLower,email) => JSON.parse(context.getSheetData("Omit Non-Auction Chit Overview",{roleLower,email}));
+    const manager = view("manager","a@test.example");
+    assert.deepEqual(manager[1].slice(1),["A","C","S"]);
+    assert.equal(manager[5][2],"9999999999");
+    assert.equal(manager[6][2],"shared@test.example");
+    assert.equal(manager[6][3],"");
+    assert.deepEqual(view("manager","b@test.example")[1].slice(1),["B","C","S"]);
+    assert.deepEqual(view("manager","other@test.example")[1].slice(1),["C","S"]);
+    assert.deepEqual(view("user","a@test.example")[1].slice(1),["A"]);
+    assert.deepEqual(view("admin","admin@test.example")[1].slice(1),["D","A","B","C","S"]);
+});
+
+run("auction email uses the preceding month before the overview and subtracts interest only from payable", () => {
+    const {context} = makeServer();
+    const svc = context.backendServices;
+    const email = "owner@example.test";
+    const matrix = [["","Alpha - 1"], [], [], ["",true], [], [], ["",email], ["",555], ["",600]];
+    vm.runInContext("date.setMonth(2, 10)", context);
+    svc.buildChitOverviewMatrix = () => ({values:matrix});
+    svc.getAllUserNameEmailPairs = () => [["Owner",email]];
+    svc.readDecryptedFinTab = () => ({rows:[["a","Alpha - 1",email]]});
+    svc.buildVirtualPartyGrid = () => ({grid:[[],[],
+        ["January","","","",0,"","",1,50000,750],
+        ["February","","","",0,"","",2,50000,1200],
+        ["March","","","",100,"","",3,50000,""]
+    ]});
+    svc.findUserRowByIdentifier = () => ({row:["Active"],cols:{statusCol:0}});
+    svc.sendMail = () => true;
+    const templates = [];
+    context.HtmlService = {createTemplateFromFile() {
+        const page = {evaluate: () => ({getContent: () => ""})};
+        templates.push(page);
+        return page;
+    }};
+    svc.estimatedChitAmount();
+    svc.estimatedChitAmount("last");
+    const march = templates[0].ownersData;
+    assert.equal(march.Owner.organisers.alpha.chitsData[0].currChitAmount, 1450);
+    assert.equal(march.grandTotal, 1350);
+    assert.equal(templates[1].ownersData.grandTotal, 1000);
+    assert.equal(svc.estimateChitTerm(matrix, 1, 2, 50000, "").currChitAmount, 805);
+    assert.equal(svc.estimateChitTerm(matrix, 1, 2, 50000, 0).currChitAmount, 250);
+    assert.equal(svc.estimateChitTerm(matrix, 1, 1, 50000, "").currChitAmount, "");
+});
+
 run("collected interest adds signed receipts to chit amounts only on combined accounts", () => {
     const {context} = makeServer();
     const services = context.backendServices;
@@ -2442,7 +2505,11 @@ run("collected interest adds signed receipts to chit amounts only on combined ac
     services.buildVirtualPartyGrid = party => {
         const [received, chit, principal = 10000] = cases[Number(party[0])];
         const row = ["", "2026-01-01", principal, 2, 200, 0, received, chit ? (party[0] === "4" ? 1 : 2) : "", chit ? 50000 : "", chit, 0];
-        return {grid: [["Owner", email], [], ...Array(12).fill(row)]};
+        const grid = [["Owner", email], [], ...Array.from({length:12}, () => [])];
+        const index = new Date().getMonth() + 2;
+        grid[index] = row;
+        if (index > 2 && party[0] === "0") grid[index - 1][9] = 750;
+        return {grid};
     };
     const summary = JSON.parse(services.computeDashboardSummary(email));
     assert.deepEqual(summary.interestCollectedSheets.map(item => item.interestAmount), [1300, 700, 0, 300]);
