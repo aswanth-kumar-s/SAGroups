@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <title>Monthly Financial Report - <?= monthName ?></title>
+    <style>
+      body {
+        margin: 0;
+        padding: 0;
+        background-color: #f1f5f9;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        color: #1e293b;
+        -webkit-font-smoothing: antialiased;
+      }
+      .email-wrapper {
+        width: 100%;
+        background-color: #f1f5f9;
+        padding: 24px 8px;
+      }
+      .email-card {
+        max-width: 960px;
+        width: 100%;
+        margin: 0 auto;
+        background-color: #ffffff;
+        border-radius: 12px;
+        overflow: visible;
+        border: 1px solid #e2e8f0;
+        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.06);
+      }
+      .table-responsive {
+        width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        margin: 12px 0 18px;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+      }
+      .email-header {
+        background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 60%, #312e81 100%);
+        padding: 22px 28px;
+        color: #ffffff;
+      }
+      .email-body {
+        padding: 26px 28px;
+      }
+      .report-table {
+        min-width: 760px;
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+        margin: 0;
+      }
+      .report-table th {
+        background-color: #1e293b;
+        color: #ffffff;
+        padding: 9px 8px;
+        font-weight: 600;
+        text-align: left;
+        border: 1px solid #334155;
+        white-space: nowrap;
+      }
+      .report-table td {
+        padding: 7px 8px;
+        border: 1px solid #e2e8f0;
+        text-align: left;
+        white-space: nowrap;
+      }
+      .report-table tr:nth-child(even) td {
+        background-color: #f8fafc;
+      }
+      .report-table tr.total-row td {
+        background-color: #f1f5f9;
+        font-weight: 700;
+        border-top: 2px solid #cbd5e1;
+      }
+      .report-table tr.pocket-row td {
+        background-color: #fefce8;
+        font-weight: 600;
+        color: #854d0e;
+        border: 1px solid #fef08a;
+      }
+      .td-name {
+        font-weight: 600;
+        color: #1e293b;
+        text-align: left !important;
+      }
+      .td-chit {
+        background-color: #f5f3ff !important;
+        color: #4338ca;
+        font-weight: 500;
+      }
+      .badge-due {
+        background-color: #fee2e2;
+        color: #991b1b;
+        font-weight: 700;
+      }
+      .badge-cleared {
+        background-color: #d1fae5;
+        color: #065f46;
+        font-weight: 700;
+      }
+      .badge-advance {
+        background-color: #fef3c7;
+        color: #92400e;
+        font-weight: 700;
+      }
+      .summary-box {
+        background: #f8fafc;
+        border: 1.5px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 18px 22px;
+        margin: 22px 0;
+      }
+      .summary-grid {
+        display: table;
+        width: 100%;
+      }
+      .summary-row {
+        display: table-row;
+      }
+      .summary-cell-label {
+        display: table-cell;
+        padding: 5px 12px 5px 0;
+        font-size: 13px;
+        color: #64748b;
+        font-weight: 500;
+      }
+      .summary-cell-value {
+        display: table-cell;
+        padding: 5px 0;
+        font-size: 14px;
+        color: #1e293b;
+        font-weight: 700;
+        text-align: right;
+      }
+      .email-footer {
+        background-color: #f8fafc;
+        padding: 18px 28px;
+        border-top: 1px solid #e2e8f0;
+        text-align: center;
+        font-size: 12px;
+        color: #94a3b8;
+      }
+      @media only screen and (max-width: 640px) {
+        .email-wrapper {
+          padding: 8px 4px !important;
+        }
+        .email-card {
+          border-radius: 8px !important;
+        }
+        .email-header,
+        .email-body,
+        .email-footer {
+          padding: 14px 10px !important;
+        }
+        .table-responsive {
+          display: block !important;
+          width: 100% !important;
+          max-width: 100% !important;
+          overflow-x: auto !important;
+          -webkit-overflow-scrolling: touch !important;
+          border-radius: 6px !important;
+        }
+        .report-table {
+          min-width: 540px !important;
+          width: 100% !important;
+          font-size: 12.5px !important;
+        }
+        .report-table th {
+          white-space: normal !important;
+          line-height: 1.3 !important;
+          padding: 7px 5px !important;
+          font-size: 11.5px !important;
+        }
+        .report-table td {
+          padding: 6px 5px !important;
+          font-size: 12px !important;
+        }
+        .summary-box {
+          padding: 14px !important;
+        }
+        .summary-cell-label,
+        .summary-cell-value {
+          font-size: 13.5px !important;
+        }
+        .email-body p {
+          font-size: 14.5px !important;
+          line-height: 1.55 !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="email-wrapper">
+      <div class="email-card">
+
+        <div class="email-header">
+          <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
+            <tr>
+              <td>
+                <div style="font-size: 18px; font-weight: 700; letter-spacing: -0.02em;"><?= appName ?></div>
+                <div style="font-size: 12px; color: #c7d2fe; margin-top: 2px;">Monthly Consolidated Financial Report</div>
+              </td>
+              <td align="right" style="vertical-align: middle;">
+                <span style="display: inline-block; padding: 4px 10px; background: rgba(255, 255, 255, 0.15); border-radius: 20px; font-size: 12px; font-weight: 600; text-transform: uppercase;">
+                  <?= monthName ?>
+                </span>
+              </td>
+            </tr>
+          </table>
+        </div>
+
+        <div class="email-body">
+          <p style="margin-top: 0; font-size: 14px; color: #334155; line-height: 1.5;">
+            Hello,<br><br>Please find below the consolidated financial and interest report for the month of <strong><?= monthName ?></strong>.
+          </p>
+
+          <div>
+            <? ownerDataArr.forEach(ownerData => { ?>
+              <div style="margin-top: 24px; padding-bottom: 6px; border-bottom: 2px solid #6366f1;">
+                <h3 style="margin: 0; font-size: 15px; font-weight: 700; color: #1e1b4b; text-transform: uppercase; letter-spacing: 0.5px;">
+                  <?= ownerData.owner.toUpperCase() ?>
+                </h3>
+              </div>
+
+              <? if(ownerData.monthData.interest.length > 0) { ?>
+                <div class="table-responsive" style="width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box;">
+                <table class="report-table" role="presentation">
+                  <thead>
+                    <tr>
+                      <th style="text-align: left;">Name</th>
+                      <th>Date</th>
+                      <th>Principal</th>
+                      <th>Int %</th>
+                      <th>Actual Int</th>
+                      <th>Prev Bal</th>
+                      <th>Received</th>
+                      <th>Chit Month</th>
+                      <th>Chit Type</th>
+                      <th>Chit Amt</th>
+                      <th>Cur Bal</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <? ownerData.monthData.interest.forEach(cell => { ?>
+                      <tr>
+                        <td class="td-name"><?= cell.name ?></td>
+                        <td><?= cell.transactiondate ?></td>
+                        <td><?= cell.principle ?></td>
+                        <td><?= cell.interest ?></td>
+                        <td><?= cell.actualinterestamount ?></td>
+                        <td><?= cell.previousmonthbalance ?></td>
+                        <td><?= cell.interestamountreceived ?></td>
+                        <td class="td-chit"><?= cell.chitmonth ?></td>
+                        <td class="td-chit"><?= cell.chittype ?></td>
+                        <td class="td-chit"><?= cell.chitamount ?></td>
+                        <? if(cell.currentbalance > 0) { ?>
+                          <td class="badge-due"><?= cell.currentbalance ?></td>
+                        <? } else if(cell.currentbalance == 0) { ?>
+                          <td class="badge-cleared"><?= cell.currentbalance ?></td>
+                        <? } else { ?>
+                          <td class="badge-advance"><?= cell.currentbalance ?></td>
+                        <? } ?>
+                      </tr>
+                    <? }); ?>
+
+                    <tr class="total-row">
+                      <td colspan="2" style="text-align: left;">Owner Total</td>
+                      <td><?= ownerData.monthData.totalPrinciple.toLocaleString('en-IN') ?></td>
+                      <td></td>
+                      <td><?= ownerData.monthData.totalActualInterestAmount.toLocaleString('en-IN') ?></td>
+                      <td><?= ownerData.monthData.totalPreviousMonthBalance.toLocaleString('en-IN') ?></td>
+                      <td><?= ownerData.monthData.totalInterestAmountReceived.toLocaleString('en-IN') ?></td>
+                      <td></td>
+                      <td class="td-chit"><?= ownerData.monthData.totalChitType.toLocaleString('en-IN') ?></td>
+                      <td class="td-chit"><?= ownerData.monthData.totalChitAmount.toLocaleString('en-IN') ?></td>
+                      <? if(ownerData.monthData.totalInterestCurrentBalance === "" || ownerData.monthData.totalInterestCurrentBalance === undefined) { ?>
+                        <td></td>
+                      <? } else if(ownerData.monthData.totalInterestCurrentBalance > 0) { ?>
+                        <td class="badge-due"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                      <? } else if(ownerData.monthData.totalInterestCurrentBalance == 0) { ?>
+                        <td class="badge-cleared"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                      <? } else { ?>
+                        <td class="badge-advance"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                      <? } ?>
+                    </tr>
+
+                    <tr class="pocket-row">
+                      <td colspan="6" style="text-align: left; padding-left: 10px;">Amount paid for chit from our pocket:</td>
+                      <td colspan="5" style="text-align: right; padding-right: 12px; font-weight: 700;">
+                        <?= Number(ownerData.monthData.totalChitAmountPaid).toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                </div>
+              <? } else { ?>
+                <p style="text-align: center; padding: 18px 0; color: #94a3b8; font-style: italic;">-- No transaction records for this owner --</p>
+              <? } ?>
+            <? }); ?>
+          </div>
+
+          <div class="summary-box">
+            <div style="font-size: 14px; font-weight: 700; color: #1e1b4b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px;">
+              Overall Month Summary (<?= monthName ?>)
+            </div>
+            <div class="summary-grid">
+              <div class="summary-row">
+                <span class="summary-cell-label">Total Principal:</span>
+                <span class="summary-cell-value"><?= totalPrinciple.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
+              </div>
+              <div class="summary-row">
+                <span class="summary-cell-label">Total Actual Interest Amount:</span>
+                <span class="summary-cell-value"><?= totalActualInterestAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
+              </div>
+              <div class="summary-row">
+                <span class="summary-cell-label">Total Previous Month Balance:</span>
+                <span class="summary-cell-value"><?= totalPreviousMonthBalance.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
+              </div>
+              <div class="summary-row">
+                <span class="summary-cell-label">Total Interest Amount Received:</span>
+                <span class="summary-cell-value"><?= totalInterestAmountReceived.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
+              </div>
+              <div class="summary-row">
+                <span class="summary-cell-label">Total Chit Value / Type:</span>
+                <span class="summary-cell-value"><?= totalChitType.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
+              </div>
+              <div class="summary-row">
+                <span class="summary-cell-label">Total Chit Amount:</span>
+                <span class="summary-cell-value"><?= totalChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
+              </div>
+              <div class="summary-row">
+                <span class="summary-cell-label">Total Current Balance:</span>
+                <span class="summary-cell-value"><?= totalInterestCurrentBalance.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
+              </div>
+              <div class="summary-row" style="border-top: 1.5px dashed #cbd5e1;">
+                <span class="summary-cell-label" style="font-weight: 700; color: #1e1b4b; padding-top: 8px;">Total amount paid for chit from our pocket:</span>
+                <span class="summary-cell-value" style="font-size: 15px; color: #4338ca; padding-top: 8px;"><?= totalChitAmountPaid.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
+              </div>
+            </div>
+          </div>
+
+          <p style="margin-bottom: 0; font-size: 14px; color: #64748b; line-height: 1.5;">
+            <strong>Thanks,<br>Team <?= appName ?></strong>
+          </p>
+        </div>
+
+        <div class="email-footer">
+          <p style="margin: 0 0 4px; font-weight: 600; color: #64748b;">
+            🔒 Verified Secure Report &bull; <?= appName ?>
+          </p>
+          <p style="margin: 0;">
+            Report generated as of <?= dateAndTime ?>
+          </p>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
