@@ -1572,7 +1572,7 @@ backendServices.processSingleAsyncNotificationTask = function processSingleAsync
       } else {
         return backendServices.sendMail(task.subject, task.toEmail, task.bodyHtml, attachment, task.ccEmail || null, task.bccEmail !== undefined ? task.bccEmail : false, task.replyToEmail || null, task.options || undefined);
       }
-    } catch (mErr) {}
+    } catch (mErr) { return false; }
   } else if (task.type === "refreshChitOverview") {
     try {
       backendServices.refreshChitOverview();
@@ -2861,7 +2861,6 @@ backendServices.createMissingMobileTaskAsync = function createMissingMobileTaskA
   const sheetName = String(task?.sheetName || "").trim();
   if (!sheetName) return false;
   const ownerRaw = String(task?.owner || "").trim();
-  const createdBy = String(task?.createdBy || "System").trim() || "System";
   const activeUsers = new Set(backendServices.getAllActiveUserEmails());
   const allMgrs = backendServices.getAllActiveManagerEmails();
   const resolved = backendServices.resolveTaskAssigneesForUser(ownerRaw);
@@ -2876,7 +2875,7 @@ backendServices.createMissingMobileTaskAsync = function createMissingMobileTaskA
   const dedupeToken = desc.toLowerCase();
   let createdCount = 0;
   uniqueTargets.forEach((assignee) => {
-    if (backendServices.createSystemTask(assignee, desc, dueStr, createdBy, dedupeToken, true, { requireActiveRecipients: true })) {
+    if (backendServices.createSystemTask(assignee, desc, dueStr, "System", dedupeToken, true, { requireActiveRecipients: true })) {
       createdCount++;
     }
   });

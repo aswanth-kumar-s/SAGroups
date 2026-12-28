@@ -541,7 +541,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                     }
                     else if (method === "getTasks") success?.(JSON.stringify([
                         { taskId: "task-1", description: "Delegated example", createdBy: "Owner (owner@example.test)", assignee: "other@example.test", status: "Open" },
-                        { taskId: "task-2", description: "Incoming example", createdBy: "other@example.test", assignee: "OWNER@EXAMPLE.TEST", status: "Open" }
+                        { taskId: "task-2", description: "Incoming example", createdBy: "other@example.test", assignee: "OWNER@EXAMPLE.TEST", status: "Open", dueDate: "2000-01-01" }
                     ]));
                     else if (method === "getUsers") success?.(JSON.stringify([
                         ["Name", "Email", "Status", "Role", "Managers", "Current Access", "New Access Requested"],
@@ -889,8 +889,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             await Promise.resolve();
             const taskModal = document.getElementById("modal-body");
             const taskIncoming = taskModal.textContent.includes("Incoming example") && !taskModal.textContent.includes("Delegated example");
-            taskModal.querySelector('[data-filter-value="BY_ME"]')?.click();
-            const taskDelegated = taskIncoming && taskModal.textContent.includes("Delegated example") && !taskModal.textContent.includes("Incoming example");
+            const taskMineOnly = taskIncoming && !taskModal.querySelector("[data-task-filter]");
             closePopup();
             AUTH_SESSION_TOKEN = "synthetic-signed-in-session";
             window.currentActiveTabId = "tasks";
@@ -1208,7 +1207,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 ["The Previous Month Balance formula and edit icons share the same dimensions", balanceIconsMatch],
                 ["Previous Month Balance uses the shared formula color and restores the balance" + (formulaRestored ? "" :
                     " (" + [initialFormula, manualSelection, balanceInput.disabled, balanceInput.value, inactiveFormulaColor, headingColor].join(", ") + ")"), formulaRestored],
-                ["Home task summary shows delegated work under Assigned by Me", taskDelegated],
+                ["Home task summary shows assigned work without filters", taskMineOnly],
                 ["Tasks list recognizes delegated work with a named creator address", delegatedInTasks],
                 ["Users table distinguishes access requests from account approvals", approvalLabels],
                 ["Users table reserves width for both access columns", accessColumnsWide],
@@ -1252,7 +1251,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
 
 function buildSessionFixture() {
     const exercise = `<script>
-      document.addEventListener("DOMContentLoaded", () => setTimeout(() => {
+      document.addEventListener("DOMContentLoaded", () => setTimeout(async () => {
         const results = [];
         const report = document.createElement("pre");
         report.id = "results";
@@ -1321,7 +1320,23 @@ function buildSessionFixture() {
           window.nonAuctionRawData = rows;
           showNonAuctionChitOverview(null, true);
           results.push(["Non-Auction Chit Overview first column centered", centered("non-auction-overview-table")]);
-          LAST_DASHBOARD_DATA = { interestCollectedSheets: [300, -300].map((amount, i) => ({
+          const modalBody = document.querySelector("#modal .modal-body");
+          for (const kind of ["OPEN", "OVERDUE"]) {
+            showTasksSummaryModal(kind);
+            await Promise.resolve();
+            results.push([kind + " shows only my tasks without filters", modalBody.textContent.includes("Incoming example") && !modalBody.textContent.includes("Delegated example") && !modalBody.querySelector("[data-task-filter]")]);
+          }
+          APP_USER_DATA[10] = "Finance;Plan My Day";
+          showDashboard(true);
+          await Promise.resolve();
+          applyHomeDashboardTiles({chitDueCount:8, totalChitDueAmount:999, totalChitPaidAmount:1234});
+          results.push(["due count and paid total", document.querySelector("#card-chit-due")?.textContent.trim() === "8" && document.querySelector("#card-chit-paid")?.textContent.includes("1,234")]);
+          LAST_DASHBOARD_DATA = {chitDueSheets:[{owner:"Owner",sheetName:"Due",chitTerm:1,chitValue:50000}],chitPaidSheets:[{owner:"Owner",sheetName:"Paid",amount:1234}]};
+          showChitDueModal();
+          results.push(["due detail omits amount", modalBody.textContent.includes("Due") && !modalBody.textContent.includes("50,000")]);
+          showChitDueModal(true);
+          results.push(["paid detail includes amount", modalBody.textContent.includes("1,234")]);
+          LAST_DASHBOARD_DATA = { interestCollectedSheets: [300, -300, 0].map((amount, i) => ({
             owner: "Owner", sheetName: "Party " + i, rowData: ["", "", 10000, 2, 200, 0, amount, 1, 50000, 1000, 0]
           })) };
           showInterestCollectedModal();

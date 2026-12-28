@@ -7765,14 +7765,6 @@
           color: var(--text-muted);
         }
         .sf-access-daily-rate { color: var(--text-muted); margin: 0 0 6px; }
-        .task-summary-filters, .task-summary-filter-group {
-          display: flex;
-          align-items: center;
-          flex-wrap: wrap;
-          gap: 8px;
-        }
-        .task-summary-filters { margin-block-end: 14px; }
-        .task-summary-filter-group > span { color: var(--text-muted); font-weight: 600; }
         :is(.auth-form-heading h2, .popup-sub-header, .modal-header h2,
             .section-header-title, .profile-section > legend, table th, .access-heading) {
           text-transform: uppercase !important;
@@ -8027,6 +8019,9 @@
         .navbar .brand-crest [hidden] { display: none !important; }
         #navbar-brand-title, #navbar-brand-title .app-name-display {
           font-size: clamp(17px, 2.2vw, 20px) !important;
+        }
+        :root[data-theme] body .dashboard-card:has(#card-chit-paid) .card-icon-wrap {
+          box-shadow: 0 0 14px 2px var(--card-accent-glow) !important;
         }
         :root[data-theme="dark"] body .dashboard-card::before { opacity: .5; }
         :root[data-theme="dark"] body .dashboard-card .card-icon-wrap {
@@ -11689,13 +11684,11 @@
               setVal('card-active-chits', String(d.activeChitCount || 0));
               cacheTile("activeChits", { activeChitCount: Number(d.activeChitCount) || 0 });
           }
-          if (d.chitDueCount !== undefined || d.totalChitDueAmount !== undefined) {
+          if (d.chitDueCount !== undefined || d.totalChitPaidAmount !== undefined) {
               const cCount = Number(d.chitDueCount) || 0;
-              const cAmt = Number(d.totalChitDueAmount) || 0;
-              const dueDisplay = cAmt !== 0 ? `${fmt(cAmt)} (${cCount})` : String(cCount);
-              const dueColor = (cCount > 0 || cAmt !== 0) ? '#ec4899' : '#ffffff';
-              setVal('card-chit-due', dueDisplay, dueColor);
-              cacheTile("chitDue", { chitDueCount: cCount, totalChitDueAmount: cAmt });
+              setVal('card-chit-due', String(cCount), cCount > 0 ? '#ec4899' : 'var(--text-heading)');
+              setVal('card-chit-paid', fmt(d.totalChitPaidAmount || 0));
+              cacheTile("chitDue", { chitDueCount: cCount, totalChitPaidAmount: Number(d.totalChitPaidAmount) || 0 });
           }
           if (d.chitsEndingSooner !== undefined || d.chitsEndingThisYear !== undefined) {
               setVal('card-chits-ending', String(d.chitsEndingSooner !== undefined ? d.chitsEndingSooner : (d.chitsEndingThisYear || 0)));
@@ -16939,6 +16932,7 @@
                   <div class="dashboard-grid">
                       ${makeCard('card-active-chits', 'Active Chits', 'all_inclusive', '#8b5cf6', 'rgba(139, 92, 246, 0.22)', true, 'showActiveChitsSummaryModal()')}
                       ${makeCard('card-chit-due', 'Chit Due', 'payments', '#ec4899', 'rgba(236, 72, 153, 0.22)', true, 'showChitDueModal()')}
+                      ${makeCard('card-chit-paid', "This Month's Chit Amount Paid", 'paid', '#65a30d', 'rgba(132, 204, 22, 0.31)', true, 'showChitDueModal(true)')}
                       ${makeCard('card-chits-ending', 'Chits Ending Sooner', 'event_available', '#d97706', 'rgba(217, 119, 6, 0.22)', true, 'showChitsEndingThisYearModal()')}
                       ${makeActionCard('Chits Summary', 'assessment', '#0d9488', 'rgba(13, 148, 136, 0.24)', 'showChitsSummaryModal()')}
                       ${makeActionCard('Non-Auction Chits', 'account_balance_wallet', '#c026d3', 'rgba(192, 38, 211, 0.22)', 'showNonAuctionChitOverview()')}
@@ -17173,11 +17167,9 @@
 
               loadHomeTileAsync("chitDue", "getHomeChitDueTile", (d) => {
                   const cCount = Number(d.chitDueCount) || 0;
-                  const cAmt = Number(d.totalChitDueAmount) || 0;
-                  const dueDisplay = cAmt !== 0 ? `${fmt(cAmt)} (${cCount})` : String(cCount);
-                  const dueColor = (cCount > 0 || cAmt !== 0) ? '#ec4899' : '#ffffff';
-                  setVal('card-chit-due', dueDisplay, dueColor);
-              }, ['card-chit-due']);
+                  setVal('card-chit-due', String(cCount), cCount > 0 ? '#ec4899' : 'var(--text-heading)');
+                  setVal('card-chit-paid', fmt(d.totalChitPaidAmount || 0));
+              }, ['card-chit-due', 'card-chit-paid']);
 
               loadHomeTileAsync("chitsEnding", "getHomeChitsEndingTile", (d) => {
                   setVal('card-chits-ending', String(d.chitsEndingSooner !== undefined ? d.chitsEndingSooner : (d.chitsEndingThisYear || 0)));
@@ -18845,29 +18837,8 @@
           }).getSheetData("gold", getAuthToken());
       }
 
-      // Builds filter pill HTML markup for delegation, creator, and priority in the Tasks modal.
-      function getTasksModalFilterToolbarHtml(delegation, status, priority) {
-          const groups = [
-              ["status", "Status", status, [["ALL", "All"], ["OPEN", "Open"], ["OVERDUE", "Overdue"], ["CLOSED", "Closed"]]],
-              ["priority", "Priority", priority, [["ALL", "All"], ["HIGH", "High"], ["NORMAL", "Normal"]]],
-              ["delegation", "Assignment", delegation, [["ALL", "All"], ["MINE", "Assigned to Me"], ["BY_ME", "Assigned by Me"]]]
-          ];
-          return '<div class="task-summary-filters">' + groups.map(([key, label, selected, options]) =>
-              '<div class="task-summary-filter-group" role="group" aria-label="' + label + '">' +
-              '<span>' + label + '</span>' + options.map(([value, text]) =>
-                  '<button type="button" class="tasks-filter-btn' + (selected === value ? ' is-active' : '') +
-                  '" data-task-filter="' + key + '" data-filter-value="' + value + '" aria-pressed="' +
-                  (selected === value) + '">' + text + '</button>').join("") + '</div>'
-          ).join("") + '</div>';
-      }
-
-      // Fetches tasks and renders filtered task cards inside the summary modal.
       function showTasksSummaryModal(filterType = "OPEN") {
           const modalToken = window.activeModalToken = (window.activeModalToken || 0) + 1;
-          CURRENT_TASKS_FILTER = filterType || "OPEN";
-          CURRENT_TASKS_CREATOR = null;
-          if (typeof CURRENT_TASKS_PRIORITY !== "undefined") CURRENT_TASKS_PRIORITY = "ALL";
-          if (typeof CURRENT_TASKS_DELEGATION !== "undefined") CURRENT_TASKS_DELEGATION = "ALL";
           const modal = document.getElementById("modal");
           const modalContent = modal.querySelector(".modal-content");
           if (modalContent) modalContent.classList.add("modal-wide");
@@ -18897,7 +18868,7 @@
 
           const userEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim() : "";
           const myEmail = extractCleanEmailClient(userEmail);
-          const todayStr = new Date().toISOString().split("T")[0];
+          const todayStr = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
 
           google.script.run.withSuccessHandler((result) => {
               if (modalToken !== window.activeModalToken) return;
@@ -18908,119 +18879,84 @@
                   allTasks = [];
               }
 
-              let activeModalStatus = isOverdue ? "OVERDUE" : (filterType || "OPEN");
-              let activeModalPriority = "ALL";
-              let activeModalDelegation = "MINE";
+              const filtered = (Array.isArray(allTasks) ? allTasks : []).filter(t =>
+                  matchesTaskDelegation(t, myEmail, "MINE") && isOpenTask(t) &&
+                  (!isOverdue || (t.dueDate && t.dueDate < todayStr))
+              );
+              if (filtered.length === 0) {
+                  modalBody.innerHTML = `
+                      <div style="margin: 0 auto; padding: 48px 24px; text-align: center;">
+                          <div style="width: 56px; height: 56px; border-radius: 50%; background: rgba(99, 102, 241, 0.12); display: inline-flex; align-items: center; justify-content: center; margin-bottom: 12px;">
+                              <i class="material-icons" style="--component-font-size: 28px; color: var(--accent-text);">task_alt</i>
+                          </div>
+                          <p style="margin: 0; color: var(--text-muted);">No ${isOverdue ? "overdue" : "open"} tasks assigned to you.</p>
+                      </div>`;
+                  return;
+              }
 
-              const renderTasks = () => {
-                  const toolbar = getTasksModalFilterToolbarHtml(activeModalDelegation, activeModalStatus, activeModalPriority);
-                  const bindFilters = () => {
-                      modalBody.querySelectorAll("[data-task-filter]").forEach(button => {
-                          button.onclick = () => {
-                              const { taskFilter, filterValue } = button.dataset;
-                              if (taskFilter === "delegation") activeModalDelegation = filterValue;
-                              if (taskFilter === "status") activeModalStatus = filterValue;
-                              if (taskFilter === "priority") activeModalPriority = filterValue;
-                              renderTasks();
-                          };
-                      });
-                  };
-                  const filtered = (Array.isArray(allTasks) ? allTasks : []).filter(t => {
-                      if (!matchesTaskDelegation(t, myEmail, activeModalDelegation)) return false;
-                      const status = String(t.status || "").toLowerCase();
-                      if (activeModalStatus === "OPEN") {
-                          if (!isOpenTask(t)) return false;
-                      } else if (activeModalStatus === "OVERDUE") {
-                          if (!isOpenTask(t) || !t.dueDate || t.dueDate >= todayStr) return false;
-                      } else if (activeModalStatus === "CLOSED") {
-                          if (status !== "closed") return false;
-                      }
-                      if (activeModalPriority === "HIGH") {
-                          if (String(t.priority || "").trim().toLowerCase() !== "high") return false;
-                      } else if (activeModalPriority === "NORMAL") {
-                          if (String(t.priority || "").trim().toLowerCase() === "high") return false;
-                      }
-                      return true;
-                  });
+              let rowsHtml = filtered.map(t => {
+                  const isHigh = String(t.priority || "").toLowerCase() === "high";
+                  const priBg = isHigh ? "rgba(239, 68, 68, 0.15)" : "rgba(6, 182, 212, 0.15)";
+                  const priColor = isHigh ? "#ef4444" : "#06b6d4";
+                  const isTaskOverdue = t.dueDate && t.dueDate < todayStr;
 
-                  if (filtered.length === 0) {
-                      modalBody.innerHTML = toolbar + `
-                          <div style="margin: 0 auto; padding: 48px 24px; text-align: center;">
-                              <div style="width: 56px; height: 56px; border-radius: 50%; background: rgba(99, 102, 241, 0.12); display: inline-flex; align-items: center; justify-content: center; margin-bottom: 12px;">
-                                  <i class="material-icons" style="--component-font-size: 28px; color: var(--accent-text);">task_alt</i>
-                              </div>
-                              <p style="margin: 0; color: var(--text-muted);">No tasks match the selected filters.</p>
-                          </div>`;
-                      bindFilters();
-                      return;
-                  }
+                  const assigneeName = escapeHtml(t.assigneeName || getUserDisplayName(t.assignee));
+                  const creatorName = escapeHtml(t.createdByName || getUserDisplayName(t.createdBy));
 
-                  let rowsHtml = filtered.map(t => {
-                      const isHigh = String(t.priority || "").toLowerCase() === "high";
-                      const priBg = isHigh ? "rgba(239, 68, 68, 0.15)" : "rgba(6, 182, 212, 0.15)";
-                      const priColor = isHigh ? "#ef4444" : "#06b6d4";
-                      const isTaskOverdue = t.dueDate && t.dueDate < todayStr;
+                  return `
+                  <tr>
+                      <td style="text-align: center;">
+                          <span style="display: inline-block; --component-font-size: 11.5px; font-weight: 800; background: transparent !important; color: ${priColor};">
+                              ${isHigh ? 'High' : 'Normal'}
+                          </span>
+                      </td>
+                      <td style="font-weight: 600; color: var(--text-heading);">
+                          ${escapeHtml(t.description || "")}
+                      </td>
+                      <td style="text-align: center; --component-font-size: 12.5px; ${isTaskOverdue ? 'color: #ef4444; font-weight: 800;' : ''}">
+                          ${escapeHtml(t.dueDate || "")} ${isTaskOverdue ? '<span style="--component-font-size: 9.5px; padding: 2px 4px; border-radius: 6px; background: rgba(239, 68, 68, 0.15); margin-left: 3px;">OVERDUE</span>' : ''}
+                      </td>
+                      <td style="text-align: center; --component-font-size: 12px; font-weight: 500;">
+                          ${assigneeName}
+                      </td>
+                      <td style="text-align: left; --component-font-size: 12px;">
+                          ${creatorName}
+                      </td>
+                      <td class="action-col" style="text-align: center; white-space: nowrap !important; min-width: 140px;">
+                          ${(() => {
+                              const isAssigneeModalTask = extractCleanEmailClient(t.assignee) === extractCleanEmailClient(myEmail);
+                              const isCreatorModalTask = extractCleanEmailClient(t.createdBy) === extractCleanEmailClient(myEmail);
+                              const isClosedModalTask = String(t.status || "").trim().toLowerCase() === "closed";
+                              const isHeldModalTask = String(t.status || "").trim().toLowerCase() === "hold";
+                              const canToggleModalTask = isClosedModalTask ? isCreatorModalTask : (isAssigneeModalTask && !isHeldModalTask);
+                              if (!canToggleModalTask) return '<span style="--component-font-size: 11px; color: var(--text-muted);">-</span>';
+                              return `
+                              <button type="button" class="action-btn" style="white-space: nowrap !important; flex-shrink: 0; padding: 4px 10px; --component-font-size: 11px; height: 26px; border-radius: 7.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; ${isClosedModalTask ? 'background: #d97706 !important; color: #ffffff !important; border: 1px solid #b45309 !important;' : 'background: #059669 !important; color: #ffffff !important; border: 1px solid #047857 !important;'} cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,0.15);" onclick="toggleTaskStatus('${t.taskId}', '${t.status}'); closePopup(); showTasksSummaryModal('${filterType}');" title="${isClosedModalTask ? 'Reopen task' : 'Mark closed'}">
+                              <i class="material-icons" style="--component-font-size: 13px; color: #fff;">${isClosedModalTask ? 'undo' : 'check_circle'}</i> ${isClosedModalTask ? 'Reopen' : 'Mark Closed'}
+                          </button>`;
+                          })()}
+                      </td>
+                  </tr>`;
+              }).join("");
 
-                      const assigneeName = escapeHtml(t.assigneeName || getUserDisplayName(t.assignee));
-                      const creatorName = escapeHtml(t.createdByName || getUserDisplayName(t.createdBy));
+              modalBody.innerHTML = `
+              <div class="table-wrapper" style="margin: 0; width: 100%; max-height: 65vh; overflow-y: auto;">
+                  <table>
+                      <thead>
+                          <tr>
+                              <th style="width: 85px; text-align: center;">Priority</th>
+                              <th style="min-width: 220px;">Description</th>
+                              <th style="width: 120px; text-align: center;">Due Date</th>
+                              <th style="width: 120px; text-align: center;">Assignee</th>
+                              <th style="width: 120px; text-align: center;">Assigned By</th>
+                              <th style="min-width: 140px; text-align: center; white-space: nowrap !important;">Action</th>
+                          </tr>
+                      </thead>
+                      <tbody>${rowsHtml}</tbody>
+                  </table>
+              </div>`;
+              applyTablePagination(modalBody.querySelector(".table-wrapper"), "homeTasksModal", 10);
 
-                      return `
-                      <tr>
-                          <td style="text-align: center;">
-                              <span style="display: inline-block; --component-font-size: 11.5px; font-weight: 800; background: transparent !important; color: ${priColor};">
-                                  ${isHigh ? 'High' : 'Normal'}
-                              </span>
-                          </td>
-                          <td style="font-weight: 600; color: var(--text-heading);">
-                              ${escapeHtml(t.description || "")}
-                          </td>
-                          <td style="text-align: center; --component-font-size: 12.5px; ${isTaskOverdue ? 'color: #ef4444; font-weight: 800;' : ''}">
-                              ${escapeHtml(t.dueDate || "")} ${isTaskOverdue ? '<span style="--component-font-size: 9.5px; padding: 2px 4px; border-radius: 6px; background: rgba(239, 68, 68, 0.15); margin-left: 3px;">OVERDUE</span>' : ''}
-                          </td>
-                          <td style="text-align: center; --component-font-size: 12px; font-weight: 500;">
-                              ${assigneeName}
-                          </td>
-                          <td style="text-align: left; --component-font-size: 12px;">
-                              ${creatorName}
-                          </td>
-                          <td class="action-col" style="text-align: center; white-space: nowrap !important; min-width: 140px;">
-                              ${(() => {
-                                  const isAssigneeModalTask = extractCleanEmailClient(t.assignee) === extractCleanEmailClient(myEmail);
-                                  const isCreatorModalTask = extractCleanEmailClient(t.createdBy) === extractCleanEmailClient(myEmail);
-                                  const isClosedModalTask = String(t.status || "").trim().toLowerCase() === "closed";
-                                  const isHeldModalTask = String(t.status || "").trim().toLowerCase() === "hold";
-                                  const canToggleModalTask = isClosedModalTask ? isCreatorModalTask : (isAssigneeModalTask && !isHeldModalTask);
-                                  if (!canToggleModalTask) return '<span style="--component-font-size: 11px; color: var(--text-muted);">-</span>';
-                                  return `
-                                  <button type="button" class="action-btn" style="white-space: nowrap !important; flex-shrink: 0; padding: 4px 10px; --component-font-size: 11px; height: 26px; border-radius: 7.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; ${isClosedModalTask ? 'background: #d97706 !important; color: #ffffff !important; border: 1px solid #b45309 !important;' : 'background: #059669 !important; color: #ffffff !important; border: 1px solid #047857 !important;'} cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,0.15);" onclick="toggleTaskStatus('${t.taskId}', '${t.status}'); closePopup(); showTasksSummaryModal('${filterType}');" title="${isClosedModalTask ? 'Reopen task' : 'Mark closed'}">
-                                  <i class="material-icons" style="--component-font-size: 13px; color: #fff;">${isClosedModalTask ? 'undo' : 'check_circle'}</i> ${isClosedModalTask ? 'Reopen' : 'Mark Closed'}
-                              </button>`;
-                              })()}
-                          </td>
-                      </tr>`;
-                  }).join("");
-
-                  modalBody.innerHTML = toolbar + `
-                  <div class="table-wrapper" style="margin: 0; width: 100%; max-height: 65vh; overflow-y: auto;">
-                      <table>
-                          <thead>
-                              <tr>
-                                  <th style="width: 85px; text-align: center;">Priority</th>
-                                  <th style="min-width: 220px;">Description</th>
-                                  <th style="width: 120px; text-align: center;">Due Date</th>
-                                  <th style="width: 120px; text-align: center;">Assignee</th>
-                                  <th style="width: 120px; text-align: center;">Assigned By</th>
-                                  <th style="min-width: 140px; text-align: center; white-space: nowrap !important;">Action</th>
-                              </tr>
-                          </thead>
-                          <tbody>${rowsHtml}</tbody>
-                      </table>
-                  </div>`;
-                  applyTablePagination(modalBody.querySelector(".table-wrapper"), "homeTasksModal", 10);
-                  bindFilters();
-              };
-
-              renderTasks();
           }).withFailureHandler((err) => {
               if (modalToken !== window.activeModalToken) return;
               modalBody.innerHTML = `<div style="text-align: center; padding: 30px; color: var(--danger-text); font-weight: 600;">Failed to load tasks: ${escapeHtml(err.message || err)}</div>`;
@@ -19214,19 +19150,21 @@
       }
 
       // Displays current-month Chit Due accounts grouped by owner with only chit-related fields.
-      function showChitDueModal() {
+      function showChitDueModal(paid = false) {
+          const listKey = paid ? "chitPaidSheets" : "chitDueSheets";
+          const label = paid ? "This Month's Chit Amount Paid" : "Chit Due";
           const modal = document.getElementById("modal");
           const modalContent = modal.querySelector(".modal-content");
           if (modalContent) modalContent.classList.add("modal-wide");
 
           const titleEl = modal.querySelector(".modal-header h2");
-          if (titleEl) titleEl.innerHTML = "Chit Due";
+          if (titleEl) titleEl.textContent = label;
 
           const modalBody = modal.querySelector(".modal-body");
           modalBody.innerHTML = `
               <div class="modal-loader-inline">
                   <div class="section-spinner"></div>
-                  <span style="font-weight:600; --component-font-size:12px; letter-spacing:0.02em;">Loading chit due accounts...</span>
+                  <span style="font-weight:600; --component-font-size:12px; letter-spacing:0.02em;">Loading chit accounts...</span>
               </div>`;
 
           const footer = modal.querySelector(".modal-footer");
@@ -19240,23 +19178,24 @@
           requestAnimationFrame(centerPinToggles);
 
           const renderChitDue = (data) => {
-              const dueList = (data && Array.isArray(data.chitDueSheets)) ? data.chitDueSheets : [];
-              if (dueList.length === 0) {
-                  modalBody.innerHTML = "<div style='text-align:center; padding: 40px; color: var(--success-text); font-weight:700;'>🎉 No chit due for this month! All chit installments are up to date.</div>";
+              const chitList = (data && Array.isArray(data[listKey])) ? data[listKey] : [];
+              if (chitList.length === 0) {
+                  modalBody.textContent = paid ? "No chit payments recorded this month." : "No chits due this month.";
                   return;
               }
 
               const grouped = {};
-              dueList.forEach(item => {
+              chitList.forEach(item => {
                   const owner = (item && item.owner) ? String(item.owner).toUpperCase() : "UNKNOWN";
                   if (!grouped[owner]) grouped[owner] = [];
                   grouped[owner].push(item);
               });
 
-              const headers = ["Organiser", "Chit Type", "Chit Term", "Chit Value"];
+              const headers = ["Organiser", "Chit Type", "Chit Term"];
+              if (paid) headers.push("Amount Paid");
               modalBody.innerHTML = "";
 
-              let grandTotalChitValue = 0;
+              let grandPaidTotal = 0;
               sortOwnersLoggedInFirst(Object.keys(grouped)).forEach(owner => {
                   const ownerTitle = document.createElement("h3");
                   ownerTitle.className = "owner-table-header";
@@ -19279,11 +19218,11 @@
                   });
                   table.appendChild(headerTr);
 
-                  let ownerChitValueTotal = 0;
+                  let ownerPaidTotal = 0;
                   grouped[owner].forEach(item => {
-                      const chitVal = Number(item.chitValue) || 0;
-                      ownerChitValueTotal += chitVal;
-                      grandTotalChitValue += chitVal;
+                      const chitVal = Number(item.amount) || 0;
+                      ownerPaidTotal += chitVal;
+                      grandPaidTotal += chitVal;
                       const chitTypeLabel = item.isAuctionChit ? "Auction" : "Non-Auction";
                       const phoneVal = item.phone ? String(item.phone).trim() : "";
                       const phoneLink = phoneVal ? ` <a href="tel:${escapeHtml(phoneVal)}" title="Call ${escapeHtml(phoneVal)}" style="display:inline-flex; align-items:center; justify-content:center; vertical-align:middle; margin-left:6px; width:22px; height:22px; border-radius:50%; background:rgba(16,185,129,0.14); color:#10b981; text-decoration:none;"><i class="material-icons" style="--component-font-size:13px; color:#10b981;">call</i></a>` : "";
@@ -19293,7 +19232,7 @@
                           <td style="font-weight:700; color:var(--accent-text); font-family:var(--font-main); white-space:nowrap;">${escapeHtml(item.sheetName || "")}${phoneLink}</td>
                           <td style="font-family:var(--font-main);">${chitTypeLabel}</td>
                           <td style="text-align:center; font-family:var(--font-main);">${item.chitTerm || ""}</td>
-                          <td style="font-family:var(--font-main);">${chitVal > 0 ? chitVal.toLocaleString('en-IN', { style: 'currency', currency: 'INR' }) : ""}</td>
+                          ${paid ? `<td>${chitVal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</td>` : ""}
                       `;
                       table.appendChild(tr);
                   });
@@ -19304,7 +19243,7 @@
                   totalTr.innerHTML = `
                       <td class="subtotal-sticky-cell" style="position: sticky !important; left: 0 !important; z-index: 25 !important; background: var(--sticky-header-bg, #1a253d) !important; font-weight:800; color:var(--gold-text); font-family:var(--font-main); white-space: nowrap;">Subtotal: ${ownerCount} ${ownerCount === 1 ? 'Party' : 'Parties'}</td>
                       <td colspan="2"></td>
-                      <td style="font-weight:800; color:var(--gold-text); font-family:var(--font-main);">${ownerChitValueTotal ? ownerChitValueTotal.toLocaleString('en-IN', { style: 'currency', currency: 'INR' }) : ''}</td>
+                      ${paid ? `<td>${ownerPaidTotal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</td>` : ""}
                   `;
                   table.appendChild(totalTr);
 
@@ -19315,13 +19254,13 @@
               const summaryFooter = document.createElement("div");
               summaryFooter.style.cssText = "padding: 10px 0; background: transparent; border: none; display: flex; justify-content: space-between; align-items: center; margin-top: 10px;";
               summaryFooter.innerHTML = `
-                  <span style="font-weight:700; color:var(--text-muted); --component-font-size:13.5px;">Total Chit Due (${dueList.length} ${dueList.length === 1 ? 'Party' : 'Parties'})</span>
-                  <span style="font-weight:800; color:#ec4899; --component-font-size:15px; font-family:var(--font-main);">${grandTotalChitValue.toLocaleString('en-IN', { style: 'currency', currency: 'INR' })}</span>
+                  <span style="font-weight:700; color:var(--text-muted); --component-font-size:13.5px;">Total ${label} (${chitList.length} ${chitList.length === 1 ? 'Party' : 'Parties'})</span>
+                  ${paid ? `<strong>${grandPaidTotal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</strong>` : ""}
               `;
               modalBody.appendChild(summaryFooter);
           };
 
-          if (LAST_DASHBOARD_DATA && Array.isArray(LAST_DASHBOARD_DATA.chitDueSheets)) {
+          if (LAST_DASHBOARD_DATA && Array.isArray(LAST_DASHBOARD_DATA[listKey])) {
               renderChitDue(LAST_DASHBOARD_DATA);
           } else {
               google.script.run
@@ -26890,8 +26829,7 @@
                   const chitValAmt = cleanNum(r[8]);
                   const chitDueAmt = cleanNum(r[9]);
                   const hasChitInRow = cleanNum(r[7]) > 0 || chitValAmt > 0 || chitDueAmt > 0;
-                  const amt = hasChitInRow
-                      ? (rawAmt + chitDueAmt)
+                  const amt = hasChitInRow ? (rawAmt === 0 ? 0 : rawAmt + chitDueAmt)
                       : (item.interestAmount != null && item.interestAmount !== "" ? cleanNum(item.interestAmount) : rawAmt);
                   const expAmt = cleanNum(r[4] || item.actualInterestAmount || item.actualinterestamount);
                   grandTotalInterest += amt;
@@ -26952,8 +26890,7 @@
                       const chitDueAmt = cleanNum(r[9]);
                       const currBalAmt = cleanNum(r[10] || item.balance);
                       const hasChitInRow = cleanNum(r[7]) > 0 || chitValAmt > 0 || chitDueAmt > 0;
-                      const displayIntAmt = hasChitInRow
-                          ? (rawIntAmt + chitDueAmt)
+                      const displayIntAmt = hasChitInRow ? (rawIntAmt === 0 ? 0 : rawIntAmt + chitDueAmt)
                           : (item.interestAmount != null && item.interestAmount !== "" ? cleanNum(item.interestAmount) : rawIntAmt);
                       ownerPrincipalTotal += princAmt;
                       ownerInterestTotal += displayIntAmt;
@@ -27538,7 +27475,7 @@
           } else {
               google.script.run.withSuccessHandler((response) => {
                   document.body.classList.remove("loading");
-                  const cleanToast = (response && response.toLowerCase().includes("success")) ? "Task created successfully" : response;
+                  const cleanToast = response === "Success - Task created successfully" ? "Task created successfully" : response;
                   showToast(cleanToast);
                   if (response && response.toLowerCase().includes("success")) {
                       CURRENT_TASKS_FILTER = "ALL";

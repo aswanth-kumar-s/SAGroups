@@ -1125,7 +1125,12 @@ run("completing an assigned task copies its creator and no additional manager", 
     assert.match(context.createTask(JSON.stringify({ description: "Assigned task", assignee: "user@example.test" })), /^Success/);
     assert.match(context.updateTaskStatus(taskRows[1][0], "Closed", "user"), /^Success/);
     while (triggers.length) context.flushAsyncNotificationQueue({ triggerUid: triggers[0].getUniqueId(), authMode: clockAuth });
+    const assignment = emails.find(email => email[3].htmlBody.includes("New Task Assigned to You"));
+    assert.equal(assignment[0], "user@example.test");
+    assert.equal(assignment[3].cc, "creator@example.test");
+    assert.equal(assignment[3].replyTo, "creator@example.test");
     const closed = emails.find(email => email[3].htmlBody.includes("Task Marked as Completed"));
+    assert.equal(closed[3].replyTo, "creator@example.test");
     assert.equal(closed[0], "user@example.test");
     assert.equal(closed[3].cc, "creator@example.test");
 });
@@ -1847,6 +1852,7 @@ run("async missing-mobile task creation routes by Plan My Day access, skips inac
     while (triggers.length) context.flushAsyncNotificationQueue({ triggerUid: triggers[0].getUniqueId(), authMode: clockAuth });
 
     assert.equal(tasksData.length, 4);
+    assert(tasksData.slice(1).every(row => row[9] === 'System'));
     assert.deepEqual(
         tasksData.slice(1).map((r) => [r[1], r[2]]).sort((a, b) => a[1].localeCompare(b[1])),
         [
@@ -2389,9 +2395,33 @@ run("collected interest adds signed receipts to chit amounts only on combined ac
         return {grid: [["Owner", email], [], ...Array(12).fill(row)]};
     };
     const summary = JSON.parse(services.computeDashboardSummary(email));
-    assert.deepEqual(summary.interestCollectedSheets.map(item => item.interestAmount), [1300, 700, 1000, 300]);
-    assert.equal(summary.totalInterestCollected, 3300);
-    assert.equal(summary.byOwner.Owner.interestCollected, 3300);
+    assert.deepEqual(summary.interestCollectedSheets.map(item => item.interestAmount), [1300, 700, 0, 300]);
+    assert.equal(summary.totalChitPaidAmount, 4000);
+    assert.equal(summary.chitPaidSheets.length, 5);
+    assert.equal(summary.totalInterestCollected, 2300);
+    assert.equal(summary.byOwner.Owner.interestCollected, 2300);
+});
+
+run("QA captures direct and queued mail before transport and excludes test recipients from live mail", () => {
+    const {context, emails, triggers} = makeServer();
+    const services = context.backendServices;
+    let advanced = 0;
+    context.Gmail = {Users:{Messages:{send(){advanced++;}}}};
+    const outbox = vm.runInContext("qaOutbox = {messages: [], jobs: []}", context);
+    services.sendMail("Test", "qa.member@example.com", "Example");
+    services.sendMailAsync("Test", "qa.manager@example.com", "Example");
+    assert.equal(outbox.jobs.length, 1);
+    services.processSingleAsyncNotificationTask(outbox.jobs[0]);
+    assert.equal(outbox.messages.length, 2);
+    assert.equal(triggers.length, 0);
+    vm.runInContext("qaOutbox = null", context);
+    services.sendMail("Test", "qa.member@example.com", "Example");
+    assert.equal(advanced, 0);
+    assert.equal(emails.length, 0);
+    delete context.Gmail;
+    services.sendMail("Test", "owner@example.test", "Example", null, "qa.member@example.com");
+    assert.equal(emails.length, 1);
+    assert(!emails[0][3].cc);
 });
 
 run("scheduled zero reminders run only on the 27th and assignment only on the 28th IST", () => {
