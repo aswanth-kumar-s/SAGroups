@@ -486,7 +486,7 @@ function reportRuntimeError(source, errorMsg, actorEmail, requestDetails) {
     const appTitle = getDynamicAppTitle();
     const ts = Utilities.formatDate(new Date(), "Asia/Kolkata", "dd MMM yyyy, hh:mm:ss a");
     const body = `
-      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 20px;">
+      <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 20px;">
         <h3 style="margin-top: 0; color: #dc2626;">Runtime Error Alert - ${escapeHtml(appTitle)}</h3>
         <table style="width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 14px 0;">
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: 700; width: 32%;">Time</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(ts)}</td></tr>
@@ -1055,7 +1055,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="color-scheme" content="light dark">
   <meta name="supported-color-schemes" content="light dark">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400..700&amp;display=swap">
   <title>${titleText}</title>
   <style>
     :root {
@@ -1081,7 +1081,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
     }
   </style>
 </head>
-<body style="margin:0; padding:0; background-color:#f1f5f9; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; -webkit-font-smoothing:antialiased; color:#1e293b;">
+<body style="margin:0; padding:0; background-color:#f1f5f9; font-family: Google Sans, Segoe UI, Arial, sans-serif; -webkit-font-smoothing:antialiased; color:#1e293b;">
   <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-outer-wrap" style="background-color:#f1f5f9; padding:0;">
     <tr>
       <td align="center">
@@ -2705,8 +2705,9 @@ function doGet(e) {
     <head>
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
       <title>${escapeHtml(appTitle)} - User Approval</title>
+      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400..700&amp;display=swap">
       <style>
-        body { font-size: 12px; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; background: #0b1329; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
+        body { font-size: 12px; font-family: Google Sans, Segoe UI, Arial, sans-serif; background: #0b1329; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
         .card { background: #111e38; border: 1px solid rgba(255,255,255,0.1); border-radius: 16px; box-shadow: 0 20px 40px rgba(0,0,0,0.5); padding: 36px 28px; max-width: 480px; width: 100%; text-align: center; border-top: 5px solid ${isSuccess ? '#10b981' : '#ef4444'}; }
         h2 { margin-top: 0; font-size: 12px; font-weight: 700; color: #ffffff; }
         p { color: #94a3b8; font-size: 12px; line-height: 1.6; margin: 12px 0 20px; }
@@ -2780,7 +2781,8 @@ function doGet(e) {
   } catch (err) {
     const safeMsg = escapeHtml(err && err.message ? err.message : err);
     return HtmlService.createHtmlOutput(
-    "<div style=\"font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif;font-size: 12px;padding:30px;color:#d32f2f;background:#fff8f8;border:1px solid #ffcdd2;border-radius:8px;max-width:600px;margin:40px auto;\">" +
+    "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Google+Sans:wght@400..700&amp;display=swap\">" +
+    "<div style=\"font-family: Google Sans, Segoe UI, Arial, sans-serif;font-size: 12px;padding:30px;color:#d32f2f;background:#fff8f8;border:1px solid #ffcdd2;border-radius:8px;max-width:600px;margin:40px auto;\">" +
     "<h2>Application Initialization Error</h2>" +
     "<p><b>Message:</b> " + safeMsg + "</p>" +
     "<p style='color:#555;'>Please ensure both WebPageAndTriggerHandler.gs and WebPage.html are saved and deployed as a New Deployment.</p>" +
@@ -3905,7 +3907,7 @@ function adminSendResetPasswordEmail(targetEmail, authToken) {
   const portalUrl = getDynamicPortalUrl();
   const subject = PIN_RESET_SUBJECT;
   const body = `
-    <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto;">
+    <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto;">
       <p style="margin: 0 0 10px;">Dear <b>${escapeHtml(userName)}</b>,</p>
       <p style="margin: 0 0 12px;">Your PIN has been reset by a manager for <strong>${escapeHtml(appTitle)}</strong>.</p>
       <p style="margin: 0 0 14px;">Please sign in to the portal; you will be prompted to set a new PIN:</p>
@@ -6388,7 +6390,7 @@ function submitFeedback(rating, category, comments, authToken) {
     const ratingLabel = emojiMap[numRating] || (numRating + "/5");
 
     const feedbackMailBody = `
-      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
+      <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
         <h3 style="color: #0f172a; margin-top: 0; border-bottom: 2px solid #7953a5; padding-bottom: 8px;">New User Feedback Submitted</h3>
         <p style="font-size: 14px; margin-bottom: 8px;"><strong>Submitted By:</strong> ${escapeHtml(callerName || "User")}</p>
         <p style="font-size: 14px; margin-bottom: 8px;"><strong>Submission Time:</strong> ${nowStr}</p>
@@ -7313,7 +7315,7 @@ backendServices.sendInterestProfitMail = function sendInterestProfitMail(partyNa
     : `<span style='color: green'><b>Profit Amount: `;
     htmlBody += `${profitOrLoss}</b></span><br><br><b>Imaginary Scenarios (Daywise):</b><br>`;
 
-    htmlBody += `<table style="width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; font-size: 14px; margin-top: 10px;">
+    htmlBody += `<table style="width: 100%; border-collapse: collapse; font-family: Google Sans, Segoe UI, Arial, sans-serif; font-size: 14px; margin-top: 10px;">
       <thead><tr style="background-color: #f2f2f2;"><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Title</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Result</th></tr></thead>
       <tbody>
         <tr><td style="padding: 10px; border: 1px solid #ddd;">Total Days</td><td style="padding: 10px; border: 1px solid #ddd;">${totalDays}</td></tr>
@@ -9115,7 +9117,7 @@ function deleteFinanceSheet(sheetName, authToken) {
                 <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: #0f172a;">Complete Sheet Data</h3>
               </div>
               <div style="overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); max-width: 100%;">
-                <table style="width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; min-width: 500px;">
+                <table style="width: 100%; border-collapse: collapse; font-family: Google Sans, Segoe UI, Arial, sans-serif; min-width: 500px;">
                   <thead><tr>${headerRowHtml}</tr></thead>
                   <tbody>${bodyRowsHtml}</tbody>
                 </table>
@@ -9168,7 +9170,7 @@ function deleteFinanceSheet(sheetName, authToken) {
 
       const emailSubject = "Finance Sheet Deleted Alert";
       const emailBody = `
-        <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
+        <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 16px; border-bottom: 2px solid #ef4444; padding-bottom: 12px;">
             <h2 style="margin: 0; color: #ef4444; font-size: 18px; font-weight: 700;">Finance Sheet Deleted &bull; Complete Audit Backup</h2>
           </div>
@@ -11510,7 +11512,7 @@ backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaint
     const ts = Utilities.formatDate(now, "Asia/Kolkata", "dd MMM yyyy, hh:mm:ss a");
 
     const alertHtml = `
-      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif;">
+      <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif;">
         <div style="background: #dc2626; color: #ffffff; padding: 14px 16px; font-weight: 800; font-size: 16px; border-radius: 8px 8px 0 0;">SECURITY ALERT: Malicious Activity Detected — App Locked</div>
         <div style="padding: 14px 0; color: #1e293b; font-size: 13.5px; line-height: 1.6;">
           <p>The application has automatically entered <b>Under Maintenance</b> mode (<code>${escapeHtml(maintStr)}</code>) to block further access.</p>
@@ -12082,7 +12084,7 @@ backendServices.notifyAppDetailChange = function notifyAppDetailChange(action, k
       '</tr>';
     }
 
-    const bodyHtml = '<div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b; margin: 0 auto;">' +
+    const bodyHtml = '<div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b; margin: 0 auto;">' +
     '<p style="font-size: 14px; line-height: 1.6; color: #334155; margin: 0 0 16px 0;">' +
     'An application configuration setting in <strong>App Details</strong> has been <strong>' + actionBadge.toLowerCase() + '</strong> by <strong>' + escapeHtml(performedByDisplay) + '</strong>:' +
     '</p>' +

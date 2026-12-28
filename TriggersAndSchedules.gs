@@ -447,7 +447,7 @@ backendServices.sendMaintenanceCancelledBroadcast = function sendMaintenanceCanc
   const activeUserEmails = backendServices.getAllActiveUserEmails();
 
   const body = `
-    <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+    <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
       <h3 style="margin-top:0; color:#10b981; font-size:18px;">Scheduled Maintenance Cancelled - Services Restored</h3>
       <p style="font-size:14px; color:#475569;">The scheduled maintenance window for ${escapeHtml(getDynamicAppName())} has been cancelled. All services and normal access for members have been fully restored.</p>
       <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin:20px 0; font-size:13.5px;">
@@ -1411,7 +1411,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
         });
         if (!deactivated) return;
         const body = `
-          <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+          <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
             <h3 style="margin-top:0; color:#ef4444; font-size:18px;">Account Deactivated Due to Inactivity</h3>
             <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
             <p style="font-size:14px; color:#475569;">
@@ -1434,7 +1434,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
       const propKey = "inactivity_warn_1day_" + userEmail;
       if (!props.getProperty(propKey)) {
         const body = `
-          <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+          <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
             <h3 style="margin-top:0; color:#f59e0b; font-size:18px;">Urgent: Account Deactivation in 1 Day</h3>
             <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
             <p style="font-size:14px; color:#475569;">
@@ -1457,7 +1457,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
       const propKey = "inactivity_warn_1week_" + userEmail;
       if (!props.getProperty(propKey)) {
         const body = `
-          <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+          <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
             <h3 style="margin-top:0; color:#f59e0b; font-size:18px;">Notice: Account Inactivity Warning (7 Days Remaining)</h3>
             <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
             <p style="font-size:14px; color:#475569;">
@@ -2408,7 +2408,7 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
   if (!silverRowsHtml) silverRowsHtml = '<tr><td colspan="2" style="padding:10px;">Live silver rates are unavailable.</td></tr>';
 
   const body = `
-      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 520px; color:#1e293b;">
+      <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; max-width: 520px; color:#1e293b;">
           <!-- Gold Rates Section -->
           <div style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
               <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Gold Rates - ${todayStr}</h2>
@@ -2809,7 +2809,7 @@ backendServices.sendDailyTaskReminders = function sendDailyTaskReminders(allowed
 
       const emailSubject = "Daily Plan My Day Briefing";
       const emailBody = `
-        <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 650px; margin: 0 auto; color: #334155; line-height: 1.5;">
+        <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; max-width: 650px; margin: 0 auto; color: #334155; line-height: 1.5;">
           <div style="background: linear-gradient(135deg, #312e81 0%, #603884 50%, #7953a5 100%); padding: 24px; border-radius: 8px 8px 0 0; color: #ffffff; text-align: center;">
             <h2 style="margin: 0; font-size: 20px; font-weight: 700;">Daily Plan My Day Briefing</h2>
             <p style="margin: 6px 0 0; font-size: 13px; opacity: 0.9;">${escapeHtml(getDynamicAppTitle())}</p>
@@ -2984,7 +2984,7 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
   const endFmt = Utilities.formatDate(new Date(endTs), tz, "dd MMM yyyy, hh:mm a");
 
   const body = `
-    <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+    <div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
       <h3 style="margin-top:0; color:#4338ca; font-size:18px;">${milestoneTitle}</h3>
       <p style="font-size:14px; color:#475569;">${milestoneMessage}</p>
       <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin:20px 0; font-size:13.5px;">
@@ -3337,7 +3337,7 @@ backendServices.sendNonAuctionUpdateEmails = function sendNonAuctionUpdateEmails
     const ccEmail = isActive ? mgrRecipients.join(",") : null;
     if (!toEmail) return;
 
-    const bodyHtml = `<div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b;">
+    const bodyHtml = `<div style="font-family: Google Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b;">
       <p>Hello ${escapeHtml(isActive ? ownerName : "Manager")},</p>
       <p>The Non-Auction Chit <strong>${escapeHtml(task.organiser || "")}</strong> has been updated by <strong>${escapeHtml(actorName)}</strong> for sheet(s): <strong>${escapeHtml([...sheetSet].join(", "))}</strong>.</p>
       ${changesList.length ? `<ul>${changesList.join("")}</ul>` : ""}
