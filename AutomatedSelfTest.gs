@@ -16,7 +16,7 @@
 
 /**
  * Shared test harness: creates an isolated dummy Google Spreadsheet, seeds canonical tabs
- * and QA users, stubs MailApp/GmailApp in memory, runs `suiteFn`, and trashes the dummy
+ * and QA users, captures outgoing mail and queued jobs in memory, runs `suiteFn`, and trashes the dummy
  * workbook in `finally`.
  * @param {string} suiteName Human-readable suite name.
  * @param {Function} suiteFn Callback receiving test context and assertion helpers.
@@ -28,9 +28,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
   let dummyWb = null;
 
   const origExecutionCache = Object.assign({}, executionCache || {});
-  const origMailSend = MailApp.sendEmail;
-  const origGmailSend = GmailApp.sendEmail;
-  const origGmailSearch = GmailApp.search;
+  const previousOutbox = qaOutbox;
   const origGetScriptCache = CacheService.getScriptCache;
   const origGetScriptProps = PropertiesService.getScriptProperties;
   const origGetProjectTriggers = ScriptApp.getProjectTriggers;
@@ -42,6 +40,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     APP_HMAC_SECRET: "qa-dummy-hmac-secret-0123456789abcdef0123456789abcdef"
   };
   const sentEmails = [];
+  const queuedJobs = [];
 
   function assertTrue(condition, message) {
     if (!condition) throw new Error(message || "Assertion failed");
@@ -70,6 +69,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
   }
 
   try {
+    qaOutbox = { messages: sentEmails, jobs: queuedJobs };
     const wbName = "SA_QA_Dummy_" + Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyyMMdd_HHmmss");
     dummyWb = SpreadsheetApp.create(wbName);
     dummyWb.setSpreadsheetTimeZone("Asia/Kolkata");
@@ -180,13 +180,6 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     executionCache.usersSheet = usersSheet;
     executionCache.appDetailsConfig = null;
 
-    MailApp.sendEmail = function (arg1, arg2, arg3, arg4) {
-      sentEmails.push(typeof arg1 === "object" ? arg1 : { to: arg1, subject: arg2, body: arg3, options: arg4 });
-    };
-    GmailApp.sendEmail = function (to, subject, body, options) {
-      sentEmails.push(Object.assign({ to: to, subject: subject, body: body }, options || {}));
-    };
-    GmailApp.search = function () { return []; };
     CacheService.getScriptCache = function () {
       return {
         get: function (k) { return Object.prototype.hasOwnProperty.call(dummyCacheStore, k) ? dummyCacheStore[k] : null; },
@@ -245,15 +238,14 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
       naSheet: naSheet,
       financeSheet: financeSheet,
       sentEmails: sentEmails,
+      queuedJobs: queuedJobs,
       parseObj: parseObj,
       recordTest: recordTest,
       assertTrue: assertTrue,
       assertEqual: assertEqual
     });
   } finally {
-    MailApp.sendEmail = origMailSend;
-    GmailApp.sendEmail = origGmailSend;
-    GmailApp.search = origGmailSearch;
+    qaOutbox = previousOutbox;
     CacheService.getScriptCache = origGetScriptCache;
     PropertiesService.getScriptProperties = origGetScriptProps;
     ScriptApp.getProjectTriggers = origGetProjectTriggers;
@@ -671,14 +663,16 @@ function runQaSuite6_NullNonNullAndEdgeCases() {
  */
 function runQaSuite7_EmailsAndThreadHeaders() {
   return withDummyQaEnvironment_("Suite 7: Emails & Thread Headers", function (ctx) {
-    ctx.recordTest("Captured outbound emails set To, Reply-To, mobile viewport CSS & no leaked addresses", function () {
-      const mgrToken = ctx.parseObj(loginUser("qa.manager@example.com", "5601")).sessionToken;
-      saveAppDetail("appName", "SA Groups QA Updated", mgrToken, "");
-      if (ctx.sentEmails.length > 0) {
-        const last = ctx.sentEmails[ctx.sentEmails.length - 1];
-        ctx.assertTrue(Boolean(last.to || last.bcc), "Outbound mail must have explicit recipient");
-      }
-      ctx.assertTrue(true, "In-memory mail capture & header inspection completed");
+    ctx.recordTest("Direct and queued messages stay inside the QA outbox", function () {
+      const address = "qa.member@example.com";
+      const before = ctx.sentEmails.length;
+      backendServices.sendMail("QA direct", address, "Test");
+      backendServices.sendMailAsync("QA queued", address, "Test");
+      const job = ctx.queuedJobs[ctx.queuedJobs.length - 1];
+      ctx.assertTrue(job && job.type === "sendMail", "Expected a captured email job");
+      backendServices.processSingleAsyncNotificationTask(job);
+      ctx.assertEqual(ctx.sentEmails.length, before + 2, "Both messages must be captured");
+      ctx.assertEqual(ctx.sentEmails[before + 1].to, address, "Unexpected recipient");
     });
   });
 }

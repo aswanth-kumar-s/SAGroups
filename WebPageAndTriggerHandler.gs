@@ -23,6 +23,8 @@ let manualTriggerAudience = null;
 const SESSION_TTL_SECONDS = 21600;
 const USER_LIFECYCLE_SUBJECT = "User Account Update";
 const PIN_RESET_SUBJECT = "PIN Reset";
+let qaOutbox = null;
+const QA_MAILBOXES = new Set(["qa.member@example.com", "qa.manager@example.com", "qa.other.member@example.com", "qa.other.mgr@example.com", "qa.inactive@example.com", "new.qa.user@example.com", "visitor@example.com"]);
 const PLAN_MY_DAY_TASK_SUBJECT = "[Plan My Day] Task Notification";
 
 const SYSTEM_SHEET_NAMES = ["users", "app details", "gold", "event", "transactions", "tasks", "otp history", "forgot password history", "feedback"];
@@ -1391,6 +1393,9 @@ backendServices.stripMailTimezoneLabel = function stripMailTimezoneLabel(value) 
 backendServices.sendMail = function sendMail(subject, emailAddress, body, attachment = null, ccEmail = null,
     bccEmail = null, legacyReplyTo = null, mailMeta = null, previousMessages = null) {
   const recipients = backendServices.resolveMailRecipients(emailAddress, ccEmail, bccEmail, mailMeta);
+  if (!qaOutbox) {
+    for (const field of ["to", "cc", "bcc"]) recipients[field] = recipients[field].filter(address => !QA_MAILBOXES.has(address));
+  }
   if (manualTriggerAudience) {
     for (const field of ["to", "cc", "bcc"]) recipients[field] = recipients[field].filter(email => manualTriggerAudience.has(email));
   }
@@ -1399,7 +1404,10 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
   if (!to.length) return mailMeta?.requireActiveRecipients === true;
   const cc = recipients.cc.filter(email => !to.includes(email));
   const bcc = recipients.bcc.filter(email => !to.includes(email) && !cc.includes(email));
-  const replyTo = backendServices.resolveManagerReplyTo(emailAddress, to, mailMeta);
+  const creator = extractCleanEmail(mailMeta?.taskCreator || '');
+  const replyTo = subject === PLAN_MY_DAY_TASK_SUBJECT && creator && (to.includes(creator) || cc.includes(creator))
+    ? [creator] : backendServices.resolveManagerReplyTo(emailAddress, to, mailMeta);
+  if (!qaOutbox && replyTo.some(address => QA_MAILBOXES.has(address))) return false;
   const mail = { to, cc, bcc, replyTo, requireMarker: Boolean(mailMeta?.threadKey), threadKey: mailMeta?.threadKey || "" };
   const suppliedSubject = backendServices.stripMailTimezoneLabel(backendServices.redactEmailAddresses(subject)).replace(/^re:\s*/i, "").replace(/[\r\n]+/g, " ").trim();
   let cleanSubject = suppliedSubject || "Portal Notification";
@@ -1450,6 +1458,10 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
   const attachments = attachment ? (Array.isArray(attachment) ? attachment : [attachment]) : [];
 
   try {
+    if (qaOutbox) {
+      qaOutbox.messages.push({ to: to.join(","), cc: cc.join(","), bcc: bcc.join(","), replyTo: replyTo.join(","), subject: cleanSubject, body: plainBody, htmlBody });
+      return true;
+    }
     if (typeof Gmail !== "undefined" && Gmail.Users?.Messages) {
       backendServices.sendGmailMessage(cleanSubject, mail, senderName, plainBody, htmlBody, attachments, previousMessages);
     } else {
@@ -1613,7 +1625,7 @@ backendServices.createSystemTask = function createSystemTask(assigneeEmail, desc
     if (!backendServices.appendSystemTasks([cleanAssignee], desc, dueStr, creator, dedupeContains).length) return false;
     if (!notify) return true;
 
-    const cleanCreatorEmail = extractCleanEmail(creator);
+    const cleanCreatorEmail = creator === "System" ? "" : extractCleanEmail(creator);
     const ccCreator = cleanCreatorEmail.includes("@") && cleanCreatorEmail !== cleanAssignee ? cleanCreatorEmail : null;
     const assigneeDisplay = backendServices.getUserNameByEmail(cleanAssignee) || cleanAssignee.split("@")[0];
     const creatorDisplay = cleanCreatorEmail ? (backendServices.getUserNameByEmail(cleanCreatorEmail) || cleanCreatorEmail.split("@")[0]) : "System";
@@ -2041,7 +2053,7 @@ function invalidateSummaryCache_() {
       keys.push("ceremonialToWhom_" + userEmail);
       keys.push("ceremonyNames_" + userEmail);
       keys.push("dashboardSummary_" + userEmail);
-      keys.push("dashboardSummary_v3_" + userEmail);
+      keys.push("dashboardSummary_v4_" + userEmail);
       keys.push("interestSummary_" + userEmail);
       keys.push("currentMonthData_" + userEmail);
       keys.push("chitSummary_" + userEmail);
@@ -5126,7 +5138,7 @@ function saveAccountDetails(data) {
           const due = formatDateIST(new Date(Date.now() + 2 * 86400000), "yyyy-MM-dd");
           const description = "Review access change for " + requesterName;
           backendServices.getNotificationManagers(targetEmail).filter(manager => manager !== targetEmail).forEach(manager => {
-            backendServices.createSystemTask(manager, description, due, targetEmail, description);
+            backendServices.createSystemTask(manager, description, due, "System", description);
           });
         } catch (mailErr) {}
       }
@@ -5477,7 +5489,7 @@ function getDashboardSummary(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({});
   const targetEmail = session.email;
-  const cacheKey = `dashboardSummary_v3_${targetEmail}`;
+  const cacheKey = `dashboardSummary_v4_${targetEmail}`;
   return getOrComputeSummary_(cacheKey, () => {
     const summary = backendServices.computeDashboardSummary(targetEmail);
     try {
@@ -5499,7 +5511,7 @@ function getDashboardSummary(authToken) {
 * Helper for independent Finance/Chits tile endpoints using cached dashboard summary.
 */
 backendServices.getDashboardFinanceChitsCached = function getDashboardFinanceChitsCached(targetEmail) {
-  const cacheKey = `dashboardSummary_v3_${targetEmail}`;
+  const cacheKey = `dashboardSummary_v4_${targetEmail}`;
   const raw = getOrComputeSummary_(cacheKey, () => backendServices.computeDashboardSummary(targetEmail));
   return typeof raw === "string" ? JSON.parse(raw) : (raw || {});
 };
@@ -5576,6 +5588,8 @@ function getHomeChitDueTile(authToken) {
     return JSON.stringify({
       totalChitDueAmount: Number(d.totalChitDueAmount) || 0,
       chitDueCount: list.length,
+      totalChitPaidAmount: Number(d.totalChitPaidAmount) || 0,
+      chitPaidSheets: Array.isArray(d.chitPaidSheets) ? d.chitPaidSheets : [],
       chitDueSheets: list
     });
   } catch (e) {
@@ -5743,6 +5757,8 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
   let pendingPrincipalAmount = 0;
   const pendingSheets = [];
   const chitDueSheets = [];
+  const chitPaidSheets = [];
+  let totalChitPaidAmount = 0;
   const interestCollectedSheets = [];
   const byOwner = {};
 
@@ -5810,6 +5826,16 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
     };
     const col7Num = cleanNum(col7Raw);
 
+    const paid = targetRowValues[9];
+    if (paid != null && String(paid).trim() !== "") {
+      const amount = cleanNum(paid);
+      totalChitPaidAmount += amount;
+      chitPaidSheets.push({
+        sheetName: p[1], owner: ownerName, chitTerm: chitTermThisMonth,
+        isAuctionChit: String(p[7] || "").toUpperCase() === "TRUE", amount
+      });
+    }
+
     if (chitTermThisMonth > 0 && col7Num >= 0) {
       const chitVal = cleanNum(targetRowValues[8]);
       const chitDueAmt = cleanNum(targetRowValues[9]);
@@ -5837,7 +5863,7 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
     if (isCol7NonEmpty) {
       const hasChitInRow = cleanNum(targetRowValues[7]) > 0 || cleanNum(targetRowValues[8]) > 0 || cleanNum(targetRowValues[9]) > 0;
       const chitDueAmt = cleanNum(targetRowValues[9]);
-      const interest = hasChitInRow ? (col7Num + chitDueAmt) : col7Num;
+      const interest = hasChitInRow && col7Num !== 0 ? col7Num + chitDueAmt : col7Num;
       totalInterestCollected += interest;
       if (byOwner[ownerName]) {
         byOwner[ownerName].interestCollected += interest;
@@ -6012,6 +6038,8 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
     totalPendingInterestAmount,
     pendingCount: pendingSheets.length,
     totalChitDueAmount,
+    totalChitPaidAmount,
+    chitPaidSheets,
     chitDueCount: chitDueSheets.length,
     totalPrincipal,
     activeChitCount,
@@ -6312,7 +6340,7 @@ function sendContactEmail(text, clientName, clientEmail, clientPhone, authToken)
     });
     if (!queued) return "Error - Unable to send your message. Please try again.";
   } else {
-    targetMgrs.forEach(mgrEmail => backendServices.createSystemTask(mgrEmail, taskDesc, dueStr, userEmail));
+    targetMgrs.forEach(mgrEmail => backendServices.createSystemTask(mgrEmail, taskDesc, dueStr, "System"));
   }
   return "Thank you for reaching out. Your request has been logged for review.";
 }
@@ -7699,8 +7727,7 @@ function editSheetPersonalDetails(data, name, authToken) {
       backendServices.enqueueAsyncAppDetailNotification({
         type: "missingMobileTask",
         sheetName: cp.sheetName,
-        owner: cp.owner,
-        createdBy: session.email
+        owner: cp.owner
       });
     });
 
@@ -8262,8 +8289,7 @@ function createNewSheet(inputData) {
         backendServices.enqueueAsyncAppDetailNotification({
           type: "missingMobileTask",
           sheetName: newSheetName,
-          owner: ownerName,
-          createdBy: session.email
+          owner: ownerName
         });
       }
 
@@ -8573,8 +8599,7 @@ function updateNonAuctionChit(data) {
         backendServices.enqueueAsyncAppDetailNotification({
           type: "missingMobileTask",
           sheetName: cp.sheetName,
-          owner: cp.owner,
-          createdBy: session.email
+          owner: cp.owner
         });
       });
 
@@ -8763,8 +8788,7 @@ function addNonAuctionChit(data) {
           backendServices.enqueueAsyncAppDetailNotification({
             type: "missingMobileTask",
             sheetName: `${organiserName} (Non-Auction Chit Overview)`,
-            owner: session.email,
-            createdBy: session.email
+            owner: session.email
           });
         }
       }
@@ -10251,7 +10275,7 @@ function getTasks(authToken, options) {
           createdDate: createdDate || "",
 
           createdBy: decCreatedBy,
-          createdByName: backendServices.getUserNameByEmail(decCreatedBy),
+          createdByName: /^system$/i.test(decCreatedBy) ? "System" : backendServices.getUserNameByEmail(decCreatedBy),
           taskId: rawTaskId,
 
           calendarEventId: decCal
@@ -10412,7 +10436,7 @@ backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEma
         dueDate: dueDate,
         createdDate: createdDate,
         createdBy: decCreatedBy || (isCol1Id ? backendServices.decryptValue(isRecAtD ? r[8] : r[7]) : backendServices.decryptValue(r[6])),
-        createdByName: backendServices.getUserNameByEmail(decCreatedBy),
+        createdByName: /^system$/i.test(decCreatedBy) ? "System" : backendServices.getUserNameByEmail(decCreatedBy),
         taskId: rawTaskId
       });
     });
@@ -10761,7 +10785,9 @@ function createTask(taskDataJson) {
       }
 
       const ccCreator = extractCleanEmail(assignee) !== creatorEmail ? creatorEmail : null;
-      backendServices.sendMailAsync(PLAN_MY_DAY_TASK_SUBJECT, assignee, body, ccCreator, false, creatorEmail || assignee, null, icsSpec);
+      const options = { taskCreator: creatorEmail };
+      const queued = backendServices.sendMailAsync(PLAN_MY_DAY_TASK_SUBJECT, assignee, body, ccCreator, false, creatorEmail, options, icsSpec);
+      if (!queued) return "Success - Task created, but the assignment email could not be queued.";
 
       return "Success - Task created successfully";
     });
@@ -10864,7 +10890,7 @@ backendServices.updateTaskStatus = function updateTaskStatus(taskId, newStatus, 
           <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
         `;
         if (taskAssignee && taskAssignee.includes("@")) {
-          backendServices.sendMailAsync(PLAN_MY_DAY_TASK_SUBJECT, taskAssignee, holdBody, ccFinal, false, creatorMailbox || taskAssignee, null);
+          backendServices.sendMailAsync(PLAN_MY_DAY_TASK_SUBJECT, taskAssignee, holdBody, ccFinal, false, creatorMailbox || taskAssignee, { taskCreator: creatorMailbox });
         }
       } catch (holdMailErr) {}
       invalidateSummaryCache_();
@@ -11025,7 +11051,7 @@ backendServices.updateTaskStatus = function updateTaskStatus(taskId, newStatus, 
         if (taskAssignee && taskAssignee.includes("@")) {
           const creatorMailbox = backendServices.mailboxes(taskCreator)[0];
           const ccFinal = creatorMailbox !== extractCleanEmail(taskAssignee) ? creatorMailbox : null;
-          backendServices.sendMailAsync(taskSubject, taskAssignee, notifBody, ccFinal, false, creatorMailbox || taskAssignee, null);
+          backendServices.sendMailAsync(taskSubject, taskAssignee, notifBody, ccFinal, false, creatorMailbox || taskAssignee, { taskCreator: creatorMailbox });
         }
       }
     } catch (mailNotifErr) {
@@ -11251,7 +11277,7 @@ backendServices.editTask = function editTask(taskId, taskDataJson, session) {
         `;
         if (finalNewAssignee && finalNewAssignee.includes("@")) {
           const ccFinal = creatorEmail !== finalNewAssignee ? creatorEmail : null;
-          backendServices.sendMailAsync(taskSubject, finalNewAssignee, updateBody, ccFinal, false, finalNewAssignee, null, icsSpec);
+          backendServices.sendMailAsync(taskSubject, finalNewAssignee, updateBody, ccFinal, false, finalNewAssignee, { taskCreator: creatorEmail }, icsSpec);
         }
     } catch (mailErr) {
     }
@@ -11331,7 +11357,7 @@ function deleteTask(taskId, authToken) {
             <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
           `;
           const ccUser = creatorEmail && creatorEmail !== taskAssignee ? creatorEmail : null;
-          backendServices.sendMailAsync(taskSubject, taskAssignee, deleteBody, ccUser, null, taskAssignee);
+          backendServices.sendMailAsync(taskSubject, taskAssignee, deleteBody, ccUser, null, taskAssignee, { taskCreator: creatorEmail });
         }
       } catch (delMailErr) {}
 
@@ -11512,7 +11538,7 @@ backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaint
         const hasCalCol = taskHeaders.some(h => h.includes("calendar") || h.includes("invite") || h === "event");
         const dueStr = Utilities.formatDate(now, "Asia/Kolkata", "yyyy-MM-dd");
         const nowStr = Utilities.formatDate(now, "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss");
-        const sysEmail = allMgrs[0] || "System";
+        const sysEmail = "System";
         const taskDesc = `SECURITY INVESTIGATION: ${reason} at ${source} by ${actorDisplay} (${ts}). Payload: ${String(offendingPayload || "").slice(0, 120)}`;
         allMgrs.forEach((mgrEmail) => {
           const tId = "TSK-" + Utilities.formatDate(now, "Asia/Kolkata", "yyyyMMdd") + "-" + Math.floor(1000 + Math.random() * 9000);
@@ -12091,6 +12117,10 @@ backendServices.scheduleAsyncNotificationQueue = function scheduleAsyncNotificat
 };
 
 backendServices.enqueueAsyncAppDetailNotification = function enqueueAsyncAppDetailNotification(taskPayload) {
+  if (qaOutbox) {
+    qaOutbox.jobs.push(taskPayload);
+    return true;
+  }
   try {
     return withScriptLock(() => {
       const props = PropertiesService.getScriptProperties();
