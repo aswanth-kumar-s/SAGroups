@@ -1066,12 +1066,7 @@ function flushAsyncNotificationQueue(event) {
     if (!lease) return;
     notificationWorkerRunning = true;
     const saved = props.getProperties();
-    const oldKey = "PENDING_ASYNC_NOTIFY_QUEUE_V1";
-    if (saved[oldKey]) {
-      const legacyJobs = JSON.parse(saved[oldKey]);
-      if (legacyJobs.every(job => backendServices.enqueueAsyncAppDetailNotification(job))) props.deleteProperty(oldKey);
-    }
-    const jobs = Object.keys(saved).filter(key => /^async_job_v2_\d+_[0-9a-f-]+$/i.test(key)).sort();
+    const jobs = Object.keys(saved).filter(key => /^async_job_\d+_[0-9a-f-]+$/i.test(key)).sort();
     const setupElapsed = Date.now() - started;
     if (setupElapsed >= 1000) console.info("Background queue setup took " + setupElapsed + " ms");
     for (const key of jobs) {
@@ -1083,7 +1078,7 @@ function flushAsyncNotificationQueue(event) {
       try {
         const task = JSON.parse(chunks.map(chunk => saved[chunk]).join(""));
         jobType = task.type || "unknown";
-        const queuedAt = Number(key.split("_")[3]) || null;
+        const queuedAt = Number(key.split("_")[2]) || null;
         const destinations = jobType === "sendMail" ? backendServices.mailboxes([task.toEmail, task.ccEmail, task.bccEmail].filter(Boolean).join(",")) : [];
         if (queuedAt && destinations.some(address => Number(saved["email_moved_" + computeSha256Hex(address)]) >= queuedAt)) {
           props.deleteProperty(key);
@@ -1117,7 +1112,7 @@ function flushAsyncNotificationQueue(event) {
     try {
       withScriptLock(() => {
         if (lease && props.getProperty("async_worker_lease") === String(lease)) props.deleteProperty("async_worker_lease");
-        if (props.getKeys().some(key => /^async_job_v2_\d+_[0-9a-f-]+$/i.test(key) || key === "PENDING_ASYNC_NOTIFY_QUEUE_V1")) {
+        if (props.getKeys().some(key => /^async_job_\d+_[0-9a-f-]+$/i.test(key))) {
           backendServices.scheduleAsyncNotificationQueue();
         }
       });

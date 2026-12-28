@@ -17,9 +17,8 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
 | `regression-tests.cjs` | Local Node.js regression suite (97 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `browser-regression-tests.cjs` | Browser end-to-end verification script |
-| `SA_Groups_Architecture_v2.0.docx` | End-to-end V2.0 Architecture Document |
-| `SA_Groups_QA_Testing_Report_v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
-| `archive/TempFinanceMigration.gs` | Archived one-time workbook migration utility (for reference) |
+| `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
+| `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
 ---
 
