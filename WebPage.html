@@ -19682,11 +19682,7 @@
                   }
                   if (columnIndex === 0 || rowIndex <= 6 || isTotalRow) td.style.fontWeight = "700";
                   if (rowIndex <= 6) td.style.color = "var(--accent-text)";
-                  if (columnIndex !== 0) {
-                      td.style.setProperty("text-align", "center", "important");
-                  } else {
-                      td.style.textAlign = "left";
-                  }
+                  td.style.setProperty("text-align", "center", "important");
 
                   if (isHeaderRow) {
                       td.style.backgroundColor = "var(--sticky-header-bg)";
@@ -20646,11 +20642,7 @@
                           styleStr += "color: var(--accent-text);";
                       }
 
-                      if (columnIndex !== 0) {
-                          styleStr += "text-align: center;";
-                      } else {
-                          styleStr += "text-align: left;";
-                      }
+                      styleStr += "text-align: center !important;";
                       let innerContent = content !== null && content !== undefined ? content : '';
                       if (rowIndex === 0 && columnIndex !== 0 && innerContent !== '') {
                           const rawContact = (validRows[5] && validRows[5][columnIndex] !== undefined) ? String(validRows[5][columnIndex]).replace(/^'/, "").trim() : "";
@@ -28172,6 +28164,10 @@
           }
           const isUserLoggedIn = Boolean(typeof IS_LOGGED_IN !== "undefined" && IS_LOGGED_IN && !document.body.classList.contains("auth-mode"));
           if (isUserLoggedIn) {
+              if (portalFocusWatch === null) {
+                  portalWasFocused = document.hasFocus();
+                  portalFocusWatch = setInterval(checkPortalFocus, 1000);
+              }
               const timeoutMs = getInactivityTimeoutMs();
               if (!Number.isFinite(timeoutMs)) return;
               INACTIVITY_TIMER = setTimeout(() => {
@@ -28189,6 +28185,21 @@
           if (isUserLoggedIn && !window.isWarningPopupOpen) {
               showInactivityWarning("background");
           }
+      }
+
+      // An embedded page can miss a focus or visibility event. Observe transitions
+      // independently of the idle timer, which is restarted on every interaction.
+      let portalFocusWatch = null;
+      let portalWasFocused = false;
+      function checkPortalFocus() {
+          if (!IS_LOGGED_IN || document.body.classList.contains("auth-mode")) return;
+          const focused = !document.hidden && document.hasFocus();
+          if (document.hidden || (portalWasFocused && !focused && document.activeElement?.tagName !== "IFRAME")) {
+              if (!window.isWarningPopupOpen) warnWhenPortalIsHidden();
+          } else if (focused && !portalWasFocused && window.isWarningPopupOpen) {
+              restorePortalWarning();
+          }
+          portalWasFocused = focused;
       }
 
       function restorePortalWarning() {
@@ -28284,6 +28295,7 @@
           window.isWarningPopupOpen = false;
           window.inactivityWarningDeadline = 0;
           window.inactivityWarningReason = "";
+          portalWasFocused = document.hasFocus();
           resetInactivityTimer();
       }
 
@@ -28293,6 +28305,9 @@
 
       // Revokes the active session token, clears client state, and returns to the Login view.
       function logoutApp(isAutoLogout = false, reason = "") {
+          clearInterval(portalFocusWatch);
+          portalFocusWatch = null;
+          portalWasFocused = false;
           clearInterval(sessionCheckTimer);
           sessionCheckInFlight = "";
           if (INACTIVITY_TIMER) {

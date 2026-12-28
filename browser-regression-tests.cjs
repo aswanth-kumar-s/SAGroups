@@ -1279,6 +1279,14 @@ function buildSessionFixture() {
             button.click();
             results.push(["Continue " + i, !window.isWarningPopupOpen && modal.getClientRects().length === 0]);
           }
+          const watcher = portalFocusWatch;
+          Object.defineProperty(document, "hidden", { configurable: true, value: true });
+          checkPortalFocus();
+          Object.defineProperty(document, "hidden", { configurable: true, value: false });
+          checkPortalFocus();
+          results.push(["missed tab events after Continue", Boolean(visible())]);
+          button.click();
+          results.push(["one focus watcher after Continue", watcher !== null && watcher === portalFocusWatch]);
           button.dispatchEvent(new Event("blur", { bubbles: false }));
           results.push(["control blur stays quiet", !window.isWarningPopupOpen]);
           for (let i = 1; i <= 3; i++) {
@@ -1298,10 +1306,21 @@ function buildSessionFixture() {
           button.click();
           window.dispatchEvent(new Event("focus"));
           results.push(["focus after Continue stays quiet", !window.isWarningPopupOpen]);
+          APP_USER_DATA = ["Owner", "owner@example.test"];
+          const rows = Array.from({ length: 31 }, (_, i) => [i === 30 ? "Total" : "Row " + i, i === 6 ? "Owner" : 100]);
+          const centered = id => {
+            const cells = [...document.querySelectorAll("#" + id + " tr > :first-child")];
+            return cells.length > 20 && cells.every(cell => getComputedStyle(cell).textAlign === "center");
+          };
+          renderChitsSummaryMatrix(rows.map(row => row.map(value => ({value}))), document.querySelector("#modal .modal-body"));
+          results.push(["Chit Overview first column centered", centered("chits-summary-matrix-table")]);
+          window.nonAuctionRawData = rows;
+          showNonAuctionChitOverview(null, true);
+          results.push(["Non-Auction Chit Overview first column centered", centered("non-auction-overview-table")]);
           window.dispatchEvent(new Event("blur"));
           window.inactivityWarningDeadline = Date.now() - 1;
           window.dispatchEvent(new Event("focus"));
-          results.push(["expired countdown still signs out", !IS_LOGGED_IN && !getAuthToken() && !visible()]);
+          results.push(["expired countdown still signs out", !IS_LOGGED_IN && !getAuthToken() && !visible() && portalFocusWatch === null]);
         } catch (err) { results.push([String(err.stack), false]); }
         report.textContent = JSON.stringify(results);
         document.body.appendChild(report);
