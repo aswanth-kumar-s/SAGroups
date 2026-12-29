@@ -5,14 +5,44 @@
  * Modified Version: V2.0
  *
  * Version     Date          Modified By        Reason
- * V2.0        2026-12-29    Aswanth Kumar S    Document the temporary data conversion tool.
+ * V2.0        2026-12-29    Aswanth Kumar S    Refresh stale previews safely and verify changed sheet identities.
  */
 // Temporary editor-only tools. Back up all workbooks and Script Properties first.
 // Run prepareDataEncryption_ before and after adding PENDING_DATA_KEY.
 function prepareDataEncryption_() {
+  return prepareDataSources_(false);
+}
+
+// Run only after reviewing a reported move of already activated sources.
+function confirmMovedSheets_() {
+  return prepareDataSources_(true);
+}
+
+function prepareDataSources_(confirmMove) {
   return withScriptLock(() => {
     const props = PropertiesService.getScriptProperties();
+    const pending = props.getProperty("PENDING_DATA_KEY");
+    const prior = props.getProperty("DATA_ENCRYPTION_KEY");
+    const check = props.getProperty("DATA_KEY_CHECK");
+    const plan = props.getProperty("DATA_MIGRATION_PLAN");
+    const preview = props.getProperty("DATA_SOURCE_PREVIEW");
+    const legacy = props.getProperty("encryptKey");
     const groups = ["finance","goldEvents","tasks","other"];
+    if (!legacy) throw new Error("Missing original encryptKey. Restore it from backup before continuing.");
+    const legacyId = computeSha256Hex(legacy);
+    let saved;
+    if (plan || preview) {
+      try { saved = JSON.parse(plan || preview); } catch (e) {}
+      if (!saved || !saved.legacy || groups.some(g => !saved[g])) throw new Error("Invalid saved migration metadata. Check the original backup.");
+      if (saved.legacy !== legacyId) throw new Error("Original encryptKey changed. Restore it from backup. Do not generate a replacement.");
+    }
+    if (plan || prior || check) {
+      if (!prior || !check || !/^[0-9a-f]{64}$/.test(prior) || computeSha256Hex(prior) !== check)
+        throw new Error("Active data key settings are missing or inconsistent. Restore the original pair.");
+      if (pending && prior !== pending) throw new Error("Pending key differs from the active key. Keep the original active key.");
+      if (!plan && (!preview || !pending)) throw new Error("Active key without a migration plan. Check the original backup before continuing.");
+    }
+    if (pending && !/^[0-9a-f]{64}$/.test(pending)) throw new Error("PENDING_DATA_KEY must contain 64 lowercase hexadecimal characters.");
     const sources = {};
     for (const group of groups) {
       const sheets = dataMigrationSheets_(group);
@@ -22,27 +52,39 @@ function prepareDataEncryption_() {
         rowsBelowHeader:Math.max(0,s.getLastRow()-1)
       }))}));
     }
-    const pending = props.getProperty("PENDING_DATA_KEY");
-    const prior = props.getProperty("DATA_ENCRYPTION_KEY");
-    const check = props.getProperty("DATA_KEY_CHECK");
-    const plan = props.getProperty("DATA_MIGRATION_PLAN");
-    const legacy = props.getProperty("encryptKey");
-    if (!legacy) throw new Error("Verify the original encryptKey before activation.");
-    sources.legacy = computeSha256Hex(legacy);
+    sources.legacy = legacyId;
     const signature = JSON.stringify(sources);
-    if (!pending && !prior && !check && !plan) {
+    const changed = saved ? groups.filter(group => saved[group] !== sources[group]) : [];
+    if (confirmMove && (!plan || !changed.length || preview !== signature)) {
+      throw new Error("No matching move preview. Run prepareDataEncryption_ and verify the links first.");
+    }
+    if (plan && changed.length) {
+      const busy = changed.filter(g => props.getProperty("DATA_CURSOR_" + g));
+      if (busy.length) throw new Error("Changed sources have unfinished batches: " + busy.join(", ") + ". Restore the original locations before resuming.");
+      if (!confirmMove) {
+        props.setProperty("DATA_SOURCE_PREVIEW", signature);
+        console.log("MOVE PREVIEW only. Changed groups: " + changed.join(", ") + ". Verify links and backups, then run confirmMovedSheets_ only if intentional.");
+        return "move-preview";
+      }
+      props.setProperty("DATA_PREVIOUS_PLAN", plan);
+      props.setProperty("DATA_MIGRATION_PLAN", signature);
+      props.deleteProperty("DATA_SOURCE_PREVIEW");
+      console.log("Encryption active. Updated source references only. Recheck groups: " + changed.join(", "));
+      return "active";
+    }
+    if (plan) {
+      if (preview) props.deleteProperty("DATA_SOURCE_PREVIEW");
+      console.log("Encryption active. Sources verified. Continue the migration groups.");
+      return "active";
+    }
+    if (!pending || !preview || changed.length) {
+      if (prior) throw new Error("Interrupted activation with changed sources. Restore the previewed locations.");
       props.setProperty("DATA_SOURCE_PREVIEW", signature);
-      console.log("Preview only. Verify the links, back up all data and add PENDING_DATA_KEY before running again.");
+      const reason = changed.length ? "Changed groups: " + changed.join(", ") + ". " : !preview ? "No saved preview. " : "";
+      console.log("PREVIEW only. " + reason + "Verify links and backups. " + (pending ? "Pending key retained. " : "Add PENDING_DATA_KEY. ") + "Run prepareDataEncryption_ again to activate.");
       return "preview";
     }
-    if (signature !== (plan || props.getProperty("DATA_SOURCE_PREVIEW"))) {
-      throw new Error("Sources changed or preview missing. Check all workbook links and the original encryptKey.");
-    }
-    if ((plan && (!prior || !check)) || (prior && pending && prior !== pending)) throw new Error("Restore the original data key settings.");
-    const key = prior || pending;
-    if (!/^[0-9a-f]{64}$/.test(key || "") || (check && computeSha256Hex(key) !== check)) {
-      throw new Error("Invalid or mismatched data key.");
-    }
+    const key = pending;
     props.setProperties({DATA_ENCRYPTION_KEY:key, DATA_KEY_CHECK:computeSha256Hex(key)});
     delete executionCache.dataCipherKey;
     const probe = "SA Groups encryption check";

@@ -134,6 +134,14 @@ This is separate from the PIN migration. No live data is changed by copying thes
 
 The tool converts marked legacy ENC_ cells, checks authenticated cells and skips unmarked values. It verifies each block before advancing the cursor. On interruption, keep the same keys and workbook, prevent edits and rerun the same function. A partial block is safe to reread. Stop on key, source or data errors. Compare affected cells to backups before any restoration. Do not restore an old server over converted data. Verify sign-in, balances, task counts, settings, a new write and a reload before removing only TempDataMigration.gs and resuming writers. Repeating a finished group scans it again for verification.
 
+### Recovering a missing preview or a moved tab
+
+Keep the existing keys and progress properties. Run `prepareDataEncryption_` and check its final message. Row counts can change without invalidating a preview. A workbook ID, tab ID or tab name change affects the preview.
+
+- **PREVIEW only** means encryption has not been activated. Verify every link against the backups. If a pending key already exists, reuse it. Run preparation again to activate.
+- **MOVE PREVIEW only** means encryption is already active and one or more source groups changed. If the move was intentional and all links are correct, run `confirmMovedSheets_` and recheck the listed groups. This retains the old plan in `DATA_PREVIOUS_PLAN` and leaves keys and cursors unchanged.
+- **Encryption active** means the batch functions can run. Stop on an unmatched key, an unexpected source or a changed group with unfinished work. Preserve backups and restore the original location or key before resuming.
+
 ## Freshness and browser privacy
 
 App Details checks persisted values after saving. App Details follows the Finance workbook. No App Details URL property is required. The task screen and home summary fetch fresh rows on opening. Previously saved user identifiers and name-based birthday keys are cleared on load. Remember Me stores an opaque signed identifier for 30 days. A PIN is still required. Type an email to switch accounts or to use Forgot PIN. Uncheck Remember Me to remove the saved identifier.
