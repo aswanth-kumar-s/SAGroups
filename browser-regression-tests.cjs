@@ -1166,7 +1166,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 navigation.hidden && getComputedStyle(navigation).display === "none";
             const signOutClearsBrowser = APP_CLIENT_CACHE.get("private-test") === null && APP_USER_NAMES.length === 0 &&
                 sessionStorage.getItem("sheetData_old") === null && sessionStorage.getItem("fm_logged_in_user") === null &&
-                localStorage.getItem("active_session_email") === null && localStorage.getItem("remembered_user") === "saved@example.test";
+                localStorage.getItem("active_session_email") === null && localStorage.getItem("remembered_user") === null;
             const hostedLogo = "https://lh3.googleusercontent.com/configured-logo.png";
             applyAppConfigToUI({ appLogoUrl: hostedLogo });
             const brandLogo = document.querySelector(".navbar .app-brand-logo-img");
@@ -1226,7 +1226,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 ["Configuration row delete icons use the neutral utility treatment", Boolean(neutralConfigDelete)],
                 ["All trigger cards stack their title over the description", triggerAlignment],
                 ["Replaced login switches the old browser back to sign-in", replacedSessionSignedOut],
-                ["Sign-out clears private browser state and keeps the remembered email", signOutClearsBrowser],
+                ["Sign-out removes legacy email and private browser state", signOutClearsBrowser],
                 ["Primary action and active portal tabs share the same lavender palette " + primaryColorDifferences.join("; "), !primaryColorDifferences.length],
                 ["Sign-in and Home use the same market panel and perimeter border", matchingMarketFrames],
                 ["The account menu opens below the account button", accountMenuBelow],
@@ -1353,8 +1353,19 @@ function buildSessionFixture() {
           results.push(["interest detail includes signed amounts and matching totals", detail.includes("1,300.00") && detail.includes("700.00") && detail.split("2,000.00").length >= 3]);
           window.dispatchEvent(new Event("blur"));
           window.inactivityWarningDeadline = Date.now() - 1;
+          localStorage.setItem("birthday_poppers_2026_owner@example.test_owner","1");
+          localStorage.setItem("remembered_user","owner@example.test");
+          const savedDevice = "device:"+(Date.now()+86400000)+":"+"a".repeat(32)+":"+"b".repeat(64);
+          localStorage.setItem("remembered_device",savedDevice);
           window.dispatchEvent(new Event("focus"));
           results.push(["expired countdown still signs out", !IS_LOGGED_IN && !getAuthToken() && !visible()]);
+          results.push(["retired email and birthday storage removed", !localStorage.getItem("remembered_user") && !localStorage.getItem("birthday_poppers_2026_owner@example.test_owner")]);
+          renderEmbeddedAuth("Login");
+          const savedId = document.getElementById("logged-user-identifier");
+          const rememberBox = document.getElementById("remember-me");
+          results.push(["remembered device restores without displaying email", rememberBox.checked && !savedId.value && savedId.dataset.savedDevice === savedDevice]);
+          rememberBox.click();
+          results.push(["unchecking Remember Me forgets this device", !localStorage.getItem("remembered_device") && !savedId.dataset.savedDevice]);
         } catch (err) { results.push([String(err.stack), false]); }
         report.textContent = JSON.stringify(results);
         document.body.appendChild(report);

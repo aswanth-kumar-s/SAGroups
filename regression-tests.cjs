@@ -147,6 +147,7 @@ function makeServer({ projectUserIdentities = false } = {}) {
             }
         }
     });
+    new vm.Script(read("DataEncryption.gs"), {filename:"DataEncryption.gs"}).runInContext(context);
     new vm.Script(backend, { filename: "WebPageAndTriggerHandler.gs" }).runInContext(context);
     new vm.Script(triggersBackend, { filename: "TriggersAndSchedules.gs" }).runInContext(context);
     context.backendServices = vm.runInContext("backendServices", context);
@@ -155,6 +156,7 @@ function makeServer({ projectUserIdentities = false } = {}) {
     const sheetEncode = context.backendServices.encryptValue;
     const sheetDecode = context.backendServices.decryptValue;
     const projectUsers = context.backendServices.decryptUsersMatrix;
+    context.realTasksSheet = context.backendServices.getTasksSheet;
     context.realConfig = context.backendServices.getAppDetailsConfig;
     context.realInvalidate = context.invalidateSummaryCache_;
     Object.assign(context.backendServices, {
@@ -488,6 +490,168 @@ run("manager directory includes every assigned row across pages and excludes oth
     assert.equal(new Set([...first.rows.slice(1), ...second.rows.slice(1)].map(row => row[1])).size, 13);
 });
 
+run("AES-GCM matches Node crypto, supports Unicode, rejects tampering and keeps legacy reads", () => {
+    const {context:c,properties, sheetEncode, sheetDecode} = makeServer();
+    const legacy = sheetEncode("earlier");
+    const key = crypto.randomBytes(32);
+    properties.set("DATA_ENCRYPTION_KEY", key.toString("hex"));
+    properties.set("DATA_KEY_CHECK", c.computeSha256Hex(key.toString("hex")));
+    vm.runInContext("executionCache = {}",c);
+    const message = "user \u20b9 \u0ba4 1234 % 99 \ud83d\udce4";
+    const encoded = sheetEncode(message);
+    assert(encoded.startsWith("ENC_GCM:"));
+    assert.notEqual(encoded,sheetEncode(message));
+    assert.equal(sheetDecode(encoded),message);
+    assert.equal(sheetDecode(legacy),"earlier");
+    const bytes = Buffer.from(encoded.slice(8),"base64");
+    const decipher = crypto.createDecipheriv("aes-256-gcm",key,bytes.slice(0,12));
+    decipher.setAuthTag(bytes.slice(-16));
+    assert.equal(Buffer.concat([decipher.update(bytes.slice(12,-16)),decipher.final()]).toString(),message);
+    bytes[12] ^= 1;
+    assert.throws(() => sheetDecode("ENC_GCM:"+bytes.toString("base64")),/authentication/);
+    properties.delete("DATA_ENCRYPTION_KEY");
+    vm.runInContext("executionCache = {}",c);
+    assert.throws(() => sheetDecode(encoded),/key unavailable/);
+    assert.throws(() => sheetEncode(message),/key unavailable/);
+});
+
+run("remembered login requires the PIN, expires, and stores no raw email or birthday name", () => {
+    const {context:c,users} = makeServer();
+    users.push(["Owner","owner@example.test","","Active","User","salt",c.computeSha256Hex("4829salt"),new Date(),"","manager@example.test","Finance","","",""]);
+    const login = c.loginUser("owner@example.test","4829","user",true);
+    assert(login.success);
+    const tag = login.rememberedDevice;
+    assert(/^device:\d{13}:[0-9a-f]{32}:[0-9a-f]{64}$/.test(tag));
+    assert(/^[0-9a-f]{32}$/.test(login.birthdayTag));
+    assert(!c.loginUser(tag,"7177").success);
+    assert(c.loginUser(tag,"4829").success);
+    assert(c.loginUser(tag.replace(/:\d{13}:/,":1000000000000:"),"4829").forgetDevice);
+    assert(c.loginUser(tag+"0","4829").forgetDevice);
+    assert(!frontend.includes('localStorage.setItem("remembered_user"'));
+});
+
+run("cell migration previews, resumes, preserves formulas and PINs, blocks wrong sources and repeats safely", () => {
+    const {context:c,properties,sheetEncode,sheetDecode} = makeServer();
+    const b = c.backendServices;
+    new vm.Script(read("TempDataMigration.gs")).runInContext(c);
+    c.SpreadsheetApp = {flush() {}};
+    b.encryptValue = sheetEncode;
+    b.decryptValue = sheetDecode;
+    const legacy = sheetEncode("old");
+    const tables = {};
+    const book = {getId:()=>"book",getUrl:()=>"test",getSheetByName:n=>tables[n]};
+    const make = (name,rows) => {
+        const sheet = fakeSheet(rows);
+        const get = sheet.getRange;
+        const formulas = rows.map(r => r.map(() => ""));
+        Object.assign(sheet,{getName:()=>name,getParent:()=>book,getSheetId:()=>name,getRange:(r,j,n=1,m=1)=>({
+            ...get(r,j,n,m),getFormulas:()=>formulas.slice(r-1,r-1+n).map(row=>row.slice(j-1,j-1+m))
+        })});
+        sheet.rows=rows;
+        sheet.formulas=formulas;
+        return tables[name]=sheet;
+    };
+    const parties = make("Parties",[["A","B","C"],...Array.from({length:800},()=>[legacy,"",42])]);
+    parties.formulas[1][0]="=formula";
+    const users = make("Users",[headers,["Owner",legacy,"","Active","User","salt","unchanged"]]);
+    const tasks = make("Tasks",[["A"],[legacy]]);
+    const gold = make("Gold",[["A"],[legacy]]);
+    const events = make("Events",[["A"],[legacy]]);
+    const settings = make("App Details",[["Key","Value"],["appName",legacy]]);
+    Object.assign(b,{getSpreadsheet:()=>book,getGoldSheet:()=>gold,getEventSheet:()=>events,getTasksSheet:()=>tasks,
+        getUsersSheet:()=>users,getAppDetailsWorkbook:()=>book,findAppDetailsSheet:()=>settings});
+    assert.equal(c.prepareDataEncryption_(),"preview");
+    assert(!properties.has("DATA_ENCRYPTION_KEY"));
+    properties.set("PENDING_DATA_KEY",crypto.randomBytes(32).toString("hex"));
+    assert.equal(c.prepareDataEncryption_(),"active");
+    assert.equal(c.migrateFinance_(),"MORE");
+    assert.equal(c.migrateFinance_(),"DONE");
+    assert.equal(parties.rows[1][0],legacy);
+    assert.equal(parties.rows[800][2],42);
+    assert.equal(sheetDecode(parties.rows[800][0]),"old");
+    b.getTasksSheet=()=>gold;
+    assert.throws(()=>c.migrateTasks_(),/Source/);
+    b.getTasksSheet=()=>tasks;
+    assert.equal(c.migrateTasks_(),"DONE");
+    const before=tasks.rows[1][0];
+    assert.equal(c.migrateTasks_(),"DONE");
+    assert.equal(tasks.rows[1][0],before);
+    const originalRange = events.getRange;
+    events.getRange = (...args) => ({...originalRange(...args),setValues() {throw new Error("interrupted");}});
+    assert.throws(()=>c.migrateGoldAndEvents_(),/interrupted/);
+    const savedGold = gold.rows[1][0];
+    assert(savedGold.startsWith("ENC_GCM:"));
+    events.getRange = originalRange;
+    assert.equal(c.migrateGoldAndEvents_(),"DONE");
+    assert.equal(gold.rows[1][0],savedGold);
+    assert.equal(c.migrateOtherSheets_(),"DONE");
+    for (const v of [before,gold.rows[1][0],events.rows[1][0],settings.rows[1][1],users.rows[1][1]]) {
+        assert(v.startsWith("ENC_GCM:"));
+        assert.equal(sheetDecode(v),"old");
+    }
+    assert.equal(users.rows[1][6],"unchanged");
+    b.getAppDetailsSheet = () => settings;
+    b.enqueueAsyncAppDetailNotification = () => true;
+    const actor = {sessionToken:"admin"};
+    assert(c.saveAppDetail("appName","New Name",actor).success);
+    assert(c.saveAppDetail("appVersion","2.0",actor).success);
+    assert.deepEqual(Array.from(c.getAppDetailsData(actor),r=>r.value),["New Name","2.0"]);
+    assert.equal(settings.rows[1][1].startsWith("ENC_GCM:"),true);
+    properties.delete("DATA_ENCRYPTION_KEY");
+    properties.delete("DATA_KEY_CHECK");
+    vm.runInContext("executionCache = {}",c);
+    assert.throws(()=>sheetEncode("test"),/key unavailable/);
+});
+
+run("two App Details edits survive reload and a failed write cannot report success", () => {
+    const {context:c} = makeServer();
+    const b = c.backendServices;
+    const rows = [["Key","Description","Value"],["first","A","old1"],["second","B","old2"]];
+    const sheet = fakeSheet(rows);
+    sheet.getDataRange = () => ({getValues: () => rows.map(r => r.slice())});
+    b.getAppDetailsSheet = () => sheet;
+    b.enqueueAsyncAppDetailNotification = () => true;
+    const actor = {sessionToken:"admin"};
+    assert(c.saveAppDetail("first","new1",actor).success);
+    const second = c.saveAppDetail("second","new2",actor);
+    assert(second.success);
+    const values = list => Array.from(list, item => item.value);
+    assert.deepEqual(values(second.appDetails), ["new1","new2"]);
+    assert.deepEqual(values(c.getAppDetailsData(actor)), ["new1","new2"]);
+    sheet.getRange = () => ({setValues() {}});
+    assert.equal(c.saveAppDetail("second","lost",actor).success, false);
+    assert.deepEqual(values(c.getAppDetailsData(actor)), ["new1","new2"]);
+});
+
+run("configured settings and task sources win over a warmed Users workbook and stale sheet location", () => {
+    const {context:c, properties} = makeServer();
+    const b = c.backendServices;
+    const settings = fakeSheet([["Key","Value"],["appVersion","live"]]);
+    const preferred = {getSheetByName: n => n === "App Details" ? settings : null};
+    const tasks = fakeSheet([["Task ID"]]);
+    const live = {getSheetByName:n => n === "Plan My Day" ? tasks : null};
+    c.SpreadsheetApp = {openByUrl: u => u === "preferred" ? preferred : u === "tasks" ? live : c.stale};
+    c.stale = {getSheetByName: () => fakeSheet([["Key","Value"],["appVersion","old"]])};
+    vm.runInContext("executionCache.usersWorkbook = stale", c);
+    properties.set("APP_DETAILS_SPREADSHEET_URL","preferred");
+    assert.equal(b.getAppDetailsWorkbook(),preferred);
+    c.CacheService.getScriptCache().put("tasks_sheet_loc_v2",JSON.stringify({url:"stale",sheetName:"Plan My Day"}));
+    b.getDynamicAppDataSpreadsheetUrl = () => "tasks";
+    assert.equal(c.realTasksSheet(false),tasks);
+});
+
+run("Plan My Day drops stale tasks and badge counts after the sheet becomes empty", () => {
+    const {context:c,taskRows} = makeServer();
+    c.requireAuthSession = () => ({email:"owner@example.test",roleLower:"user"});
+    taskRows.push(["TSK-test","owner@example.test","Test","None","No","Normal","Open","2026-12-31","2026-12-01","owner@example.test"]);
+    assert.equal(JSON.parse(c.getTasks("owner")).length,1);
+    assert.equal(JSON.parse(c.getTasksSummary("owner")).openCount,1);
+    taskRows.pop();
+    assert.deepEqual(JSON.parse(c.getTasks("owner")),[]);
+    assert.equal(JSON.parse(c.getTasksSummary("owner")).openCount,0);
+    assert(!frontend.includes("tasksDir_") && !frontend.includes("appDetailsData_v2_p"));
+});
+
 run("App Configuration resolves a populated alias alongside a header-only App Details tab", () => {
     const { context } = makeServer();
     const empty = { ...fakeSheet([["Key", "Value"]]), getName: () => "App Details" };
@@ -499,7 +663,7 @@ run("App Configuration resolves a populated alias alongside a header-only App De
     assert.equal(result.totalCount, 1);
     assert.equal(result.rows[0].value, "Example Portal");
     settings[1][1] = "Updated Portal";
-    assert.equal(context.getAppDetailsData({ sessionToken: "admin" }, { page: 1 }).rows[0].value, "Example Portal");
+    assert.equal(context.getAppDetailsData({ sessionToken: "admin" }, { page: 1 }).rows[0].value, "Updated Portal");
     assert.equal(context.getAppDetailsData({ sessionToken: "admin" }, { page: 1, refresh: true }).rows[0].value, "Updated Portal");
 });
 

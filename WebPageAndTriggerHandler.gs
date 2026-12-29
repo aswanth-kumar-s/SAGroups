@@ -737,24 +737,17 @@ function discoverPopulatedAppDetailsWorkbookInDrive() {
 }
 
 /**
-* Returns the workbook containing the populated App Details configuration sheet (Users workbook prioritized).
+* Returns the workbook containing the populated App Details configuration sheet, checking configured locations first.
 */
 backendServices.getAppDetailsWorkbook = function getAppDetailsWorkbook() {
   if (executionCache.appDetailsWorkbook) return executionCache.appDetailsWorkbook;
   let emptyFallbackWb = null;
   try {
-    const uWb = executionCache.usersWorkbook || (executionCache.usersSheet && executionCache.usersSheet.getParent ? executionCache.usersSheet.getParent() : null);
-    if (uWb) {
-      const uAd = backendServices.findAppDetailsSheet(uWb);
-      if (uAd && uAd.getLastRow() > 1) return (executionCache.appDetailsWorkbook = uWb);
-      if (uAd && !emptyFallbackWb) emptyFallbackWb = uWb;
-    }
-  } catch (uErr) {}
-  try {
     const props = PropertiesService.getScriptProperties();
     const fastKeys = [
       "APP_DETAILS_SPREADSHEET_URL",
-      "AUTO_DISCOVERED_APP_DETAILS_SPREADSHEET_URL"
+      "AUTO_DISCOVERED_APP_DETAILS_SPREADSHEET_URL",
+      "AUTO_DISCOVERED_APP_DETAILS_URL"
     ];
     for (let i = 0; i < fastKeys.length; i++) {
       const u = props.getProperty(fastKeys[i]);
@@ -767,6 +760,14 @@ backendServices.getAppDetailsWorkbook = function getAppDetailsWorkbook() {
       } catch (eFast) {}
     }
   } catch (eFastWrap) {}
+  try {
+    const uWb = executionCache.usersWorkbook || (executionCache.usersSheet && executionCache.usersSheet.getParent ? executionCache.usersSheet.getParent() : null);
+    if (uWb) {
+      const uAd = backendServices.findAppDetailsSheet(uWb);
+      if (uAd && uAd.getLastRow() > 1) return (executionCache.appDetailsWorkbook = uWb);
+      if (uAd && !emptyFallbackWb) emptyFallbackWb = uWb;
+    }
+  } catch (uErr) {}
   try {
     const active = SpreadsheetApp.getActiveSpreadsheet();
     if (active) {
@@ -781,7 +782,6 @@ backendServices.getAppDetailsWorkbook = function getAppDetailsWorkbook() {
   try {
     const props = PropertiesService.getScriptProperties();
     const urlKeys = [
-      "AUTO_DISCOVERED_APP_DETAILS_URL",
       "BASE_APP_DATA_SPREADSHEET_URL",
       "APP_DATA_SPREADSHEET_URL",
       "USERS_SPREADSHEET_URL"
@@ -1879,6 +1879,8 @@ backendServices.encryptValue = function encryptValue(val) {
   if (val === null || val === undefined || val === "") return "";
   const str = String(val);
   if (str.startsWith("ENC_")) return str;
+  const dataKey = dataCipherKey_(false);
+  if (dataKey) return sealDataCell_(str, dataKey);
   const key = backendServices.getEncryptKey();
   const keyCodes = executionCache.encryptKeyCodes;
   const keyLen = keyCodes.length;
@@ -1898,6 +1900,7 @@ backendServices.decryptValue = function decryptValue(val) {
     return Utilities.formatDate(val, "Asia/Kolkata", "yyyy-MM-dd");
   }
   const str = String(val).trim();
+  if (str.startsWith("ENC_GCM:")) return openDataCell_(str);
   if (!str) return "";
   if (/^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/.test(str)) {
     return str;
@@ -3391,9 +3394,9 @@ function executeManualResetFailedLoginAttempts(authToken) {
     backendServices.resetFailedLoginAttempts(backendServices.getManualTriggerScopeSet(session), true) + " account(s).", "", authToken, "executeManualResetFailedLoginAttempts");
 }
 
-function loginUser(identifier, pin, portalMode) {
+function loginUser(identifier, pin, portalMode, remember) {
   try {
-    return withScriptLock(() => backendServices.loginUserWithAttemptCheck(identifier, pin, portalMode));
+    return withScriptLock(() => backendServices.loginUserWithAttemptCheck(identifier, pin, portalMode, remember === true));
   } catch (error) {
     return { success: false, message: "Sign-in is temporarily unavailable. Please try again." };
   }
@@ -3452,9 +3455,8 @@ backendServices.legacyPinEmails = function legacyPinEmails(props, key) {
   } catch (err) { return []; }
 };
 
-backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(identifier, pin, portalMode) {
-  const cleanId = String(identifier || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
-  const cleanIdEmail = extractCleanEmail(cleanId);
+backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(identifier, pin, portalMode, remember) {
+  let cleanId = String(identifier || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
   const cleanPin = String(pin || "").trim();
 
   if (!cleanId) return { success: false, message: "Please enter your username or email." };
@@ -3488,6 +3490,16 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
   const roleCol = userCols.roleCol;
 
   const contactCol = userCols.contactCol;
+  const deviceTag = (prefix, email) => computeHmacSha256Hex("remember|" + prefix + "|" + email, backendServices.getHmacSecret());
+  if (cleanId.startsWith("device:")) {
+    const parts = cleanId.split(":");
+    const prefix = parts.slice(0, 3).join(":");
+    const matched = /^device:\d{13}:[a-f0-9]{32}:[a-f0-9]{64}$/.test(cleanId) && Number(parts[1]) > Date.now() &&
+      allUsers.find(row => !row[userCols.sharedInternalEmailCol] && constantTimeEquals(parts[3], deviceTag(prefix, extractCleanEmail(row[emailCol]))));
+    if (!matched) return {success:false, forgetDevice:true, message:"Please enter your email again."};
+    cleanId = extractCleanEmail(matched[emailCol]);
+  }
+  const cleanIdEmail = extractCleanEmail(cleanId);
   const cleanIdDigits = cleanId.replace(/\D/g, "");
   const isEmailInput = cleanId.includes("@");
 
@@ -3595,7 +3607,7 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
 
       let isEncryptedMatch = false;
       try {
-        if (constantTimeEquals(backendServices.encryptValue(cleanPin), storedStr)) isEncryptedMatch = true;
+        if (!storedStr.startsWith("ENC_") && !dataCipherKey_(false) && constantTimeEquals(backendServices.encryptValue(cleanPin), storedStr)) isEncryptedMatch = true;
       } catch (e) {}
 
       let isEmailSaltMatch = false;
@@ -3863,9 +3875,12 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
     }
   } catch (bdayErr) {}
 
+  const prefix = remember ? "device:" + (Date.now() + 30 * 86400000) + ":" + Utilities.getUuid().replace(/-/g, "") : "";
   return {
     success: true,
     sessionToken: sessionToken,
+    rememberedDevice: prefix ? prefix + ":" + deviceTag(prefix, cleanUserEmail) : "",
+    birthdayTag: computeHmacSha256Hex("birthday|" + cleanUserEmail, backendServices.getHmacSecret()).slice(0, 32),
     publicConfig: buildPublicAppConfig(loginConfig),
     message: "Success - Logging in",
     user: safeProfile,
@@ -10145,33 +10160,34 @@ function isGoldTransactionsCandidateSheet(sheet) {
 */
 backendServices.getTasksWorkbook = function getTasksWorkbook() {
   if (executionCache.tasksWorkbook) return executionCache.tasksWorkbook;
-  try {
-    const url = String(backendServices.getDynamicAppDataSpreadsheetUrl() || "").trim();
-    if (url) {
-      return (executionCache.tasksWorkbook = SpreadsheetApp.openByUrl(url));
-    }
-  } catch (e) {}
+  let url = "";
+  try { url = String(backendServices.getDynamicAppDataSpreadsheetUrl() || "").trim(); } catch (e) {}
+  if (url) return (executionCache.tasksWorkbook = SpreadsheetApp.openByUrl(url));
   const driveTasksWb = openWorkbookViaCacheOrDrive("wb_url_tasks", ["FTH - Tasks", "FM - Tasks"], null);
   if (driveTasksWb) return (executionCache.tasksWorkbook = driveTasksWb);
   return (executionCache.tasksWorkbook = backendServices.getBaseAppDataWorkbook());
 };
+
+function inspectDataSources_() {
+  const settings = backendServices.findAppDetailsSheet(backendServices.getAppDetailsWorkbook());
+  if (!settings) throw new Error("App Details sheet not found.");
+  executionCache.appDetailsSheet = settings;
+  backendServices.getAppDetailsConfig(true);
+  const describe = sheet => sheet ? {
+    workbook: sheet.getParent().getName(), tab: sheet.getName(),
+    link: sheet.getParent().getUrl().split("#")[0] + "#gid=" + sheet.getSheetId(),
+    rowsBelowHeader: Math.max(0, sheet.getLastRow() - 1)
+  } : null;
+  const result = {appDetails: describe(settings), planMyDay: describe(backendServices.getTasksSheet(false))};
+  console.log(JSON.stringify(result));
+  return result;
+}
 
 /**
 * Returns or initializes the Plan My Day Tasks sheet.
 */
 backendServices.getTasksSheet = function getTasksSheet(createIfMissing = true) {
   if (executionCache.tasksSheet) return executionCache.tasksSheet;
-  try {
-    const cachedLoc = CacheService.getScriptCache().get("tasks_sheet_loc_v2");
-    if (cachedLoc) {
-      const parsed = JSON.parse(cachedLoc);
-      if (parsed && parsed.url && parsed.sheetName) {
-        const wbCached = SpreadsheetApp.openByUrl(parsed.url);
-        const shCached = wbCached ? wbCached.getSheetByName(parsed.sheetName) : null;
-        if (shCached) return (executionCache.tasksSheet = shCached);
-      }
-    }
-  } catch (eCache) {}
   const wb = backendServices.getTasksWorkbook();
   const configuredTasksName = getConfiguredAppSheetName("tasks", "Plan My Day");
   let sheet = wb.getSheetByName(configuredTasksName) || wb.getSheetByName("Plan My Day") || wb.getSheetByName("Tasks") || wb.getSheetByName("PlanMyDay");
@@ -10188,9 +10204,6 @@ backendServices.getTasksSheet = function getTasksSheet(createIfMissing = true) {
     sheet.appendRow(["Task ID", "Assignee", "Description", "Priority", "Status", "Due Date", "Created Date", "Created By", "Recurrence"]);
     sheet.getRange(1, 1, 1, 9).setFontWeight("bold").setBackground("#f1f5f9");
   }
-  try {
-    if (wb && sheet) CacheService.getScriptCache().put("tasks_sheet_loc_v2", JSON.stringify({ url: wb.getUrl(), sheetName: sheet.getName() }), 3600);
-  } catch (ePut) {}
   executionCache.tasksSheet = sheet;
   return executionCache.tasksSheet;
 };
@@ -10250,8 +10263,9 @@ function getTasks(authToken, options) {
     if (!session) return options ? JSON.stringify({ rows: [], page: 1, pageSize: 10, totalCount: 0, totalPages: 0 }) : JSON.stringify([]);
     const targetEmail = session.email;
     const cleanTarget = extractCleanEmail(targetEmail);
-    const fullJson = getOrComputeSummary_("tasksList_" + targetEmail, () => {
-      const sheet = backendServices.getTasksSheet();
+    const fullJson = (() => {
+      const sheet = backendServices.getTasksSheet(false);
+      if (!sheet) return "[]";
       const rows = sheet.getDataRange().getValues();
       if (rows.length <= 1) return JSON.stringify([]);
 
@@ -10364,7 +10378,7 @@ function getTasks(authToken, options) {
       });
 
       return JSON.stringify(userTasks);
-    }, options?.refresh === true);
+    })();
     if (options && typeof options === "object" && options.page) {
       const allTasks = JSON.parse(fullJson || "[]");
       const pageSize = Math.max(1, Math.min(50, Number(options.pageSize) || 10));
@@ -10394,7 +10408,7 @@ function getTasksSummary(authToken) {
   if (!session) {
     return JSON.stringify({ openCount: 0, overdueCount: 0, dueTodayCount: 0, assignedByMeCount: 0, tasks: [] });
   }
-  return getOrComputeSummary_("tasksSummary_" + session.email, () => backendServices.computeTasksSummaryForEmail(session.email));
+  return backendServices.computeTasksSummaryForEmail(session.email);
 }
 
 /**
@@ -10407,8 +10421,8 @@ backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEma
       return JSON.stringify({ openCount: 0, overdueCount: 0, dueTodayCount: 0, assignedByMeCount: 0, tasks: [] });
     }
     const isAdmin = false;
-    const sheet = backendServices.getTasksSheet();
-    const rows = sheet.getDataRange().getValues();
+    const sheet = backendServices.getTasksSheet(false);
+    const rows = sheet ? sheet.getDataRange().getValues() : [];
     if (rows.length <= 1) {
       return JSON.stringify({ openCount: 0, overdueCount: 0, dueTodayCount: 0, assignedByMeCount: 0, tasks: [] });
     }
@@ -10530,7 +10544,7 @@ backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEma
       tasks: userTasks
     });
   } catch (e) {
-    return JSON.stringify({ openCount: 0, overdueCount: 0, dueTodayCount: 0, assignedByMeCount: 0, tasks: [] });
+    throw new Error("Could not load Plan My Day counts.");
   }
 };
 
@@ -12028,7 +12042,7 @@ function clearAppDetailsCache_(clearUrlDiscovery = false) {
 function getAppDetailsData(authToken, options) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
   if (!session) return options ? { success: false, message: "Sign in as a manager to view App Details." } : [];
-  const allRows = getOrComputeSummary_("appDetailsDirectory", () => {
+  const allRows = (() => {
     let sheet = backendServices.getAppDetailsSheet();
     let vals = sheet ? sheet.getDataRange().getValues() : [];
     if (!vals || vals.length <= 1) {
@@ -12039,7 +12053,7 @@ function getAppDetailsData(authToken, options) {
     }
     if (!vals || vals.length <= 1) return [];
     return buildAppDetailsRowsFromValues_(vals);
-  }, options?.refresh === true);
+  })();
   if (options && typeof options === "object" && options.page) {
     const pageSize = Math.max(1, Math.min(50, Number(options.pageSize) || 10));
     const sorted = (Array.isArray(allRows) ? allRows.slice() : []).sort((a, b) => String((a && a.key) || "").localeCompare(String((b && b.key) || "")));
@@ -12310,7 +12324,7 @@ function saveAppDetail(key, value, authToken, description) {
 
   return withScriptLock(() => {
     const sheet = backendServices.getAppDetailsSheet();
-    const vals = sheet.getDataRange().getValues();
+    let vals = sheet.getDataRange().getValues();
     const cols = getAppDetailsColumnIndexes_(vals);
     let foundRow = -1;
     let oldVal = "";
@@ -12348,17 +12362,21 @@ function saveAppDetail(key, value, authToken, description) {
     if (cols.descIdx >= 0) rowArr[cols.descIdx] = encDesc;
     if (!isCreate) {
       sheet.getRange(foundRow, 1, 1, rowWidth).setValues([rowArr]);
-      for (let c = 0; c < rowWidth; c++) vals[foundRow - 1][c] = rowArr[c];
       for (let dIdx = duplicateRowsToDelete.length - 1; dIdx >= 0; dIdx--) {
         const dupRow = duplicateRowsToDelete[dIdx];
         sheet.deleteRow(dupRow);
-        vals.splice(dupRow - 1, 1);
       }
     } else {
       sheet.appendRow(rowArr);
-      vals.push(rowArr);
     }
 
+    if (typeof SpreadsheetApp !== "undefined" && SpreadsheetApp.flush) SpreadsheetApp.flush();
+    vals = sheet.getDataRange().getValues();
+    const persisted = vals.slice(1).find(row => row[cols.keyIdx] === encKey);
+    if (!persisted || persisted[cols.valIdx] !== encVal || (cols.descIdx >= 0 && persisted[cols.descIdx] !== encDesc)) {
+      clearAppDetailsCache_();
+      return { success: false, message: "Could not verify this setting in App Details. Refresh before retrying." };
+    }
     const isUrlKey = cleanKey.toLowerCase().includes("url");
     clearAppDetailsCache_(isUrlKey);
     const warmedCfg = {};
@@ -12436,11 +12454,11 @@ function deleteAppDetail(key, authToken) {
     if (deletedKeyName.toLowerCase() === "appscheduledmaintanencedate" && removed) {
       backendServices.onMaintenanceChange(backendServices.decryptValue(removed) || removed, "", session.email);
     }
-    vals.splice(foundRow - 1, 1);
+    if (typeof SpreadsheetApp !== "undefined" && SpreadsheetApp.flush) SpreadsheetApp.flush();
     const isUrlKey = cleanKey.toLowerCase().includes("url");
     clearAppDetailsCache_(isUrlKey);
     invalidateSummaryCache_();
-    const updatedRows = buildAppDetailsRowsFromValues_(vals);
+    const updatedRows = buildAppDetailsRowsFromValues_(sheet.getDataRange().getValues());
 
     return {
       success: true,

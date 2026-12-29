@@ -9,13 +9,14 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | File | Purpose |
 | --- | --- |
 | `WebPageAndTriggerHandler.gs` | Core backend RPCs, authentication/session security, encryption helpers, Finance/Non-Auction, Gold, Events, Plan My Day, and Manager Portal handlers |
+| `DataEncryption.gs` | Permanent AES-GCM library and encrypted cell helpers |
 | `TriggersAndSchedules.gs` | Time-driven scheduled jobs, Manager Portal manual trigger handlers, async queue worker, public config, maintenance checks, and year-end `resetSheets` rollover |
 | `AutomatedSelfTest.gs` | 7 modular Apps Script QA self-test suites (`runQaSuite1`–`runQaSuite7` and `runAllAutomatedSelfTests`) using an isolated dummy workbook with in-memory mail capture |
 | `WebPage.html` | Unified single-page frontend (Login, Sign Up, Forgot PIN, Home Dashboard, Finance, Gold, Events, Plan My Day, and Manager Portal: Users, App Details, Triggers) |
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (97 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (119 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `browser-regression-tests.cjs` | Browser end-to-end verification script |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
@@ -35,6 +36,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 ## Setup & Deployment (Google Apps Script)
 
 1. Open your Google Apps Script project and add/update:
+   - `DataEncryption.gs` (permanent)
    - `WebPageAndTriggerHandler.gs`
    - `TriggersAndSchedules.gs`
    - `AutomatedSelfTest.gs`
@@ -91,3 +93,26 @@ Allow separate time windows for dependent jobs. The Manager Portal can run eithe
 5. Preview again. Expect zero pending current and history cells. Test sign-in and PIN changes with a test account. Remove TempPinMigration.gs from the editor. If execution stopped partway through, retain both properties, repeat preview and resume apply. Writes are per cell. Do not revert to a server that cannot read PIN2. For recovery, restore the matching keys and only affected cells after checking for newer changes.
 
 A valid login refreshes App Details, with cached settings available if the sheet read fails. Other requests use a five-minute cache. Logout clears client account data and invalidates server App Details and summary caches when the active token is revoked. Old summary entries expire naturally. Remember Me and theme preferences remain. Timing tests use local mocks, so measure real execution times in Apps Script before setting latency targets.
+
+## Data encryption rollout
+
+This is separate from the PIN migration. No live data is changed by copying these files. New writes through `encryptValue` switch to AES-256-GCM only after activation. The bundled MIT-licensed @noble/ciphers 1.3.0 runs locally in Apps Script. Each encrypted value uses a fresh nonce, UTF-8 and an authentication tag. Plaintext fields, formulas, headers, PIN verifiers, existing caches, external backups and older spreadsheet revisions are outside the conversion. Existing legacy cells cannot prove their original integrity. Verify known values before conversion.
+
+1. Test in a private copy with isolated Script Properties and verified test-only workbook links. Back up all target workbooks and Script Properties separately. Confirm recovery. Limit editor access. Pause sign-ins, edits and scheduled writers during conversion.
+2. Deploy `DataEncryption.gs`, `WebPageAndTriggerHandler.gs` and `WebPage.html` together. Retire incompatible deployments. Keep the current TriggersAndSchedules.gs. Add `TempDataMigration.gs` to the editor temporarily. Never install triggers for the migration.
+3. Run `prepareDataEncryption_` with no pending key. It records a source fingerprint and logs sheet links. Review every link privately. If a wanted sheet is absent or points elsewhere, stop and fix configuration, then repeat preview. `inspectDataSources_` also reports App Details and Plan My Day locations and row counts. Confirm the original `encryptKey` is intact.
+4. Open `GenerateDataKey.html` locally using a trusted browser. Do not deploy it. Generate one key, save it privately in a password manager and set the Apps Script **Script Property** `PENDING_DATA_KEY` to the same 64 lower-case hex characters. Clear the clipboard and close the page. Run `prepareDataEncryption_` again. It verifies the source fingerprint, installs the key, tests it and removes the pending property. Back up `DATA_ENCRYPTION_KEY`, `DATA_KEY_CHECK`, `DATA_MIGRATION_PLAN` and the original `encryptKey`. Never replace or remove these properties.
+5. Run each function separately. Repeat the same one on MORE. DONE ends that group. Investigate NO SHEETS. Each run aims for 60 seconds and up to 12 blocks. A slow service call can exceed this target.
+
+| Function | Scope |
+| --- | --- |
+| `migrateFinance_` | Parties, MonthlyLedger, ChitOverview, NonAuctionChits |
+| `migrateGoldAndEvents_` | Selected Gold and Event sheets |
+| `migrateTasks_` | Selected Plan My Day sheet |
+| `migrateOtherSheets_` | Users including encrypted history and shared identities, OTP History, App Details |
+
+The tool converts marked legacy ENC_ cells, checks authenticated cells and skips unmarked values. It verifies each block before advancing the cursor. On interruption, keep the same keys and workbook, prevent edits and rerun the same function. A partial block is safe to reread. Stop on key, source or data errors. Compare affected cells to backups before any restoration. Do not restore an old server over converted data. Verify sign-in, balances, task counts, settings, a new write and a reload before removing only TempDataMigration.gs and resuming writers. Repeating a finished group scans it again for verification.
+
+## Freshness and browser privacy
+
+App Details checks persisted values after saving. Explicit and discovered App Details workbook URLs take priority over an already opened Users workbook. The task screen and home summary fetch fresh rows on opening. Previously saved user identifiers and name-based birthday keys are cleared on load. Remember Me stores an opaque signed identifier for 30 days. A PIN is still required. Type an email to switch accounts or to use Forgot PIN. Uncheck Remember Me to remove the saved identifier.

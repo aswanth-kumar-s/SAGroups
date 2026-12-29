@@ -11707,11 +11707,6 @@
               setVal('card-ceremony-paid', fmt(d.totalCeremonyPaid || 0));
               cacheTile("ceremonyPaid", { totalCeremonyPaid: Number(d.totalCeremonyPaid) || 0 });
           }
-          if (d.openTaskCount !== undefined) {
-              const openTasksVal = Number(d.openTaskCount) || 0;
-              setVal('card-my-tasks', String(openTasksVal), openTasksVal > 0 ? '#06b6d4' : 'var(--text-heading)');
-              cacheTile("openTasks", { openTaskCount: openTasksVal });
-          }
       }
 
       // Syncs User 2's cache when another user modifies shared data on the server.
@@ -11733,7 +11728,7 @@
                       else if (window.currentActiveTabId === "interestandchit" && typeof loadSheetData === "function") loadSheetData();
                       else if (window.currentActiveTabId === "gold" && typeof showGoldTransactions === "function") showGoldTransactions(true);
                       else if (window.currentActiveTabId === "ceremonial" && typeof showEventContributions === "function") showEventContributions(true);
-                      else if (window.currentActiveTabId === "tasks" && typeof showTasks === "function") showTasks(true);
+                      else if (window.currentActiveTabId === "tasks" && typeof showTasks === "function") showTasks(undefined, true);
                   } else {
                       window.lastKnownSummaryEpoch = String(epoch);
                   }
@@ -11843,7 +11838,7 @@
           } catch (e) {}
           try {
               for (const key of Object.keys(localStorage)) {
-                  if (key === "active_session_email" || key === "remember_me_checked" || key.startsWith("maint_dismissed_")) {
+                  if (key === "remembered_user" || (key.startsWith("birthday_poppers_") && !/^birthday_poppers_\d{4}_[a-f0-9]{32}$/.test(key)) || key === "active_session_email" || key === "remember_me_checked" || key.startsWith("maint_dismissed_")) {
                       localStorage.removeItem(key);
                   }
               }
@@ -11920,17 +11915,6 @@
       function isUserBirthdayToday(dobVal) {
           if (!dobVal) return false;
           try {
-              if (typeof dobVal === "string" && dobVal.startsWith("ENC_")) {
-                  try {
-                      const key = "Finance Management Encryption";
-                      const b64 = atob(dobVal.substring(4));
-                      let dec = "";
-                      for (let i = 0; i < b64.length; i++) {
-                          dec += String.fromCharCode(b64.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-                      }
-                      dobVal = dec;
-                  } catch (e) {}
-              }
               const today = new Date();
               const curM = today.getMonth();
               const curD = today.getDate();
@@ -12744,10 +12728,20 @@
           const remCb = document.getElementById("remember-me");
           if (idEl) {
               try {
-                  const savedUser = localStorage.getItem("remembered_user");
-                  if (savedUser) {
-                      idEl.value = savedUser;
-                      if (remCb) remCb.checked = true;
+                  const saved = localStorage.getItem("remembered_device") || "";
+                  if (CURRENT_AUTH_STATE === "Login" && remCb && /^device:\d{13}:[a-f0-9]{32}:[a-f0-9]{64}$/.test(saved) && Number(saved.split(":")[1]) > Date.now()) {
+                      remCb.checked = true;
+                      idEl.dataset.savedDevice = saved;
+                      idEl.required = false;
+                      idEl.placeholder = "Saved account or enter email";
+                      remCb.addEventListener("change", () => {
+                          if (!remCb.checked) {
+                              delete idEl.dataset.savedDevice;
+                              idEl.required = true;
+                              idEl.placeholder = "Email address";
+                              try { localStorage.removeItem("remembered_device"); } catch (e) {}
+                          }
+                      });
                   }
               } catch (e) {}
               idEl.addEventListener("keypress", function(e) {
@@ -12784,7 +12778,7 @@
           const pinEl = document.getElementById("logged-user-pin");
           if (pinEl) {
               if (focusInputs && CURRENT_AUTH_STATE !== "Sign Up") {
-                  if (idEl && idEl.value) pinEl.focus();
+                  if (idEl && (idEl.value || idEl.dataset.savedDevice)) pinEl.focus();
                   else if (idEl) idEl.focus();
                   else pinEl.focus();
               }
@@ -15382,14 +15376,12 @@
 
       function getBirthdayCelebrationStorageKey(firstName) {
           const year = new Date().getFullYear();
-          const accountKey = String((typeof APP_USER_DATA !== "undefined" && APP_USER_DATA && (APP_USER_DATA[1] || APP_USER_DATA[0])) || "user").trim().toLowerCase();
-          const nameKey = String(firstName || "").trim().toLowerCase();
-          return "birthday_poppers_" + year + "_" + accountKey + "_" + nameKey;
+          return "birthday_poppers_" + year + "_" + window.birthdayTag;
       }
 
       function hasCelebratedBirthdayThisYear(firstName) {
           try {
-              return Boolean(firstName && localStorage.getItem(getBirthdayCelebrationStorageKey(firstName)) === "1");
+              return Boolean(firstName && window.birthdayTag && localStorage.getItem(getBirthdayCelebrationStorageKey(firstName)) === "1");
           } catch (e) {
               return false;
           }
@@ -15397,7 +15389,7 @@
 
       function markBirthdayCelebratedThisYear(firstName) {
           try {
-              if (firstName) localStorage.setItem(getBirthdayCelebrationStorageKey(firstName), "1");
+              if (firstName && window.birthdayTag) localStorage.setItem(getBirthdayCelebrationStorageKey(firstName), "1");
           } catch (e) {}
       }
 
@@ -15769,7 +15761,9 @@
           const remCb = document.getElementById("remember-me");
           if (!pinInput) return;
 
-          const identifierVal = normalizeEmailAddress(idInput ? idInput.value : APP_USER_DATA[1]);
+          const typedEmail = normalizeEmailAddress(idInput ? idInput.value : APP_USER_DATA[1]);
+          const remembered = !typedEmail && remCb?.checked && idInput?.dataset.savedDevice;
+          const identifierVal = typedEmail || remembered;
           const pinVal = pinInput.value.toString().trim();
           pinInput.value = pinVal;
 
@@ -15780,7 +15774,7 @@
           if (!identifierVal) {
               if (idInput) setFieldError(idInput, "Email address is required.");
               loginHasErr = true;
-          } else if (!emailRegex.test(identifierVal)) {
+          } else if (!remembered && !emailRegex.test(identifierVal)) {
               if (idInput) setFieldError(idInput, "Please enter a valid email address.");
               loginHasErr = true;
           }
@@ -15842,7 +15836,8 @@
                   };
               }
 
-              const sameEmail = normalizeEmailAddress(idInput?.value) === identifierVal;
+              if (resObj?.forgetDevice && remCb) { remCb.checked = false; remCb.dispatchEvent(new Event("change")); }
+              const sameEmail = normalizeEmailAddress(idInput?.value) === typedEmail;
               renderLoginAttemptHint(sameEmail && resObj?.invalidCredentials ? resObj.attemptsRemaining : null);
               if (resObj?.attemptBlocked) {
                   if (sameEmail) showToast(resObj.message || "Temporarily blocked after too many invalid PIN attempts.", true, true);
@@ -15872,13 +15867,14 @@
                       APP_USER_NAMES = resObj.userNames;
                   }
 
-                  if (remCb && remCb.checked) {
+                  window.birthdayTag = resObj.birthdayTag || "";
+                  if (remCb && remCb.checked && resObj.rememberedDevice) {
                       try {
-                          localStorage.setItem("remembered_user", identifierVal);
+                          localStorage.setItem("remembered_device", resObj.rememberedDevice);
                       } catch (e) {}
                   } else {
                       try {
-                          localStorage.removeItem("remembered_user");
+                          localStorage.removeItem("remembered_device");
                       } catch (e) {}
                   }
 
@@ -15977,7 +15973,7 @@
               }
               document.body.classList.remove("loading");
               showToast("Error signing in: " + (err.message || err));
-          }).loginUser(identifierVal, pinVal, "user");
+          }).loginUser(identifierVal, pinVal, "user", Boolean(remCb?.checked));
       }
 
       // Handles auth-card profile completion or Forgot PIN verification submission.
@@ -16328,7 +16324,7 @@
               if (/^Success\b/i.test(result)) {
                   clearClientCache();
                   if (identity === normalizeEmailAddress(APP_USER_DATA[1])) {
-                      try { localStorage.removeItem("remembered_user"); } catch (error) {}
+                      try { localStorage.removeItem("remembered_device"); } catch (error) {}
                       logoutApp();
                   } else {
                       closePopup();
@@ -17012,7 +17008,7 @@
           switchHomeBullionTab("gold");
           try {
               if (allowTasks && typeof updateTasksBadgeAndCards === "function") {
-                  updateTasksBadgeAndCards();
+                  updateTasksBadgeAndCards(true);
               }
               if (typeof endLoad === "function") endLoad();
               document.body.classList.remove("loading");
@@ -17198,19 +17194,6 @@
               }, ['card-ceremony-paid']);
           }
 
-          if (allowTasks) {
-              loadHomeTileAsync("openTasks", "getHomeOpenTasksTile", (d) => {
-                  const openTasksVal = d.openTaskCount !== undefined ? d.openTaskCount : 0;
-                  setVal('card-my-tasks', String(openTasksVal), openTasksVal > 0 ? '#06b6d4' : 'var(--text-heading)');
-                  if (typeof updateTasksBadgeAndCards === "function") updateTasksBadgeAndCards();
-              }, ['card-my-tasks']);
-
-              loadHomeTileAsync("overdueTasks", "getHomeOverdueTasksTile", (d) => {
-                  const overdueTasksVal = d.overdueTaskCount !== undefined ? d.overdueTaskCount : 0;
-                  setVal('card-overdue-tasks', String(overdueTasksVal), overdueTasksVal > 0 ? '#ff0055' : 'var(--text-heading)');
-                  if (typeof updateTasksBadgeAndCards === "function") updateTasksBadgeAndCards();
-              }, ['card-overdue-tasks']);
-          }
       }
 
       // Expands or collapses the admin Manual Trigger Controls panel on the Home view.
@@ -21433,17 +21416,6 @@
                           td.textContent = mgrEmails.length > 0 ? mgrEmails.map((em) => getUserDisplayName(em)).join(", ") : "";
                       } else if (rowIndex !== 0 && (col === colMap.dobIdx || col === colMap.pinDateIdx) && row[col]) {
                           let dateVal = row[col];
-                          if (typeof dateVal === "string" && dateVal.startsWith("ENC_")) {
-                              try {
-                                  const key = "Finance Management Encryption";
-                                  const b64 = atob(dateVal.substring(4));
-                                  let dec = "";
-                                  for (let i = 0; i < b64.length; i++) {
-                                      dec += String.fromCharCode(b64.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-                                  }
-                                  dateVal = dec;
-                              } catch (e) {}
-                          }
                           td.textContent = formatDateDDMMYYYY(dateVal);
                       } else if (rowIndex !== 0 && col === colMap.lastLoginIdx && row[col]) {
                           td.textContent = formatLastLoggedInDate(row[col]);
@@ -23262,17 +23234,6 @@
       // Normalizes arbitrary date values into YYYY-MM-DD strings for HTML date inputs.
       function formatIsoDateForInput(val) {
           if (!val) return "";
-          if (typeof val === "string" && val.startsWith("ENC_")) {
-              try {
-                  const key = "Finance Management Encryption";
-                  const b64 = atob(val.substring(4));
-                  let dec = "";
-                  for (let i = 0; i < b64.length; i++) {
-                      dec += String.fromCharCode(b64.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-                  }
-                  val = dec;
-              } catch (e) {}
-          }
           if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
               return val.trim();
           }
@@ -24887,14 +24848,6 @@
           window.appDetailsPage = Math.max(1, Number(window.appDetailsPage) || 1);
           const adPage = window.appDetailsPage;
           const adPageSize = 10;
-          const adCacheKey = `appDetailsData_v2_p${adPage}`;
-          const cachedPayload = !force ? APP_CLIENT_CACHE.get(adCacheKey, 120000) : null;
-          if (cachedPayload && Array.isArray(cachedPayload.rows) && !cachedPayload.rows.some(r => String(r && r.key || "").startsWith("ENC_"))) {
-              endLoad();
-              buildAppDetailsUI(cachedPayload.rows, cachedPayload);
-              return;
-          }
-
           tc.innerHTML = "";
           const loadToken = beginLoad();
           const authEpoch = window.appAuthEpoch;
@@ -24913,9 +24866,6 @@
                       if (data?.success === false) {
                           handleLoadError("Failed to load App Details", new Error(data.message), tc, "Tab: App Details (getAppDetailsData)");
                       } else if (data && !Array.isArray(data) && Array.isArray(data.rows)) {
-                      if (data.rows.length > 0 && !data.rows.some(r => String(r && r.key || "").startsWith("ENC_"))) {
-                          APP_CLIENT_CACHE.set(adCacheKey, data);
-                      }
                       buildAppDetailsUI(data.rows, data);
                   } else {
                       const rows = Array.isArray(data) ? data : [];
@@ -24929,7 +24879,7 @@
                   }
                   handleLoadError("Failed to load App Details", err, tc, "Tab: App Details (getAppDetailsData)");
               })
-              .getAppDetailsData(getAuthToken(), { page: adPage, pageSize: adPageSize, refresh: force });
+              .getAppDetailsData(getAuthToken(), { page: adPage, pageSize: adPageSize, refresh: true });
           } else {
               endLoad();
               handleLoadError("Failed to load App Details", new Error("The App Details service is unavailable."), tc, "Tab: App Details (getAppDetailsData)");
@@ -26222,7 +26172,6 @@
               window.appDetailsPage = page;
               const startIdx = (page - 1) * pageSize;
               const payload = { rows: sorted.slice(startIdx, startIdx + pageSize), page, pageSize, totalCount, totalPages };
-              APP_CLIENT_CACHE.set(`appDetailsData_v2_p${page}`, payload);
               buildAppDetailsUI(payload.rows, payload);
           } else {
               renderAppDetailsManagement(true);
@@ -27073,7 +27022,7 @@
               }
               closePopup();
               try {
-                  localStorage.removeItem("remembered_user");
+                  localStorage.removeItem("remembered_device");
               } catch (e) {}
               logoutApp();
               showToast(res);
@@ -27087,6 +27036,7 @@
       }
 
       // Fetches tasks summary from server and updates bottom bar badge and dashboard cards.
+      let taskSummaryRequest = 0;
       function updateTasksBadgeAndCards(force = false) {
           if (!IS_LOGGED_IN || document.body.classList.contains("auth-mode")) return;
           const badgeInit = document.getElementById("tasks-nav-badge");
@@ -27125,14 +27075,22 @@
               }
           };
 
+          if (force) APP_CLIENT_CACHE.remove("tasksSummary");
           const cachedSum = !force ? APP_CLIENT_CACHE.get("tasksSummary", 120000) : null;
           if (cachedSum) {
               applyTasksSummary(cachedSum);
               return;
           }
           if (typeof google === "undefined" || !google.script || !google.script.run) return;
-          google.script.run.withSuccessHandler((result) => {
-              if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || document.body.classList.contains("auth-mode")) return;
+          const request = ++taskSummaryRequest;
+          google.script.run.withFailureHandler(() => {
+              if (request !== taskSummaryRequest || authEpoch !== window.appAuthEpoch) return;
+              for (const id of ["tasks-nav-badge", "card-my-tasks", "card-overdue-tasks"]) {
+                  const field = document.getElementById(id);
+                  if (field) field.textContent = "Unavailable";
+              }
+          }).withSuccessHandler((result) => {
+              if (request !== taskSummaryRequest || authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || document.body.classList.contains("auth-mode")) return;
               APP_CLIENT_CACHE.set("tasksSummary", result);
               applyTasksSummary(result);
           }).getTasksSummary(getAuthToken());
@@ -27624,7 +27582,7 @@
 
           const userEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim() : "";
           const myClean = extractCleanEmailClient(userEmail);
-          const taskCacheKey = "tasksDir_" + (isAdminUser() ? "admin" : myClean);
+          CURRENT_TASKS_DATA = [];
 
           const renderTasksFromResult = (result) => {
               let data = [];
@@ -27662,7 +27620,7 @@
                   pill.className = "tasks-filter-btn" + (isActive ? " is-active" : "");
                   pill.style.cssText = `padding: 6px 14px; --component-font-size: 12px; font-weight: ${isActive ? '700' : '600'}; border-radius: 30px; cursor: pointer; transition: all 0.2s;`;
                   pill.textContent = f.label;
-                  pill.onclick = () => showTasks(f.id);
+                  pill.onclick = () => { CURRENT_TASKS_FILTER = f.id; renderTasksFromResult(CURRENT_TASKS_DATA); };
                   pillsWrap.appendChild(pill);
               });
 
@@ -27924,15 +27882,8 @@
                   });
               });
 
-              updateTasksBadgeAndCards();
+              updateTasksBadgeAndCards(true);
           };
-
-          const cachedTasks = !force ? APP_CLIENT_CACHE.get(taskCacheKey, 120000) : null;
-          if (cachedTasks) {
-              endLoad();
-              renderTasksFromResult(cachedTasks);
-              return;
-          }
 
           const token = beginLoad();
           const authEpoch = window.appAuthEpoch;
@@ -27940,7 +27891,6 @@
           .withSuccessHandler((result) => {
               endLoad();
               if (isLoadStale(token, 'tasks', authEpoch)) return;
-              APP_CLIENT_CACHE.set(taskCacheKey, result);
               renderTasksFromResult(result);
           }).withFailureHandler((err) => {
               endLoad();
@@ -28263,6 +28213,8 @@
           window.pendingReopenToken = "";
           window.financeChanged = false;
           clearClientCache();
+          window.birthdayTag = "";
+          CURRENT_TASKS_DATA = [];
           window.allCeremonyData = null;
           clearRetiredBrowserStorage();
           APP_USER_DATA = [];
