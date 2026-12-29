@@ -21,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (120 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (124 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -102,7 +102,26 @@ For January through November, assignZeros recalculates changed parties and saves
 
 Allow separate time windows for dependent jobs. The Manager Portal can run either alert check on demand. Annual reset is scheduled only.
 
-## Upgrade after migration
+## Move PIN settings, milestones and non-auction metadata
+
+For an installation that has already completed the AES and Core Vault migrations, use this section only.
+
+1. Back up Finance, Core Vault and Script Properties privately. Pause scheduled writers, queued jobs and user edits. Keep old deployments offline during the change. Save the current WebPageAndTriggerHandler.gs, TriggersAndSchedules.gs, WebPage.html and AutomatedSelfTest.gs in the existing bound project. Keep DataEncryption.gs. Add MigrateAppProperties.gs temporarily. No new trigger is needed.
+2. Run previewAppProperties. This reads the original settings without writing. Check conflicts and unmatched counts. Stop on REVIEW and compare IDs, accounts and backups. Unmatched entries remain in Script Properties. A non-auction map with unmatched entries is retained as a whole. No partial deletion of the map is attempted.
+3. Check Gmail Sent for previously delivered Chit Earnings Reports. The preview lists completed, unmarked ChitOverview row numbers and codes. If a report was already delivered, put only its code in the alreadySent list inside reviewPreviousProfitMail, e.g. ["code1","code2"]. Run reviewPreviousProfitMail and reset the list to []. Skip this step if none were sent. This operation records past delivery without sending mail. A changed row requires a new preview.
+4. Run migrateAppProperties. This copies the same PIN pepper and check to PIN_PEPPER and PIN_KEY_CHECK and writes encrypted Milestone Levels in Users and Chit Metadata in NonAuctionChits. No PIN reset is needed. Keep the new finance state columns last. Run previewAppProperties again. Expect OK and zero changes. Run verifyDataEncryption and require PASS. The protected count can increase.
+5. Redeploy the permanent changes with user traffic still paused. Verify existing PIN login, balances, milestone state, non-auction terms, contact and commission. Do not restore older code over the additional columns. Retire incompatible deployments. If verification fails, keep the original properties and compare the private backup.
+6. Run cleanupAppProperties only after successful validation. It checks the copied values again before removing verified PIN aliases, transferred milestone keys, the completely matched non-auction property, the two retired discovery settings and old maintenance dismissal flags. Keep active signing, encryption, session and queue properties. Remove MigrateAppProperties.gs from Apps Script, deploy the permanent files without the helper and resume normal work. Keep its repository copy for regression tests.
+
+### Repeated operations and delivery
+
+ChitOverview stores encrypted Profit Mail State per retained party ID. Manual and scheduled runs share one lock and recipient grouping. A pending reservation is flushed before sending. Sent rows are skipped. For pending or review rows, check Sent mail before retrying. Leave the cell intact if delivery is uncertain. Only after verifying no delivery, back up the workbook and clear that one state cell to allow a retry. Removing and recreating a row can remove its delivery history.
+
+A new or cloned task form generates one request ID. Resubmitting that request reuses its task on sheets with a Task ID column. Intentional new forms remain distinct. Repeating a closing action does not create a second recurring task. Duplicate open system tasks and identical pending email payloads are suppressed. Separate events, provider retries and interrupted external calls do not carry a universal exactly-once guarantee.
+
+Maintenance notices follow the configured window. The app removes retired maintenance keys on load and no longer writes email-based dismissal keys. Feedback timestamps and theme remain local preferences.
+
+## Earlier AES and Core Vault migration only
 
 1. Back up Finance, Core Vault and Script Properties privately. Pause edits and scheduled writers. For incomplete migrations use the compatible project at commit d15be37. Never regenerate the existing keys.
 2. Replace only DataEncryption.gs on the migrated backend. Run verifyDataEncryption from the editor. Stop on errors or REVIEW. Compare the sheet list and counts with the originals. PASS checks marked ciphertext and migration state across Finance, Core Vault and Script Properties. It cannot establish completeness of plaintext, external backups or previous revisions.

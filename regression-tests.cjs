@@ -70,7 +70,7 @@ function makeServer({ projectUserIdentities = false } = {}) {
     const cache = new Map();
     const triggers = [];
     const emails = [];
-    const users = [headers];
+    const users = [headers.slice()];
     const taskRows = [["Task ID", "Assignee", "Description", "Recurrence", "Calendar", "Priority",
         "Status", "Due Date", "Created Date", "Created By"]];
     const taskStats = { reads: 0, writes: 0 };
@@ -533,6 +533,126 @@ run("Remember Me stores no raw email or PIN in localStorage", () => {
     assert(!frontend.includes('localStorage.setItem("remembered_user"'));
     assert(frontend.includes('placeholder="Enter email"'));
     assert(!frontend.includes("Saved account or enter email"));
+});
+
+run("copy and verify PIN aliases, milestones and metadata before optional cleanup", () => {
+    const {context:c,users,properties:p,sheetEncode:enc,sheetDecode:dec}=makeServer();
+    enableDataKey(c,p);
+    const b=c.backendServices;
+    Object.assign(b,{encryptValue:enc,decryptValue:dec});
+    users.push(["Test",enc("user@example.test")]);
+    const rows=[["Non Auction Id","Organiser","Chit Value","Term 1"],[enc("A"),enc("One"),enc("1000"),enc("25")]];
+    const sheet=fakeSheet(rows);
+    const book={getId:()=>"finance",getSheetByName:()=>sheet};
+    c.SpreadsheetApp={getActiveSpreadsheet:()=>book,flush(){}};
+    b.getSpreadsheet=()=>book;
+    vm.runInContext(read("MigrateAppProperties.gs"),c);
+    p.set("PIN_PEPPER_V2","secret");p.set("PIN_KEY_CHECK_V2",c.computeSha256Hex("secret"));
+    p.set("nonauc_chit_meta",enc(JSON.stringify({A:{commissionPercentage:4}})));
+    const level="milestone_level_user@example.test_personal_gold";
+    p.set(level,"500");
+    const before=JSON.stringify([users,rows,[...p]]);
+    assert.equal(c.previewAppProperties().changes,3);
+    assert.equal(JSON.stringify([users,rows,[...p]]),before);
+    assert.throws(()=>c.cleanupAppProperties(),/Copy/);
+    c.migrateAppProperties();
+    assert.equal(c.migrateAppProperties().changes,0);
+    assert.equal(b.pinKey(true),"secret");
+    p.set(level,"501");
+    assert.throws(()=>c.cleanupAppProperties(),/Conflicts/);
+    p.set(level,"500");
+    p.set("milestone_level_orphan@example.test_team_gold","5");
+    assert.equal(c.cleanupAppProperties().unmatched,1);
+    assert(p.has("milestone_level_orphan@example.test_team_gold"));
+    assert(!p.has(level)&&!p.has("PIN_PEPPER_V2")&&!p.has("nonauc_chit_meta"));
+    assert.equal(b.pinKey(true),"secret");
+    assert.equal(b.userMilestones("user@example.test").personal_gold,500);
+    assert.equal(b.getNonAuctionMetaMap().A.commissionPercentage,4);
+    const tab=b.readDecryptedFinTab("NonAuctionChits");
+    assert.equal(tab.rows[0].length,4);
+    b.writeFinTabRows("NonAuctionChits",[["B","Two",2000,33],["C","One",1000,25]],{oldId:"A",id:"C",fields:{contactNumber:"123"}});
+    assert.equal(dec(rows[2][3]),"25");
+    assert.equal(JSON.parse(dec(rows[2][4])).commissionPercentage,4);
+    assert.equal(JSON.parse(dec(rows[2][4])).contactNumber,"123");
+});
+
+run("profit notices group recipients, survive reordering and block retries after ambiguous delivery", () => {
+    const {context:c,properties:p,sheetEncode:enc,sheetDecode:dec}=makeServer();
+    enableDataKey(c,p);
+    const b=c.backendServices;
+    const rows=[["Party Id","Sheet Name","Chit Value",...Array.from({length:20},(_,i)=>"Term "+(i+1))],
+        ...["A","B","C"].map(id=>[id,"Org "+id,2500,...Array(20).fill(100)])];
+    const sheet=fakeSheet(rows);
+    const sent=[];
+    c.SpreadsheetApp={flush(){}};
+    Object.assign(b,{encryptValue:enc,decryptValue:dec,getSpreadsheet:()=>({getSheetByName:()=>sheet}),
+        getAllUserNameEmailPairs:()=>[],resolveProfitMailRecipients:email=>({to:email}),
+        sendMail:(subject,to)=>{sent.push(to);return to.startsWith("a");},
+        buildChitOverviewMatrix:()=>{
+            const chitRows=b.readDecryptedFinTab("ChitOverview").rows;
+            const values=Array.from({length:30},()=>[""]);
+            for (const r of chitRows) [r[1],2500,0,true,"","",r[0]==="C"?"c@test.example":"a@test.example",...r.slice(3),2000,0,500].forEach((v,i)=>values[i].push(v));
+            return {values,chitRows};
+        }});
+    b.sendChitProfitMail(true,new Set(["a@test.example"]));
+    assert.equal(sent.length,1);
+    const tab=b.readDecryptedFinTab("ChitOverview",null,true);
+    assert.equal(tab.headers.length,23);
+    b.writeFinTabRows("ChitOverview",tab.rows.slice().reverse());
+    assert.match(b.sendChitProfitMail(true),/Check Profit/);
+    b.sendChitProfitMail(true);
+    assert.deepEqual(sent,["a@test.example","c@test.example"]);
+    assert.equal(JSON.parse(dec(rows[1][23])).status,"review");
+    assert.equal(JSON.parse(dec(rows[3][23])).status,"sent");
+    const logs=[];
+    c.console={log:msg=>logs.push(msg)};
+    const book={getId:()=>"finance",getSheetByName:()=>sheet};
+    sheet.getSheetId=()=>5;
+    c.SpreadsheetApp.getActiveSpreadsheet=()=>book;
+    b.getSpreadsheet=()=>book;
+    rows.push(["D","Fourth",2500,...Array(20).fill(100),""]);
+    const migration=read("MigrateAppProperties.gs");
+    vm.runInContext(migration,c);
+    assert.equal(c.reviewPreviousProfitMail(),1);
+    assert.equal(rows[4][23],"");
+    const code=logs[0].split(" ").pop();
+    vm.runInContext(migration.replace("const alreadySent = [];","const alreadySent = ["+JSON.stringify(code)+"];"),c);
+    c.reviewPreviousProfitMail();
+    assert.equal(JSON.parse(dec(rows[4][23])).source,"confirmed history");
+    assert.throws(()=>c.reviewPreviousProfitMail(),/Review the current rows/);
+    b.sendChitProfitMail(true);
+    assert.equal(sent.length,2);
+});
+
+run("identical pending email and system task submissions are coalesced", () => {
+    const {context:c,properties,taskRows}=makeServer();
+    const b=c.backendServices;
+    for(let i=0;i<2;i++) {
+        b.appendSystemTasks(["a@test.example","a@test.example"],"Same","2026-12-28","System");
+        b.sendMailAsync("Hello","a@test.example","Same");
+    }
+    assert.equal(taskRows.length,2);
+    assert.equal([...properties.keys()].filter(k=>/^async_job_.*_0$/.test(k)).length,1);
+    assert(!read("WebPage.html").includes("getMaintDismissStorageKey"));
+});
+
+run("replayed task assignments and repeated closures do not repeat notifications or recurrence", () => {
+    const {context:c,taskRows}=makeServer();
+    c.requireAuthSession=()=>({roleLower:"user",email:"me@test.example"});
+    let notifications=0;
+    c.backendServices.sendMailAsync=()=>{notifications++;return true;};
+    const payload={requestId:"a".repeat(32),description:"Check",recurrence:"Daily",dueDate:"2099-12-01"};
+    assert.match(c.createTask(payload),/^Success/);
+    assert.match(c.createTask(payload),/already created/);
+    assert.equal(notifications,1);
+    assert.equal(taskRows.length,2);
+    const id=taskRows[1][0];
+    assert.match(c.updateTaskStatus(id,"Closed","test"),/^Success/);
+    const after=[taskRows.length,notifications];
+    assert.match(c.updateTaskStatus(id,"Closed","test"),/already updated/);
+    assert.deepEqual([taskRows.length,notifications],after);
+    assert.match(c.createTask({...payload,requestId:"b".repeat(32)}),/^Success/);
+    assert.equal(taskRows.length,after[0]+1);
 });
 
 run("hidden Finance cleanup requires confirmation, clean audit and backup", () => {

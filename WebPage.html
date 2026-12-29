@@ -10539,21 +10539,6 @@
           if (typeof updateMaintenanceScheduleBanner === "function") updateMaintenanceScheduleBanner();
       }
 
-      // Computes a short deterministic key for local/server maintenance banner dismissal.
-      function getMaintDismissStorageKey(scheduleVal) {
-          let userEmail = "";
-          try {
-              userEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? String(APP_USER_DATA[1]).trim().toLowerCase() : "";
-          } catch (e) {}
-          const raw = String(scheduleVal || "").trim();
-          let hash = 0;
-          for (let i = 0; i < raw.length; i++) {
-              hash = ((hash << 5) - hash) + raw.charCodeAt(i);
-              hash |= 0;
-          }
-          return "maint_dismissed_" + (userEmail || "anon") + "_" + Math.abs(hash);
-      }
-
       // Shows the non-dismissible maintenance banner below the header until the maintenance window ends.
       function updateMaintenanceScheduleBanner() {
           const banner = document.getElementById("maintenance-schedule-banner");
@@ -10590,19 +10575,6 @@
               : rawSched.replace(/\s*GMT\s*[+-]\d{1,2}:?\d{2}/gi, "").trim() + " (IST)";
           textEl.textContent = `Scheduled Maintenance Notice: System maintenance is active/scheduled for ${windowText}.`;
           setPortalNoticeAvailable(banner, true, !banner.hasAttribute("data-available"));
-      }
-
-      // Dismisses the scheduled maintenance banner immediately and persists it for the user's future logins.
-      function dismissMaintenanceScheduleBanner() {
-          const banner = document.getElementById("maintenance-schedule-banner");
-          if (banner) setPortalNoticeAvailable(banner, false);
-          const rawSched = (APP_CONFIG && APP_CONFIG.appScheduledMaintanenceDate) ? String(APP_CONFIG.appScheduledMaintanenceDate).trim() : "";
-          if (!rawSched) return;
-          try { localStorage.setItem(getMaintDismissStorageKey(rawSched), "1"); } catch (e) {}
-          const token = typeof getAuthToken === "function" ? getAuthToken() : "";
-          if (token && typeof google !== "undefined" && google.script && google.script.run) {
-              google.script.run.dismissMaintenanceBanner(rawSched, token);
-          }
       }
 
       // Uses the embedded Drive logo or a supported Google-hosted image from App Details.
@@ -27177,6 +27149,10 @@
       }
 
       // Resets the task modal and populates assignees to create a new task.
+      function newTaskRequestId() {
+          return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,"0")).join("");
+      }
+
       function openNewTaskPopup(task = null) {
           const form = document.getElementById("taskspopup");
           if (!form) return;
@@ -27219,6 +27195,7 @@
               dueDateInput.value = "";
           }
 
+          form.dataset.requestId = newTaskRequestId();
           openPopup("tasks", "Assign New Task", "Assign Task", submitNewTask);
       }
 
@@ -27318,6 +27295,7 @@
       function openCloneTaskPopup(task) {
           if (!task) return;
 
+          document.getElementById("taskspopup").dataset.requestId = newTaskRequestId();
           openPopup("tasks", "Clone Task", "Create Cloned Task", submitNewTask);
 
           const editIdEl = document.getElementById("task-edit-id");
@@ -27445,6 +27423,7 @@
           const existingCalId = formEl ? formEl.getAttribute("data-calendar-event-id") : "";
 
           const payload = {
+              requestId: isEditing ? "" : formEl?.dataset.requestId,
               assignee: assigneeVal,
               description: descEl.value.trim(),
               priority: (priorityEl && priorityEl.value === "High") ? "High" : "Normal",

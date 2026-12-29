@@ -1259,7 +1259,7 @@ backendServices.buildTaskCalendarIcs = function buildTaskCalendarIcs(taskId, des
 };
 
 backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, dueStr, creator, dedupeContains, prepend = false) {
-  const targets = backendServices.mailboxes(assignees.join(","));
+  const targets = [...new Set(backendServices.mailboxes(assignees.join(",")))];
   if (!targets.length || !desc) return [];
 
   return withScriptLock(() => {
@@ -1270,15 +1270,18 @@ backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, 
     const hasId = cols.idxTaskId >= 0;
     const hasCalendar = !hasId || cols.idxCal >= 0 || cols.headers.length >= 10;
     const openDuplicates = new Set();
-    if (dedupeContains) {
-      const token = String(dedupeContains).toLowerCase();
+    if (dedupeContains || creator === "System") {
+      const token = String(dedupeContains || desc).toLowerCase();
       const assigneeColumn = cols.idxAssignee >= 0 ? cols.idxAssignee : Number(hasId);
       const textColumn = cols.idxDesc >= 0 ? cols.idxDesc : Number(hasId) + 1;
       const statusColumn = cols.idxStatus >= 0 ? cols.idxStatus : (hasId && hasCalendar ? 6 : 5);
       for (const row of values.slice(1)) {
         if (decryptTaskField_(row[statusColumn]).toLowerCase() === "closed") continue;
         const assignee = extractCleanEmail(decryptTaskField_(row[assigneeColumn]));
-        if (targets.includes(assignee) && decryptTaskField_(row[textColumn]).toLowerCase().includes(token)) {
+        const text = decryptTaskField_(row[textColumn]).toLowerCase();
+        const sameTask = dedupeContains ? text.includes(token) :
+          text === token && decryptTaskField_(row[cols.idxDueDate]) === dueStr && decryptTaskField_(row[cols.idxCreatedBy]) === creator;
+        if (targets.includes(assignee) && sameTask) {
           openDuplicates.add(assignee);
         }
       }
@@ -3567,7 +3570,7 @@ function getUsers(authToken, options) {
     const rawHeaders = userSheetValues[0] || [];
     const cols = getUsersColumnIndices(rawHeaders);
     const managerEmail = isMgrScoped ? extractCleanEmail(session.email) : "";
-    const hiddenCols = new Set([cols.uuidCol, cols.pinCol, cols.oldPinsCol]);
+    const hiddenCols = new Set([cols.uuidCol, cols.pinCol, cols.oldPinsCol, rawHeaders.indexOf("Milestone Levels")]);
     const visibleColIndices = [];
     for (let c = 0; c < rawHeaders.length; c++) {
       if (!hiddenCols.has(c)) visibleColIndices.push(c);
@@ -6168,9 +6171,42 @@ backendServices.putScriptCacheJson = function putScriptCacheJson(key, obj, ttlSe
   }
 };
 
-/**
-* Executes readDecryptedFinTab_.
-*/
+backendServices.stateColumn = function stateColumn(headers, name) {
+  const index = headers.indexOf(name);
+  if (index !== headers.lastIndexOf(name)) throw new Error("Duplicate " + name + " column.");
+  return index < 0 ? headers.length : index;
+};
+
+backendServices.readState = function readState(raw) {
+  if (!raw) return {};
+  const state = JSON.parse(backendServices.decryptValue(raw));
+  if (!state || typeof state !== "object" || Array.isArray(state)) throw new Error("Invalid stored state.");
+  return state;
+};
+
+backendServices.writeState = function writeState(sheet,data,row,name,state) {
+  const col = backendServices.stateColumn(data[0],name);
+  const encoded = backendServices.encryptValue(JSON.stringify(state));
+  const identityCol = name === "Milestone Levels" ? getUsersColumnIndices(data[0]).emailCol : 0;
+  const identity = sheet.getRange(row+1,identityCol+1);
+  if (identity.getValue && identity.getValue() !== data[row][identityCol]) throw new Error("Row changed. Reload before saving.");
+  if (col === data[0].length) {
+    if (sheet.getLastColumn() !== col) throw new Error("Sheet columns changed. Reload first.");
+    if (sheet.getMaxColumns && sheet.getMaxColumns() <= col) sheet.insertColumnAfter(col);
+    sheet.getRange(1,col+1).setValue(name);
+    data[0][col] = name;
+  }
+  const cell = sheet.getRange(row+1,col+1);
+  if ((cell.getFormula && cell.getFormula()) || (cell.getValue && (cell.getValue() || "") !== (data[row][col] || "")))
+    throw new Error("State changed or contains a formula. Reload first.");
+  cell.setValue(encoded);
+  data[row][col] = encoded;
+};
+
+backendServices.financeStateName = function financeStateName(tab) {
+  return tab === FIN_TABS.NON_AUCTION ? "Chit Metadata" : tab === FIN_TABS.CHIT ? "Profit Mail State" : "";
+};
+
 backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledgerScope, refresh = false) {
   if (!executionCache.finTabs) executionCache.finTabs = {};
   if (!refresh && executionCache.finTabs[tabName]) return executionCache.finTabs[tabName];
@@ -6210,7 +6246,7 @@ backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledg
     return emptyRes;
   }
 
-  const raw = sheet.getDataRange().getValues();
+  const raw = sheet.getDataRange().getValues().slice();
   if (!raw || raw.length === 0) {
     const hdr = FIN_HEADERS[tabName] || [];
     const emptyRes = { sheet: sheet, headers: hdr, rows: [] };
@@ -6219,6 +6255,12 @@ backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledg
     return emptyRes;
   }
 
+  const stateName = backendServices.financeStateName(tabName);
+  if (stateName && raw[0].includes(stateName)) {
+    const index = backendServices.stateColumn(raw[0],stateName);
+    if (index !== raw[0].length-1) throw new Error(stateName + " must be the last column.");
+    for (let i=0;i<raw.length;i++) raw[i]=raw[i].slice(0,index);
+  }
   const headers = raw[0];
   const rows = [];
   for (const row of raw.slice(1)) {
@@ -6236,7 +6278,13 @@ backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledg
 /**
 * Executes writeFinTabRows_.
 */
-backendServices.writeFinTabRows = function writeFinTabRows(tabName, plainRows) {
+backendServices.writeFinTabRows = function writeFinTabRows(tabName, plainRows, patch = null) {
+  const name = backendServices.financeStateName(tabName);
+  if (name) return withScriptLock(() => backendServices.persistFinRows(tabName,plainRows,name,patch));
+  return backendServices.persistFinRows(tabName,plainRows);
+};
+
+backendServices.persistFinRows = function persistFinRows(tabName,plainRows,name,patch) {
   const { sheet, headers } = backendServices.readDecryptedFinTab(tabName);
   let hdr = (headers && headers.length ? headers : (FIN_HEADERS[tabName] || [])).slice();
   const maxRowLen = plainRows.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), hdr.length);
@@ -6255,12 +6303,38 @@ backendServices.writeFinTabRows = function writeFinTabRows(tabName, plainRows) {
     return padded;
   });
 
+  if (name) {
+    const data = sheet.getDataRange().getValues();
+    const col = backendServices.stateColumn(data[0],name);
+    if (col < data[0].length || patch) {
+      if (col < data[0].length-1) throw new Error(name + " must be last.");
+      const saved = new Map();
+      for (const row of data.slice(1)) {
+        if (!row[col]) continue;
+        const id = backendServices.decryptValue(row[0]);
+        if (!id || saved.has(id)) throw new Error("Check duplicate chit IDs.");
+        saved.set(id,row[col]);
+      }
+      if (patch) {
+        const prior = patch.oldId || patch.id;
+        const original = saved.has(prior) ? backendServices.readState(saved.get(prior)) :
+          backendServices.readState(PropertiesService.getScriptProperties().getProperty("nonauc_chit_meta"))[prior];
+        if (plainRows.filter(r=>r[0]===patch.id).length!==1 || (prior!==patch.id && saved.has(patch.id)))
+          throw new Error("Check non-auction ID before updating.");
+        saved.set(patch.id,backendServices.encryptValue(JSON.stringify({...original,...patch.fields})));
+      }
+      hdr.push(name);
+      encRows.forEach((r,i)=>r.push(saved.get(plainRows[i][0]) || ""));
+      if (sheet.getMaxColumns && hdr.length>sheet.getMaxColumns()) sheet.insertColumnsAfter(sheet.getMaxColumns(),hdr.length-sheet.getMaxColumns());
+    }
+  }
   const allValues = [hdr, ...encRows];
   const prevLastRow = sheet.getLastRow();
   sheet.getRange(1, 1, allValues.length, hdr.length).setValues(allValues);
   if (prevLastRow > allValues.length) {
     sheet.getRange(allValues.length + 1, 1, prevLastRow - allValues.length, Math.max(sheet.getLastColumn(), hdr.length)).clearContent();
   }
+  if (name && typeof SpreadsheetApp !== "undefined" && SpreadsheetApp.flush) SpreadsheetApp.flush();
   backendServices.invalidateFinCache();
 };
 
@@ -6592,30 +6666,15 @@ backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
 * Executes buildNonAuctionMatrix_.
 */
 backendServices.getNonAuctionMetaMap = function getNonAuctionMetaMap() {
-  try {
-    const raw = PropertiesService.getScriptProperties().getProperty("nonauc_chit_meta");
-    if (!raw) return {};
-    const dec = backendServices.decryptValue(raw) || raw;
-    const parsed = JSON.parse(dec);
-    return (parsed && typeof parsed === "object") ? parsed : {};
-  } catch (e) {
-    return {};
+  const map = backendServices.readState(PropertiesService.getScriptProperties().getProperty("nonauc_chit_meta"));
+  const sheet = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION).sheet;
+  if (!sheet) return map;
+  const data = sheet.getDataRange().getValues();
+  const col = backendServices.stateColumn(data[0],"Chit Metadata");
+  for (const row of data.slice(1)) {
+    if (row[col]) map[backendServices.decryptValue(row[0])] = backendServices.readState(row[col]);
   }
-};
-
-backendServices.saveNonAuctionMetaEntry = function saveNonAuctionMetaEntry(naId, entry, oldNaId) {
-  if (!naId) return;
-  try {
-    const props = PropertiesService.getScriptProperties();
-    const map = backendServices.getNonAuctionMetaMap();
-    if (oldNaId && oldNaId !== naId && map[oldNaId]) {
-      map[naId] = { ...map[oldNaId], ...(entry || {}) };
-      delete map[oldNaId];
-    } else {
-      map[naId] = { ...(map[naId] || {}), ...(entry || {}) };
-    }
-    props.setProperty("nonauc_chit_meta", backendServices.encryptValue(JSON.stringify(map)));
-  } catch (e) {}
+  return map;
 };
 
 backendServices.buildNonAuctionMatrix = function buildNonAuctionMatrix(viewer = null) {
@@ -7546,12 +7605,11 @@ function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null) 
               termCells.push(tv !== "" && tv !== null && tv !== undefined && !isNaN(Number(tv)) ? Number(tv) : "");
             }
             naRows.push([newNaId, orgName, Number(data[8]) || 0, ...termCells]);
-            backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, naRows);
-            backendServices.saveNonAuctionMetaEntry(newNaId, {
+            backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, naRows, {id:newNaId, fields:{
               commissionPercentage: commPctNum,
               contactNumber: String(party[4] || "").trim(),
               email: String(party[5] || "").trim().toLowerCase()
-            });
+            }});
             party[pc.nonAuctionId] = newNaId;
             if ((data[9] === "" || data[9] === undefined || data[9] === null) && termCells[editedTerm - 1] !== "") {
               data[9] = termCells[editedTerm - 1];
@@ -8140,11 +8198,9 @@ function updateNonAuctionChit(data) {
       }
 
       const finalNaIdForMeta = nc.id >= 0 ? String(targetRow[nc.id] || "").trim() : "";
-      if (finalNaIdForMeta && (finalNaIdForMeta !== prevNaIdForMeta || Object.keys(metaPatch).length > 0)) {
-        backendServices.saveNonAuctionMetaEntry(finalNaIdForMeta, metaPatch, prevNaIdForMeta);
-      }
-
-      backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows);
+      const changedMeta = finalNaIdForMeta && (finalNaIdForMeta !== prevNaIdForMeta || Object.keys(metaPatch).length > 0);
+      backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows, changedMeta ?
+        {id:finalNaIdForMeta,oldId:prevNaIdForMeta,fields:metaPatch} : null);
       if (partiesChanged) backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
       clearedNaContactTasks.forEach((cp) => {
         backendServices.enqueueAsyncAppDetailNotification({
@@ -8310,16 +8366,14 @@ function addNonAuctionChit(data) {
 
       const newRow = [nonAuctionId, organiserName, chitValue, ...terms];
       nonAucRows.push(newRow);
-      backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows);
-
       const hasComm = "commissionPercentage" in payload && payload.commissionPercentage !== undefined && payload.commissionPercentage !== "";
       const hasContact = "contactNumber" in payload && String(payload.contactNumber || "").trim() !== "";
       const hasEmail = "email" in payload && String(payload.email || "").trim() !== "";
-      backendServices.saveNonAuctionMetaEntry(nonAuctionId, {
+      backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows, {id:nonAuctionId,fields:{
         ...(hasComm ? { commissionPercentage: Number(payload.commissionPercentage) || 0 } : {}),
         ...(hasContact ? { contactNumber: String(payload.contactNumber || "").trim() } : {}),
         ...(hasEmail ? { email: sanitizeSheetInput(String(payload.email || "").trim().toLowerCase()) } : {})
-      });
+      }});
       if (hasContact || hasEmail) {
         const targetOrg = backendServices.normalizeOrganiserName(organiserName);
         const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
@@ -10100,7 +10154,13 @@ function createTask(taskDataJson) {
 
     return withScriptLock(() => {
       const sheet = backendServices.getTasksSheet();
-      const taskId = "TSK-" + formatDateIST(new Date(), "yyyyMMdd") + "-" + Math.floor(1000 + Math.random() * 9000);
+      const rawHeaders = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getValues()[0] || [];
+      const taskColumns = getTaskSheetColumnIndices(rawHeaders);
+      const request = /^[0-9a-f]{32}$/.test(payload.requestId || "") && taskColumns.idxTaskId >= 0;
+      const taskId = request ? "TSK-" + computeSha256Hex(creatorEmail + "|" + payload.requestId).slice(0,24) :
+        "TSK-" + formatDateIST(new Date(), "yyyyMMdd") + "-" + Math.floor(1000 + Math.random() * 9000);
+      if (request && sheet.getLastRow()>1 && sheet.getRange(2,taskColumns.idxTaskId+1,sheet.getLastRow()-1,1)
+          .getValues().some(row=>row[0]===taskId)) return "Success - Task already created.";
       const nowStr = formatDateIST(new Date(), "yyyy-MM-dd HH:mm:ss");
       const recurrence = sanitizeSheetInput(String(payload.recurrence || "None").trim());
       const sendInvite = !!payload.sendCalendarInvite;
@@ -10120,9 +10180,7 @@ function createTask(taskDataJson) {
         } catch (calErr) {}
       }
 
-      const rawHeaders = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getValues()[0] || [];
       const taskHeaders = rawHeaders.map(h => String(h || "").trim().toLowerCase());
-      const taskColumns = getTaskSheetColumnIndices(rawHeaders);
       if (sendInvite && taskColumns.idxTaskId >= 0 && taskColumns.idxCal < 0) {
         taskColumns.idxCal = rawHeaders.length;
         sheet.getRange(1, rawHeaders.length + 1).setValue("Calendar");
@@ -10163,6 +10221,7 @@ function createTask(taskDataJson) {
 
       sheet.insertRowBefore(2);
       sheet.getRange(2, 1, 1, newTaskRow.length).setValues([newTaskRow]);
+      if (request && typeof SpreadsheetApp !== "undefined" && SpreadsheetApp.flush) SpreadsheetApp.flush();
       invalidateSummaryCache_();
 
       const body = `
@@ -10188,7 +10247,7 @@ function createTask(taskDataJson) {
       }
 
       const ccCreator = extractCleanEmail(assignee) !== creatorEmail ? creatorEmail : null;
-      const options = { taskCreator: creatorEmail };
+      const options = { taskCreator: creatorEmail, taskId };
       const queued = backendServices.sendMailAsync(PLAN_MY_DAY_TASK_SUBJECT, assignee, body, ccCreator, false, creatorEmail, options, icsSpec);
       if (!queued) return "Success - Task created, but the assignment email could not be queued.";
 
@@ -10306,6 +10365,8 @@ backendServices.updateTaskStatus = function updateTaskStatus(taskId, newStatus, 
     if (status === "hold" ? (!isCreator || nextStatus !== "open") : (taskAssignee !== callerEmail && !isPrivileged && !(isCreator && nextStatus === "open"))) {
       return "Error - You cannot change this task’s status.";
     }
+    if (status === nextStatus || (["closed","completed"].includes(status) && ["closed","completed"].includes(nextStatus)))
+      return "Success - Task status already updated.";
     sheet.getRange(rowNum, statusCol).setValue(backendServices.encryptValue(cleanStatus));
 
     try {
@@ -11511,7 +11572,7 @@ backendServices.enqueueAsyncAppDetailNotification = function enqueueAsyncAppDeta
   try {
     return withScriptLock(() => {
       const props = PropertiesService.getScriptProperties();
-      if (taskPayload && taskPayload.type === "refreshChitOverview") {
+      if (taskPayload && ["refreshChitOverview","sendMail"].includes(taskPayload.type)) {
         const allProps = props.getProperties();
         const prefixKeys = Object.keys(allProps).filter((k) => k.startsWith(ASYNC_JOB_PREFIX) && !/_\d+$/.test(k));
         for (const pk of prefixKeys) {
@@ -11519,7 +11580,8 @@ backendServices.enqueueAsyncAppDetailNotification = function enqueueAsyncAppDeta
           let rawJson = "";
           for (let i = 0; i < count; i++) rawJson += String(allProps[pk + "_" + i] || "");
           try {
-            if (JSON.parse(rawJson).type === taskPayload.type) return true;
+            if (taskPayload.type === "sendMail" ? rawJson === JSON.stringify(taskPayload) :
+              JSON.parse(rawJson).type === taskPayload.type) return true;
           } catch (pErr) {}
         }
       }

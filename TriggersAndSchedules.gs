@@ -1849,9 +1849,26 @@ function sendChitProfitMail(event) {
 backendServices.sendChitProfitMail = function sendChitProfitMail(bypassDateCondition = false, allowedEmails = null) {
   if (bypassDateCondition !== true && !backendServices.isLastDayOfMonth(date)) return "Skipped - Not end of month";
 
+  return withScriptLock(() => backendServices.deliverChitProfit(allowedEmails));
+};
+
+backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
+  const tab = backendServices.readDecryptedFinTab(FIN_TABS.CHIT,null,true);
   const ov = backendServices.buildChitOverviewMatrix();
   const values = ov.values;
   if (!values || !values[0] || values[0].length <= 1) return "No chits found in overview sheet";
+  const buckets = new Map();
+  const data = tab.sheet.getDataRange().getValues();
+  const header = "Profit Mail State";
+  const stateCol = backendServices.stateColumn(data[0],header);
+  if (stateCol < data[0].length-1) throw new Error("Profit Mail State must be last.");
+  const byId = new Map();
+  data.slice(1).forEach((row,i) => {
+    const id = backendServices.decryptValue(row[0]);
+    if (id) byId.set(id,byId.has(id) ? -1 : i+1);
+  });
+  const rowNumbers = new Map();
+  let review = 0;
 
   const endingChitsCols = [];
   for (let col = 1; col < values[0].length; col++) {
@@ -1869,6 +1886,13 @@ backendServices.sendChitProfitMail = function sendChitProfitMail(bypassDateCondi
       }
     }
     if (allTermsFilled) {
+      const id = ov.chitRows[col-1][0];
+      const row = byId.get(id);
+      if (!(row > 0)) throw new Error("Check missing or duplicate party ID before sending profit mail.");
+      const prior = backendServices.readState(data[row][stateCol]);
+      if (prior.status === "sent") continue;
+      if (data[row][stateCol]) { review++; continue; }
+      rowNumbers.set(col,row);
       endingChitsCols.push(col);
     }
   }
@@ -1974,33 +1998,29 @@ backendServices.sendChitProfitMail = function sendChitProfitMail(bypassDateCondi
       }
 
       sectionHtml += `<tr style='background-color:#f1f5f9; color:#0f172a; font-weight:bold;'><td style='padding:8px; border:1px solid #cbd5e1;'>Total</td><td style='padding:8px; border:1px solid #cbd5e1;'>${totalPaidAmt}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
-      if (!globalThis.chitProfitConsentBuckets) {
-        globalThis.chitProfitConsentBuckets = {};
-      }
       const recip = backendServices.resolveProfitMailRecipients(ownerEmail);
-      const bucketKey = `${recip.to}|${recip.cc || ""}`;
-      if (!globalThis.chitProfitConsentBuckets[bucketKey]) {
-        globalThis.chitProfitConsentBuckets[bucketKey] = {
-          to: recip.to,
-          cc: recip.cc,
-          replyTo: recip.replyTo,
-          consentTarget: ownerEmail,
-          html: ""
-        };
-      }
-      globalThis.chitProfitConsentBuckets[bucketKey].html += sectionHtml;
+      const bucketKey = JSON.stringify([recip.to,recip.cc || ""]);
+      if (!buckets.has(bucketKey)) buckets.set(bucketKey,{...recip,consentTarget:ownerEmail,html:"",rows:[]});
+      const bucket = buckets.get(bucketKey);
+      bucket.html += sectionHtml;
+      bucket.rows.push(rowNumbers.get(col));
     });
-
-    const buckets = globalThis.chitProfitConsentBuckets || {};
-    delete globalThis.chitProfitConsentBuckets;
     const footerStr = "<br><b>Thanks,<br>Team " + getDynamicAppName() + "</b>";
-    Object.values(buckets).forEach((bucket) => {
-      if (!bucket || !bucket.html) return;
-      backendServices.sendMail("Chit Earnings Report", bucket.to, htmlBody + bucket.html + footerStr, null, bucket.cc, false, null, { explicitRecipients: true, replyToAccount: bucket.consentTarget });
-    });
-    return "Success - Chit profit emails sent (" + endingChitsCols.length + " ending chits processed)";
+    for (const bucket of buckets.values()) {
+      const mark = status => {
+        for (const row of bucket.rows) {
+          backendServices.writeState(tab.sheet,data,row,header,{status,at:new Date().toISOString()});
+        }
+        SpreadsheetApp.flush();
+      };
+      mark("pending");
+      const sent = backendServices.sendMail("Chit Earnings Report", bucket.to, htmlBody + bucket.html + footerStr, null, bucket.cc, false, null, { explicitRecipients: true, replyToAccount: bucket.consentTarget });
+      mark(sent === true ? "sent" : "review");
+      if (sent !== true) review += bucket.rows.length;
+    }
   }
-  return "Notice - No chits ending in current cycle";
+  if (review) return "Error - Check Profit Mail State for " + review + " chits before retrying.";
+  return endingChitsCols.length ? "Success - Chit profit emails sent (" + endingChitsCols.length + " ending chits processed)" : "Notice - No unsent chits ending in current cycle";
 };
 
 /**
@@ -2941,34 +2961,30 @@ backendServices.updateChitOverviewAmount = function updateChitOverviewAmount(cac
   backendServices.writeFinTabRows(FIN_TABS.CHIT, chitRows);
 };
 
-/**
-* Returns a short deterministic hash key for a maintenance schedule string.
-*/
-backendServices.getMaintenanceKeyHash = function getMaintenanceKeyHash(scheduleVal) {
-  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, String(scheduleVal || "").trim());
-  return bytes.map((b) => ("0" + ((b + 256) % 256).toString(16)).slice(-2)).join("").slice(0, 12);
+backendServices.userMilestones = function userMilestones(email, update) {
+  const sheet = backendServices.getUsersSheet();
+  const data = sheet.getDataRange().getValues();
+  const cols = getUsersColumnIndices(data[0]);
+  const matches = data.map((row,i) => i && backendServices.readUserIdentityEmail(row,cols) === email ? i : -1).filter(i=>i>0);
+  if (matches.length !== 1) return null;
+  const row = matches[0];
+  const header = "Milestone Levels";
+  const col = backendServices.stateColumn(data[0], header);
+  const levels = backendServices.readState(data[row][col]);
+  const props = PropertiesService.getScriptProperties();
+  for (const key of ["personal_principal","team_principal","personal_gold","team_gold"]) {
+    if (!(key in levels)) {
+      const value = props.getProperty("milestone_level_" + email + "_" + key);
+      if (value !== null && value !== undefined && Number.isFinite(Number(value))) levels[key] = Number(value);
+    }
+  }
+  if (update && update(levels)) {
+    backendServices.writeState(sheet,data,row,header,levels);
+    if (typeof SpreadsheetApp !== "undefined" && SpreadsheetApp.flush) SpreadsheetApp.flush();
+    executionCache.allUsersSheetData = null;
+  }
+  return levels;
 };
-
-/**
-* Persists dismissal of the scheduled maintenance banner for the authenticated user so it stays hidden on next login.
-*/
-function dismissMaintenanceBanner(scheduleVal, authToken) {
-  const session = requireAuthSession(authToken);
-  if (!session || !scheduleVal) return false;
-  const propKey = "maint_dismissed_" + session.email + "_" + backendServices.getMaintenanceKeyHash(scheduleVal);
-  PropertiesService.getScriptProperties().setProperty(propKey, "1");
-  return true;
-}
-
-/**
-* Checks whether the authenticated user has already dismissed the given scheduled maintenance banner.
-*/
-function isMaintenanceBannerDismissed(scheduleVal, authToken) {
-  const session = requireAuthSession(authToken);
-  if (!session || !scheduleVal) return false;
-  const propKey = "maint_dismissed_" + session.email + "_" + backendServices.getMaintenanceKeyHash(scheduleVal);
-  return PropertiesService.getScriptProperties().getProperty(propKey) === "1";
-}
 
 /**
 * Checks Principal and Gold milestones (personal and team) and returns newly reached milestones once per threshold.
@@ -2977,7 +2993,6 @@ function checkLoginMilestones(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ milestones: [] });
 
-  const props = PropertiesService.getScriptProperties();
   const principalStep = getDynamicIntConfig("principalMilestoneStep");
   const goldStep = getDynamicIntConfig("goldMilestoneStep");
   const isPrivileged = session.roleLower === "manager" || session.roleLower === "admin";
@@ -3031,12 +3046,15 @@ function checkLoginMilestones(authToken) {
     }
   } catch (gErr) {}
 
+  const levels = backendServices.userMilestones(session.email);
+  if (!levels) return JSON.stringify({ milestones: [] });
+  const drops = {};
   const milestones = [];
   const checkMilestone = (scope, category, actualAmount, step) => {
     if (!step || step <= 0) return;
     const lvl = actualAmount >= step ? Math.floor(actualAmount / step) * step : 0;
-    const levelKey = `milestone_level_${session.email}_${scope.toLowerCase()}_${category.toLowerCase()}`;
-    const prevLvl = Number(props.getProperty(levelKey) || 0) || 0;
+    const levelKey = scope.toLowerCase() + "_" + category.toLowerCase();
+    const prevLvl = Number(levels[levelKey] || 0) || 0;
     if (lvl > prevLvl) {
       const label = category === "Principal"
         ? (scope === "Personal" ? "personal Total Principal" : "combined Personal & Team Principal")
@@ -3050,7 +3068,7 @@ function checkLoginMilestones(authToken) {
         message: `Congratulations! Your ${label} has crossed ₹${lvl.toLocaleString("en-IN")}!`
       });
     } else if (lvl < prevLvl) {
-      props.setProperty(levelKey, String(lvl));
+      drops[levelKey] = lvl;
     }
   };
 
@@ -3063,6 +3081,10 @@ function checkLoginMilestones(authToken) {
     checkMilestone("Team", "Gold", teamGold, goldStep);
   }
 
+  if (Object.keys(drops).length) withScriptLock(() => backendServices.userMilestones(session.email, current => {
+    for (const key of Object.keys(drops)) if (current[key] === levels[key]) current[key] = drops[key];
+    return true;
+  }));
   return JSON.stringify({ milestones });
 }
 
@@ -3078,13 +3100,13 @@ function acknowledgeLoginMilestone(authToken, scope, category, milestoneAmount) 
   if (!["personal", "team"].includes(cleanScope) || !["principal", "gold"].includes(cleanCat) || lvl <= 0) {
     return false;
   }
-  const props = PropertiesService.getScriptProperties();
-  const levelKey = `milestone_level_${session.email}_${cleanScope}_${cleanCat}`;
-  const prevLvl = Number(props.getProperty(levelKey) || 0) || 0;
-  if (lvl > prevLvl) {
-    props.setProperty(levelKey, String(lvl));
-  }
-  return true;
+  if (!Number.isFinite(lvl)) return false;
+  const key = cleanScope + "_" + cleanCat;
+  return withScriptLock(() => !!backendServices.userMilestones(session.email, levels => {
+    if (lvl <= Number(levels[key] || 0)) return false;
+    levels[key] = lvl;
+    return true;
+  }));
 }
 
 /**
@@ -3274,7 +3296,7 @@ backendServices.syncNonAuctionIdReferences = function syncNonAuctionIdReferences
       }
     });
 
-    if (naChanged) backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows);
+    if (naChanged) backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows, {id:resolvedNewId,oldId,fields:{}});
     if (partiesChanged) backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
   });
 };

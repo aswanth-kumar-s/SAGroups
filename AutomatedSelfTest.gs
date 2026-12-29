@@ -560,6 +560,8 @@ function runQaSuite4_GoldEventsAndTasks() {
           return ctx.pmdSheet;
         };
         backendServices.appendSystemTasks([creator], "QA investigation", "2026-12-28", "System", null, true);
+        const repeated = backendServices.appendSystemTasks([creator], "QA investigation", "2026-12-28", "System", null, true);
+        ctx.assertEqual(repeated.length,0,"A retry created another task");
         const first = ctx.pmdSheet.getDataRange().getValues()[1];
         ctx.assertEqual(decryptTaskField_(first[7]), "System", "Unexpected investigation creator");
         ctx.assertEqual(decryptTaskField_(first[6]), "Open", "Unexpected investigation status");
@@ -611,6 +613,9 @@ function runQaSuite5_TriggersAndYearEndReset() {
     ctx.recordTest("Login milestones & MaxSafeUsers checks return valid output", function () {
       const res = ctx.parseObj(checkLoginMilestones(usrToken));
       ctx.assertTrue(res && Array.isArray(res.milestones), "Expected milestones array");
+      ctx.assertTrue(acknowledgeLoginMilestone(usrToken,"Personal","Gold",10000),"Milestone write failed");
+      const levels = backendServices.userMilestones("qa.member@example.com");
+      ctx.assertTrue(levels.personal_gold >= 10000,"Milestone missing from Users");
       const countOk = backendServices.checkMaxSafeUsers();
       ctx.assertTrue(countOk !== undefined, "checkMaxSafeUsers completed");
     });
