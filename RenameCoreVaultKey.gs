@@ -63,7 +63,7 @@ function cleanupMigrationProperties() {
 }
 
 function deleteHiddenFinanceSheets() {
-  const ui = SpreadsheetApp.getUi();
+  const confirmation = "";
   const book = SpreadsheetApp.getActiveSpreadsheet();
   const required = [...Object.values(FIN_TABS), "App Details"];
   if (!book || book.getId() !== backendServices.getSpreadsheet().getId() || required.some(name => !book.getSheetByName(name))) {
@@ -73,13 +73,19 @@ function deleteHiddenFinanceSheets() {
     sheet.isSheetHidden() && !required.includes(sheet.getName()));
   const snapshot = sheets => JSON.stringify(sheets.map(s => [s.getSheetId(),s.getName()]));
   const hidden = candidates();
-  if (!hidden.length) return 0;
+  if (!hidden.length) {
+    console.log("No eligible hidden Finance tabs.");
+    return 0;
+  }
   const expected = snapshot(hidden);
-  const reply = ui.prompt("Delete hidden tabs from " + book.getName(),
-    hidden.map(s => s.getName()).join("\n") +
-    "\n\nCheck for formula dependencies. A workbook copy will be created first. Type DELETE " + hidden.length + " to continue.",
-    ui.ButtonSet.OK_CANCEL);
-  if (reply.getSelectedButton() !== ui.Button.OK || reply.getResponseText() !== "DELETE " + hidden.length) return 0;
+  const code = "DELETE-" + computeSha256Hex(book.getId() + "|" + expected).slice(0,16);
+  if (confirmation !== code) {
+    console.log("PREVIEW ONLY. No sheets deleted. Workbook: " + book.getName());
+    hidden.forEach((sheet,i) => console.log((i+1) + ". " + sheet.getName()));
+    console.log("Check dependencies before removing all " + hidden.length + " listed tabs. To proceed, replace the confirmation line and run again:");
+    console.log('const confirmation = "' + code + '";');
+    return 0;
+  }
   return withScriptLock(() => {
     if (verifyDataEncryption().status !== "PASS") throw new Error("Resolve migration issues first.");
     if (snapshot(candidates()) !== expected) throw new Error("Hidden tabs changed. Review again.");
@@ -95,6 +101,7 @@ function deleteHiddenFinanceSheets() {
       }
       book.deleteSheet(sheet);
     }
+    console.log("Deleted " + hidden.length + " hidden Finance tabs. Clear the confirmation line.");
     return hidden.length;
   });
 }

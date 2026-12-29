@@ -541,15 +541,22 @@ run("hidden Finance cleanup requires confirmation, clean audit and backup", () =
     const tabs=["App Details","Parties","MonthlyLedger","ChitOverview","NonAuctionChits","Visible","Archive"]
         .map((name,i)=>({getName:()=>name,getSheetId:()=>i,isSheetHidden:()=>name!=="Visible"}));
     const removed=[];
-    let answer="",status="REVIEW",backup=null;
+    let status="REVIEW",backup=null;
     const book={getSheets:()=>tabs,getSheetByName:name=>tabs.find(s=>s.getName()===name),
         getId:()=>"finance",getName:()=>"Finance",copy:()=>backup,deleteSheet:s=>removed.push(s.getName())};
-    const ui={Button:{OK:1},ButtonSet:{},prompt:()=>({getResponseText:()=>answer,getSelectedButton:()=>1})};
-    c.SpreadsheetApp={getUi:()=>ui,getActiveSpreadsheet:()=>book};
+    const logs=[];
+    c.console={log:line=>logs.push(line)};
+    c.SpreadsheetApp={getActiveSpreadsheet:()=>book};
     c.backendServices.getSpreadsheet=()=>book;
     c.verifyDataEncryption=()=>({status});
     assert.equal(c.deleteHiddenFinanceSheets(),0);
-    answer="DELETE 1";
+    const confirmation=logs.find(line=>line.startsWith('const confirmation = "DELETE-'));
+    assert(confirmation && logs.includes("1. Archive"));
+    vm.runInContext(read("RenameCoreVaultKey.gs").replace('const confirmation = "";',confirmation),c);
+    const archive=tabs.pop();
+    tabs.push({...archive,getName:()=>"Other"});
+    assert.equal(c.deleteHiddenFinanceSheets(),0);
+    tabs[tabs.length-1]=archive;
     assert.throws(()=>c.deleteHiddenFinanceSheets(),/migration/);
     status="PASS";
     assert.throws(()=>c.deleteHiddenFinanceSheets(),/backup/);
