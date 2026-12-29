@@ -21,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (124 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (128 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -101,6 +101,16 @@ Use Asia/Kolkata for the project and timers. Install one trigger per handler. Re
 For January through November, assignZeros recalculates changed parties and saves the closing balance as the next existing month's opening balance when automatic carry-forward applies. Manual balances are preserved. On December 28 it fills missing entries only. On December 31 resetSheets carries December's balance into January.
 
 Allow separate time windows for dependent jobs. The Manager Portal can run either alert check on demand. Annual reset is scheduled only.
+
+## Annual reset and retry recovery
+
+Keep one daily resetSheets trigger after the month-end work in India time. On December 31 the script locks the reset, checks the backup against Parties and MonthlyLedger, prepares a nonempty PDF and verifies the next ledger before mailing managers. Current active rows roll into January. Closed parties and other years are retained. A completed run skips repeats. Leave annual_rollover_<workbook ID> in Script Properties. It holds one rolling checkpoint per Finance workbook.
+
+If a run stops, pause edits and inspect Executions, Drive, the checkpoint and Sent mail. Check the backup ID and the December rows before any recovery. A repeat December 31 run can resume a verified backup or ledger write. An interrupted copy, conflicting data, an unfinished previous year or uncertain delivery needs manual reconciliation. Never clear the checkpoint to force another run. After December 31 the daily trigger does not catch up automatically.
+
+Within a queued job each message is reserved before sending. Confirmed messages are skipped on retry. For uncertain results the worker logs the job ID, keeps its _mail receipt and stops the job. Review all recipients and any remaining work before sending anything manually. Separate jobs and provider retries cannot guarantee exactly-once delivery. Profit reports also use hashed party IDs in ChitOverview sheet metadata. Keep IDs unique and stable. A restored row does not start a new reporting cycle.
+
+Use Task IDs for replay protection. Recurring tasks have one successor per parent and respect the inclusive end date. Verify previously sent reports before enabling the profit trigger. No new columns are required after the three state headers have been verified.
 
 ## Move PIN settings, milestones and non-auction metadata
 

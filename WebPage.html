@@ -19839,6 +19839,7 @@
               })
               .updateChitSummary(JSON.stringify({
                   sheetCol: sheetCol,
+                  partyId: currentCell.partyId,
                   cellUpdates: [{ row: sheetRow, value: newVal }],
                   sessionToken: getAuthToken()
               }));
@@ -20209,6 +20210,7 @@
           const popup = document.getElementById("editchitsummarypopup");
           if (!popup) return;
 
+          popup.dataset.partyId = rawData[0]?.[columnIndex]?.partyId || "";
           document.getElementById("editchit-sheet-col").value = sheetCol;
           document.getElementById("editchit-col-index").value = columnIndex;
           popup.setAttribute("data-chit-value", chitValue);
@@ -20412,6 +20414,7 @@
           })
           .updateChitSummary(JSON.stringify({
               sheetCol: sheetCol,
+              partyId: popup.dataset.partyId,
               cellUpdates: updates,
               sessionToken: getAuthToken()
           }));

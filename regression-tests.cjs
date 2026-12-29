@@ -30,7 +30,10 @@ function run(name, test) {
 }
 
 function fakeSheet(rows, stats) {
+    const metadata=[];
     return {
+        getDeveloperMetadata:()=>metadata,
+        addDeveloperMetadata:(key,value)=>metadata.push({getKey:()=>key,getValue:()=>value}),
         getDataRange: () => ({ getFormulas: () => rows.map(r => r.map((_,i) => r.formula && i === 6 ? "=1" : "")), getValues: () => {
             if (stats) stats.reads++;
             return rows;
@@ -627,7 +630,7 @@ run("profit notices group recipients, survive reordering and block retries after
     assert.equal(JSON.parse(dec(rows[3][23])).status,"sent");
     const logs=[];
     c.console={log:msg=>logs.push(msg)};
-    const book={getId:()=>"finance",getSheetByName:()=>sheet};
+    const book={getId:()=>"finance",getSheetByName:n=>n==="Parties"?fakeSheet([["Party Id"]]):sheet};
     sheet.getSheetId=()=>5;
     c.SpreadsheetApp.getActiveSpreadsheet=()=>book;
     b.getSpreadsheet=()=>book;
@@ -975,7 +978,7 @@ run("a welcome failure is retried independently of the manager's approval task",
     const send = server.context.MailApp.sendEmail;
     let attempts = 0;
     server.context.MailApp.sendEmail = (...args) => {
-        if (args[1] === "User Account Update" && ++attempts <= 2) throw Error("Synthetic welcome failure");
+        if (args[1] === "User Account Update" && ++attempts <= 2) throw Error("Service invoked too many times: email");
         send(...args);
     };
     assert.match(register(server, otp), /^Success/);
@@ -1243,7 +1246,7 @@ run("Gmail thread reuse checks the full audience and sets the current headers", 
     const { context } = makeServer();
     const payloads = [];
     context.GmailApp = { search: () => [] };
-    context.Gmail = { Users: { Messages: { send: payload => payloads.push(payload) } } };
+    context.Gmail = { Users: { Messages: { send: payload => ({id:String(payloads.push(payload))}) } } };
     const message = {
         getSubject: () => "Finance Report",
         getTo: () => "person@example.test",
@@ -1283,7 +1286,7 @@ run("daily briefings resume the matching Gmail thread after the cache expires", 
         getHeader: key => ({ "Message-ID": "<" + id + "@example.test>", Cc: copy })[key] || "",
         getThread: () => ({ getId: () => id })
     });
-    context.Gmail = { Users: { Messages: { send: payload => payloads.push(payload) } } };
+    context.Gmail = { Users: { Messages: { send: payload => ({id:String(payloads.push(payload))}) } } };
     context.GmailApp = { search: query => {
         assert(query.includes('to:"' + to + '" subject:"' + subject + '"'));
         return [{ getMessages: () => [message(cc, "matching"), message("other@example.test", "different-audience")] }];
@@ -1328,7 +1331,7 @@ run("registration review joins a matching Plan My Day thread with fresh reply he
         getThread: () => ({ getId: () => "plan-my-day" })
     };
     app.GmailApp = { search: () => [{ getMessages: () => [previous] }] };
-    app.Gmail = { Users: { Messages: { send: payload => payloads.push(payload) } } };
+    app.Gmail = { Users: { Messages: { send: payload => ({id:String(payloads.push(payload))}) } } };
     app.flushAsyncNotificationQueue({ triggerUid: server.triggers[0].getUniqueId(), authMode: clockAuth });
 
     assert.equal(payloads.length, 1);
@@ -2517,6 +2520,7 @@ run("maintenance save and cancellation by another manager share one Gmail thread
             getHeader: key => ({ "Message-ID": "<maintenance@example.test>", Cc: manager, Bcc: member })[key] || "",
             getThread: () => ({ getId: () => "maintenance-thread" })
         });
+        return {id:String(messages.length)};
     } } } };
     context.GmailApp = { search: () => [{ getMessages: () => [...messages] }] };
     const start = Date.now() + 15 * 86400000;
@@ -2566,6 +2570,7 @@ run("queued app and email rate changes share one Gmail conversation for the same
             getHeader: key => ({ "Message-ID": "<pricing@example.test>", Cc: manager, Bcc: member })[key] || "",
             getThread: () => ({ getId: () => "pricing-thread" })
         });
+        return {id:String(messages.length)};
     } } } };
     context.GmailApp = { search: () => [{ getMessages: () => [...messages] }] };
     const change = (key, before, after) => services.processSingleAsyncNotificationTask({
@@ -3180,6 +3185,71 @@ run("assignZeros persists only affected balances, respects manual overrides and 
     }
 });
 
+run("custom recurrence includes its end date and rejects invalid or unbounded loops", () => {
+    const next=makeServer().context.backendServices.nextTaskDue;
+    assert.equal(next("Every 2 Days until 2026-12-31","2026-12-29","2026-12-29"),"2026-12-31");
+    assert.equal(next("Every 2 Days until 2026-12-31","2026-12-31","2026-12-31"),"");
+    assert.equal(next("Monthly","2028-01-31","2028-02-01"),"2028-02-29");
+    assert.equal(next("Yearly","2028-02-29","2028-02-29"),"2029-02-28");
+    for(const rule of ["Unknown","Every 0 Days","Every 1 Week until 2026-02-29"])
+        assert.throws(()=>next(rule,"2000-01-01","2026-01-01"),/Invalid/);
+});
+
+run("unknown provider outcome blocks retries and retains a review receipt", () => {
+    const {context:c,properties,emails,triggers}=makeServer();
+    c.MailApp.sendEmail=(...args)=>{emails.push(args);throw Error("Provider interrupted");};
+    c.backendServices.sendMailAsync("Test","person@test.example","Hello");
+    c.flushAsyncNotificationQueue({triggerUid:triggers[0].getUniqueId(),authMode:clockAuth});
+    assert.equal(emails.length,1);
+    assert([...properties.entries()].some(([k,v])=>k.endsWith("_mail") && v.includes("pending")));
+    assert(![...properties.keys()].some(k=>k.endsWith("_retry")));
+});
+
+run("worker retry after a confirmed send does not send again", () => {
+    const {context:c,properties,emails,triggers}=makeServer();
+    const b=c.backendServices, processJob=b.processSingleAsyncNotificationTask;
+    b.sendMailAsync("Test","person@test.example","Hello");
+    let runs=0;
+    b.processSingleAsyncNotificationTask=job=>{processJob(job);return ++runs>1;};
+    for(let i=0;i<2;i++) c.flushAsyncNotificationQueue({triggerUid:triggers[0].getUniqueId(),authMode:clockAuth});
+    assert.equal(runs,2);
+    assert.equal(emails.length,1);
+    assert.equal(properties.size,0);
+});
+
+run("synthetic sorting keeps owners aligned and profit reports respect 12 and 24 terms and restored rows", () => {
+    const {context:c}=makeServer(), b=c.backendServices;
+    const party=(id,name,count)=>[id,name,id+"@example.test","","","","","TRUE",count,0,"","Active","","",""];
+    const parties=[party("A","Same",12),party("B","Same",24),party("D","Alpha",20)];
+    assert.throws(()=>b.matchParty(parties,"","Same"),/Ambiguous/);
+    const rows=[["Party Id","Sheet Name","Chit Value",...Array.from({length:24},(_,i)=>"Term "+(i+1)),"Profit Mail State"],
+        ["B","Same",3000,...Array(20).fill(100),...Array(5).fill("")],
+        ["A","Same",2000,...Array(12).fill(100),...Array(13).fill("")]];
+    const sheet=fakeSheet(rows), sent=[];
+    c.SpreadsheetApp={flush(){}};
+    const ledger=[["D",2026,"January","","","","","","","",1,1000,50]];
+    const realRead=b.readDecryptedFinTab;
+    b.encryptValue=b.decryptValue=v=>v;
+    b.getSpreadsheet=()=>({getSheetByName:()=>sheet});
+    b.readDecryptedFinTab=(n,l,r)=>n==="ChitOverview"?realRead(n,l,r):{rows:n==="Parties"?parties:ledger};
+    b.resolveProfitMailRecipients=email=>({to:email});
+    b.getAllUserNameEmailPairs=()=>[];
+    b.sendMail=(sub,to,body)=>{sent.push([to,body]);return true;};
+    const ov=b.buildChitOverviewMatrix();
+    assert.equal(ov.chitRows.map(r=>r[0]).join(","),"D,A,B");
+    assert.equal(ov.termCounts.join(","),"20,12,24");
+    b.sendChitProfitMail(true);
+    assert.equal(sent.length,1);
+    assert.equal(sent[0][0].toLowerCase(),"a@example.test");
+    rows[1].fill(100,23,27);
+    b.sendChitProfitMail(true);
+    assert.equal(sent.length,2);
+    assert.equal(sent[1][0].toLowerCase(),"b@example.test");
+    rows[1][27]="";
+    b.sendChitProfitMail(true);
+    assert.equal(sent.length,2);
+});
+
 run("resetSheets dummy-workbook test: skips closed parties, rolls over chit terms, and sends yearly report", () => {
     const { context, users, emails } = makeServer();
     const services = context.backendServices;
@@ -3194,19 +3264,41 @@ run("resetSheets dummy-workbook test: skips closed parties, rolls over chit term
         ["P2", "2026", decMonth, "2026-12-01", 5000, 2, 100, 100, "FALSE", 100, 5, 50000, "", 0]
     ];
     const written = {};
-    services.readDecryptedFinTab = name => ({ rows: (name === "Parties" ? parties : (name === "MonthlyLedger" ? ledger : [])).map(r => r.slice()) });
-    services.writeFinTabRows = (name, rows) => { written[name] = rows; };
+    let writes=0,copies=0,pdfFailure=true,interrupt=true;
+    services.readDecryptedFinTab = name => ({ rows: (written[name] || (name === "Parties" ? parties : ledger)).map(r => r.slice()) });
+    services.writeFinTabRows = (name, rows) => { writes++; written[name] = rows; if(interrupt)throw Error("interrupted"); };
     services.getPartyLedgerRows = pid => ledger.filter(r => r[0] === pid).map(r => r.slice());
     services.getAllActiveManagerEmails = () => ["mgr@example.test"];
     services.getSpreadsheet = () => ({ getName: () => "Finance 2026", getId: () => "wb-2026" });
-    context.DriveApp = { getFileById: () => ({ makeCopy: () => ({ getId: () => "wb-bak" }), setName: () => {} }) };
-    context.SpreadsheetApp = { openById: () => ({ getUrl: () => "https://docs.google.com/spreadsheets/d/wb-bak" }) };
+    context.DriveApp = { getFileById: () => ({ makeCopy: () => {copies++;return { getId: () => "wb-bak" };}, setName: () => {} }) };
+    context.SpreadsheetApp = {flush(){}, openById: () => ({ getUrl: () => "https://docs.google.com/spreadsheets/d/wb-bak",
+        getSheetByName:n=>fakeSheet([[],...(n==="Parties"?parties:ledger).map(r=>r.slice())]) }) };
+    context.MimeType={PDF:"application/pdf"};
+    context.Utilities.newBlob=()=>({getAs(){if(pdfFailure)throw Error("pdf failure");return {setName(){return this;},getBytes:()=>[1,2]};}});
     for (const day of ["2026-01-01", "2026-11-30", "2026-12-01", "2026-12-30"]) {
         services.resetSheets(new Date(day + "T12:00:00Z"));
         assert.equal(emails.length, 0);
         assert.deepEqual(written, {});
     }
-    services.resetSheets(new Date("2026-12-31T12:00:00Z"));
+    const runYear=()=>services.resetSheets(new Date("2026-12-31T12:00:00Z"));
+    ledger.push(["P1","2027","January"]);
+    assert.throws(runYear,/Next-year entries/);
+    ledger.pop();
+    assert.throws(runYear,/pdf failure/);
+    assert.equal(writes+emails.length,0);
+    pdfFailure=false;
+    assert.throws(runYear,/interrupted/);
+    assert.equal(emails.length,0);
+    interrupt=false;
+    written.MonthlyLedger[0][3]="manual change";
+    assert.throws(runYear,/Ledger changed/);
+    written.MonthlyLedger[0][3]=ledger[1][3];
+    runYear();
+    runYear();
+    assert.equal(copies,1);
+    assert.equal(writes,1);
+    assert.equal(emails.length,1);
+    assert.equal(emails[0][3].attachments.length,1);
     assert(emails.some(e => e[1] === "Yearly Finance Report" && e[3].htmlBody.includes("Open Chit - 1") && !e[3].htmlBody.includes("Closed Chit - 1")));
     const openNextRows = (written.MonthlyLedger || []).filter(r => r[0] === "P1");
     assert.equal(openNextRows.length, 12);

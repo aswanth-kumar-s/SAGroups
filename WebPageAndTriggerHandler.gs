@@ -12,6 +12,8 @@ const backendServices = {};
 let executionCache = {};
 let scriptLockHeld = false;
 let notificationWorkerRunning = false;
+let queueDelivery = null;
+let uncertainDelivery = false;
 let manualTriggerAudience = null;
 
 const SESSION_TTL_SECONDS = 21600;
@@ -1086,6 +1088,7 @@ backendServices.sendGmailMessage = function sendGmailMessage(subject, mail, send
   const payload = { raw: Utilities.base64EncodeWebSafe(parts.join("\r\n")) };
   if (threadId) payload.threadId = threadId;
   const sent = Gmail.Users.Messages.send(payload, "me");
+  if (!sent?.id) throw new Error("Gmail delivery unconfirmed.");
   if (sent?.id) {
     try { anchorCache?.put(anchorKey, sent.id, 21600); } catch (err) {}
   }
@@ -1098,6 +1101,7 @@ backendServices.stripMailTimezoneLabel = function stripMailTimezoneLabel(value) 
 // Keep the legacy positional reply address for existing calls and queued mail.
 backendServices.sendMail = function sendMail(subject, emailAddress, body, attachment = null, ccEmail = null,
     bccEmail = null, legacyReplyTo = null, mailMeta = null, previousMessages = null) {
+  uncertainDelivery = false;
   const recipients = backendServices.resolveMailRecipients(emailAddress, ccEmail, bccEmail, mailMeta);
   if (!qaOutbox) {
     for (const field of ["to", "cc", "bcc"]) recipients[field] = recipients[field].filter(address => !QA_MAILBOXES.has(address));
@@ -1163,6 +1167,18 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
   const senderName = getEmailSenderDisplayName(cleanSubject);
   const attachments = attachment ? (Array.isArray(attachment) ? attachment : [attachment]) : [];
 
+  const delivery = queueDelivery;
+  const receipt = delivery && computeSha256Hex(JSON.stringify([cleanSubject,to,cc,bcc,body]));
+  if (delivery) {
+    if (delivery.states[receipt]==="sent") return true;
+    if (delivery.states[receipt]) {
+      uncertainDelivery = true;
+      console.error("Delivery uncertain. Check Sent mail for job " + delivery.key);
+      return false;
+    }
+    delivery.states[receipt]="pending";
+    delivery.save();
+  }
   try {
     if (qaOutbox) {
       qaOutbox.messages.push({ to: to.join(","), cc: cc.join(","), bcc: bcc.join(","), replyTo: replyTo.join(","), subject: cleanSubject, body: plainBody, htmlBody });
@@ -1178,8 +1194,18 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
       if (attachments.length) options.attachments = attachments;
       MailApp.sendEmail(to.join(","), cleanSubject, plainBody, options);
     }
+    if (delivery) {
+      delivery.states[receipt]="sent";
+      delivery.save();
+    }
     return true;
   } catch (err) {
+    const rejected = /service invoked too many times|daily quota exceeded|invalid recipient|invalid email address/i.test(String(err));
+    uncertainDelivery = !rejected;
+    if (delivery && rejected && delivery.states[receipt]==="pending") {
+      delete delivery.states[receipt];
+      delivery.save();
+    }
     console.error("Mail delivery failed for " + getEmailSenderDisplayName(cleanSubject));
     return false;
   }
@@ -1269,6 +1295,8 @@ backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, 
     const cols = getTaskSheetColumnIndices(values[0] || []);
     const hasId = cols.idxTaskId >= 0;
     const hasCalendar = !hasId || cols.idxCal >= 0 || cols.headers.length >= 10;
+    const jobId = assignee => "TSK-" + computeSha256Hex(JSON.stringify([queueDelivery.key,assignee,desc,dueStr])).slice(0,24);
+    const existingIds = hasId && queueDelivery ? new Set(values.slice(1).map(r=>r[cols.idxTaskId])) : null;
     const openDuplicates = new Set();
     if (dedupeContains || creator === "System") {
       const token = String(dedupeContains || desc).toLowerCase();
@@ -1286,18 +1314,18 @@ backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, 
         }
       }
     }
-    const created = targets.filter(assignee => !openDuplicates.has(assignee));
+    const created = targets.filter(assignee => !openDuplicates.has(assignee) && !(existingIds && existingIds.has(jobId(assignee))));
     if (!created.length) return [];
 
     const now = new Date();
     const zone = "Asia/Kolkata";
     const timestamp = Utilities.formatDate(now, zone, "yyyy-MM-dd HH:mm:ss");
     const idDate = Utilities.formatDate(now, zone, "yyyyMMdd");
-    const rowId = () => "TSK-" + idDate + "-" + Math.floor(1000 + Math.random() * 9000);
+    const rowId = assignee => queueDelivery ? jobId(assignee) : "TSK-" + idDate + "-" + Utilities.getUuid().slice(0,12);
     const rows = created.map(assignee => {
       if (cols.idxAssignee >= 0 && cols.idxDesc >= 0 && cols.idxStatus >= 0) {
         const row = Array(cols.headers.length).fill("");
-        if (hasId) row[cols.idxTaskId] = rowId();
+        if (hasId) row[cols.idxTaskId] = rowId(assignee);
         for (const [index, value] of [
           [cols.idxAssignee, assignee], [cols.idxDesc, desc], [cols.idxRec, "None"], [cols.idxCal, "No"],
           [cols.idxPriority, "High"], [cols.idxStatus, "Open"], [cols.idxDueDate, dueStr],
@@ -1308,7 +1336,7 @@ backendServices.appendSystemTasks = function appendSystemTasks(assignees, desc, 
         return row;
       }
       const fields = [assignee, desc, "None", ...(hasCalendar ? ["No"] : []), "High", "Open", dueStr, timestamp, creator];
-      return [...(hasId ? [rowId()] : []), ...fields.map(value => backendServices.encryptValue(value))];
+      return [...(hasId ? [rowId(assignee)] : []), ...fields.map(value => backendServices.encryptValue(value))];
     });
     if (prepend) {
       sheet.insertRowsBefore(2, rows.length);
@@ -1428,7 +1456,7 @@ backendServices.partyHasChitDetails = function partyHasChitDetails(party, ledger
 
 backendServices.sendMailToCloseSheets = function sendMailToCloseSheets(partyNameOrId, hasChitOpt = null) {
   const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
-  const pIdx = partiesRows.findIndex((p) => String(p[0]) === String(partyNameOrId) || String(p[1] || "").toLowerCase() === String(partyNameOrId || "").toLowerCase());
+  const pIdx = partiesRows.indexOf(backendServices.matchParty(partiesRows,partyNameOrId) || backendServices.matchParty(partiesRows,null,partyNameOrId));
   if (pIdx === -1) return;
   const party = partiesRows[pIdx];
   const pc = backendServices.partyCols(party);
@@ -2618,12 +2646,13 @@ function saveNewUser(data) {
 }
 
 backendServices.completeRegistrationStep = function completeRegistrationStep(task) {
+  uncertainDelivery = false;
   try {
     if (backendServices.processSingleAsyncNotificationTask(task) !== false) return true;
   } catch (err) {
     console.error("Registration step could not complete immediately: " + task.type);
   }
-  return backendServices.enqueueAsyncAppDetailNotification(task);
+  return !uncertainDelivery && backendServices.enqueueAsyncAppDetailNotification(task);
 };
 
 /**
@@ -5476,11 +5505,12 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
       const chitVal = cleanNum(targetRowValues[8]);
       const chitDueAmt = cleanNum(targetRowValues[9]);
       if (!dueMatrix) {
-        dueMatrix = backendServices.buildChitOverviewMatrix().values;
-        dueColumns = new Map(dueMatrix[0].map((name, col) => [name, col]));
+        const overview = backendServices.buildChitOverviewMatrix();
+        dueMatrix = overview.values;
+        dueColumns = new Map(dueMatrix[0].map((name,col)=>[overview.chitRows?.[col-1]?.[0] ? "id:"+overview.chitRows[col-1][0] : "name:"+name,col]));
       }
-      const col = dueColumns.get(p[1]);
-      const expectedChitAmount = col ? backendServices.estimateChitTerm(dueMatrix, col, chitTermThisMonth, chitVal, block.slice(2, targetRowIndex).map(month => month[9])).currChitAmount : "";
+      const col = dueColumns.get("id:"+p[0]) || dueColumns.get("name:"+p[1]);
+      const expectedChitAmount = col ? backendServices.estimateChitTerm(dueMatrix, col, chitTermThisMonth, chitVal, block.slice(2, targetRowIndex).map(month => month[9]),p[backendServices.partyCols(p).nonAuctionId]).currChitAmount : "";
       totalChitDueAmount += cleanNum(expectedChitAmount);
       chitDueSheets.push({
         sheetName: p[1],
@@ -5921,6 +5951,7 @@ backendServices.computeChitSummary = function computeChitSummary(clientEmail) {
         owner: chitCols[k].owner,
         isFirstOfOwner: k === 0 || chitCols[k].owner !== chitCols[k - 1].owner,
         sheetCol: col + 1,
+        partyId: ov.chitRows?.[col-1]?.[0] || "",
         sheetRow: i + 1,
         isCurrentMonth: (backgrounds[i][col] || "").toLowerCase() === "#ee82ee",
         inSheet: Boolean(ov.inSheet && ov.inSheet[i] && ov.inSheet[i][col]),
@@ -6189,6 +6220,21 @@ backendServices.writeState = function writeState(sheet,data,row,name,state) {
   data[row][col] = encoded;
 };
 
+backendServices.profitReceipts = function profitReceipts(sheet) {
+  const key = "profitSent";
+  const receipts = new Set(sheet.getDeveloperMetadata().filter(m=>m.getKey()===key).map(m=>m.getValue()));
+  return {
+    has:id=>receipts.has(computeSha256Hex(String(id))),
+    remember:id=>{
+      const tag = computeSha256Hex(String(id));
+      if (!receipts.has(tag)) {
+        sheet.addDeveloperMetadata(key,tag);
+        receipts.add(tag);
+      }
+    }
+  };
+};
+
 backendServices.financeStateName = function financeStateName(tab) {
   return tab === FIN_TABS.NON_AUCTION ? "Chit Metadata" : tab === FIN_TABS.CHIT ? "Profit Mail State" : "";
 };
@@ -6301,6 +6347,14 @@ backendServices.persistFinRows = function persistFinRows(tabName,plainRows,name,
         const id = backendServices.decryptValue(row[0]);
         if (!id || saved.has(id)) throw new Error("Check duplicate chit IDs.");
         saved.set(id,row[col]);
+      }
+      if (tabName === FIN_TABS.CHIT && saved.size) {
+        const remaining = new Set(plainRows.map(row=>row[0]));
+        const dropped = [...saved.keys()].filter(id=>!remaining.has(id));
+        if (dropped.length) {
+          const receipts = backendServices.profitReceipts(sheet);
+          for (const id of dropped) receipts.remember(id);
+        }
       }
       if (patch) {
         const prior = patch.oldId || patch.id;
@@ -6515,6 +6569,27 @@ backendServices.buildVirtualPartyGrid = function buildVirtualPartyGrid(partyRow,
 /**
 * Executes buildChitOverviewMatrix_.
 */
+backendServices.linkedChit = function linkedChit(rows,id,organiser,value,headers) {
+  let matches = rows.filter(row=>{
+    const cols = backendServices.nonAucCols(row,headers);
+    return id ? cols.id>=0 && String(row[cols.id] || "").trim()===id :
+      backendServices.normalizeOrganiserName(row[cols.organiser])===organiser;
+  });
+  if (!id && matches.length>1 && value>0)
+    matches = matches.filter(row=>Number(row[backendServices.nonAucCols(row,headers).chitValue])===value);
+  if (matches.length>1 || (id && !matches.length)) throw new Error("Check the linked non-auction ID.");
+  return matches[0];
+};
+
+backendServices.matchParty = function matchParty(rows,id,name) {
+  const key = String(id || "").trim();
+  const label = String(name || "").trim().toLowerCase();
+  const matches = rows.filter(r => key ? String(r[0] || "").trim() === key :
+    label && String(r[1] || "").trim().toLowerCase() === label);
+  if (matches.length > 1) throw new Error("Ambiguous Finance record. Check the party ID.");
+  return matches[0];
+};
+
 backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
   const chitTab = backendServices.readDecryptedFinTab(FIN_TABS.CHIT);
   const partiesTab = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES);
@@ -6527,17 +6602,16 @@ backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
     .map((cr) => {
       const partyId = String(cr[0] || "");
       const org = String(cr[1] || "");
-      const party = partiesTab.rows.find((p) => (partyId && String(p[0] || "") === partyId) || String(p[1] || "").trim().toLowerCase() === org.trim().toLowerCase());
+      const party = backendServices.matchParty(partiesTab.rows,partyId,org);
       const owner = party ? String(party[2] || "") : "";
-      return { cr, partyId, org, party, owner };
+      return { cr, partyId:partyId || party?.[0], org, party, owner };
     })
     .filter(({ party }) => !party || !backendServices.isClosedFinanceParty(party))
     .sort((a, b) => {
       const orgCmp = a.org.trim().toLowerCase().localeCompare(b.org.trim().toLowerCase());
       return orgCmp !== 0 ? orgCmp : a.owner.trim().toLowerCase().localeCompare(b.owner.trim().toLowerCase());
     });
-  const chitRows = sortedChitEntries.map((e) => e.cr);
-  const numChits = chitRows.length;
+
   const lastFilledTerm = (row, offset) => {
     let last = 0;
     for (let idx = offset; idx < row.length; idx++) {
@@ -6547,10 +6621,12 @@ backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
   };
   const maxTerms = Math.max(
     20,
-    ...chitRows.map((cr) => lastFilledTerm(cr, 3)),
+    ...sortedChitEntries.map(e => lastFilledTerm(e.cr, 3)),
+    ...ledgerTab.rows.map(r => Number.isInteger(Number(r[10])) && Number(r[10])<=120 ? Number(r[10]) || 0 : 0),
     ...activePartiesRows.map((p) => {
       const pc = backendServices.partyCols(p);
-      return pc.totalChitTerms >= 0 ? (Number(p[pc.totalChitTerms]) || 0) : 0;
+      const count = Number(p[pc.totalChitTerms]);
+      return Number.isInteger(count) && count<=120 ? count : 0;
     })
   );
 
@@ -6573,11 +6649,10 @@ backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
   });
 
   const existingChitPartyIds = new Set(sortedChitEntries.map((e) => e.partyId).filter(Boolean));
-  const existingChitOrgs = new Set(sortedChitEntries.map((e) => e.org.trim().toLowerCase()).filter(Boolean));
   activePartiesRows.forEach((p) => {
     const pid = String(p[0] || "");
     const org = String(p[1] || "");
-    if ((pid && existingChitPartyIds.has(pid)) || (org && existingChitOrgs.has(org.trim().toLowerCase()))) return;
+    if (!pid || existingChitPartyIds.has(pid)) return;
     const pLedger = pid ? (ledgerByParty.get(pid) || []) : [];
     const hasLedgerChit = pLedger.some((lr) => (Number(lr[10]) || 0) > 0 || (Number(lr[11]) || 0) > 0);
     if (!hasLedgerChit && !backendServices.partyHasChitDetails(p, pLedger)) return;
@@ -6593,14 +6668,19 @@ backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
     });
     if (!synthChitVal && !hasLedgerChit) return;
     synthRow[2] = synthChitVal;
-    sortedChitEntries.push({ cr: synthRow, partyId: pid, org, party: p, owner: String(p[2] || "") });
+    sortedChitEntries.push({ synthetic:true, cr: synthRow, partyId: pid, org, party: p, owner: String(p[2] || "") });
   });
   sortedChitEntries.sort((a, b) => {
     const orgCmp = a.org.trim().toLowerCase().localeCompare(b.org.trim().toLowerCase());
     return orgCmp !== 0 ? orgCmp : a.owner.trim().toLowerCase().localeCompare(b.owner.trim().toLowerCase());
   });
 
-  sortedChitEntries.forEach(({ cr, partyId, org, party, owner }) => {
+  const chitRows = sortedChitEntries.map(e=>e.cr);
+  const termCounts = sortedChitEntries.map(({party,cr})=>{
+    const count = party && Number(party[backendServices.partyCols(party).totalChitTerms]);
+    return Number.isInteger(count) && count>0 ? count : Math.max(20,lastFilledTerm(cr,3));
+  });
+  sortedChitEntries.forEach(({ cr, partyId, org, party, owner },index) => {
     const val = backendServices.finNumOrBlank(cr[2]) || 0;
     const commPct = party ? (backendServices.finNumOrBlank(party[backendServices.partyCols(party).commissionPct]) || 0) : 0;
     const isAuc = party ? (String(party[7] || "").toUpperCase() === "TRUE") : false;
@@ -6631,7 +6711,7 @@ backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
 
     let sumPaid = 0;
     for (let t = 0; t < maxTerms; t++) {
-      const amt = backendServices.finNumOrBlank(cr[3 + t]);
+      const amt = t < termCounts[index] ? backendServices.finNumOrBlank(cr[3 + t]) : "";
       if (amt !== "") sumPaid += Number(amt);
       values[7 + t].push(amt === "" ? "" : Number(amt));
       backgrounds[7 + t].push((currTermNum === t + 1) ? "#ee82ee" : "#ffffff");
@@ -6645,7 +6725,7 @@ backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
     values[9 + maxTerms].push(profit); backgrounds[9 + maxTerms].push("#ffffff"); inSheet[9 + maxTerms].push(false);
   });
 
-  return { values: values, backgrounds: backgrounds, chitRows: chitRows, inSheet: inSheet };
+  return { values, backgrounds, chitRows, termCounts, inSheet, synthetic:sortedChitEntries.map(e=>!!e.synthetic) };
 };
 
 /**
@@ -6893,7 +6973,7 @@ backendServices.getAllChitSheetDetails = function getAllChitSheetDetails(targetM
 */
 backendServices.sendInterestProfitMail = function sendInterestProfitMail(partyNameOrId) {
   const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
-  const pIdx = partiesRows.findIndex((p) => String(p[0]) === String(partyNameOrId) || String(p[1] || "").toLowerCase() === String(partyNameOrId || "").toLowerCase());
+  const pIdx = partiesRows.indexOf(backendServices.matchParty(partiesRows,partyNameOrId) || backendServices.matchParty(partiesRows,null,partyNameOrId));
   if (pIdx === -1) return String(partyNameOrId || "");
   const party = partiesRows[pIdx];
   const { grid } = backendServices.buildVirtualPartyGrid(party);
@@ -7184,7 +7264,7 @@ function getSheetData(sheetName, authToken, refresh = false) {
   }
 
   return getOrComputeSummary_("sheetData_" + lower + "_" + targetEmail, () => {
-    const party = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.find((p) => String(p[1] || "").trim().toLowerCase() === lower);
+    const party = backendServices.matchParty(backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows,null,lower);
     if (!party) return "[]";
 
     const sheetOwnerRaw = String(party[2] || "").trim().toLowerCase();
@@ -7216,7 +7296,7 @@ function editSheetPersonalDetails(data, name, authToken) {
 
   return withScriptLock(() => {
     const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
-    const party = partiesRows.find((p) => String(p[1] || "").trim().toLowerCase() === cleanName.toLowerCase());
+    const party = backendServices.matchParty(partiesRows,null,cleanName);
     if (!party) return "Error - Record not found";
     if (backendServices.isClosedFinanceParty(party)) return "Error - Closed records cannot be edited.";
     const sheetOwnerRaw = String(party[2] || "").trim();
@@ -7487,7 +7567,7 @@ function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null) 
   try {
     return withScriptLock(() => {
       const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
-      const party = partiesRows.find((p) => String(p[1] || "").trim().toLowerCase() === cleanSheetName.toLowerCase());
+      const party = backendServices.matchParty(partiesRows,null,cleanSheetName);
       if (!party) {
         return JSON.stringify({ message: "Error - Record '" + cleanSheetName + "' not found" });
       }
@@ -7533,21 +7613,7 @@ function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null) 
         const partyNaId = pcEdit.nonAuctionId >= 0 ? String(party[pcEdit.nonAuctionId] || "").trim() : "";
         const nonAucTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
         const nonAucRows = nonAucTab.rows;
-        const naRow = (partyNaId && nonAucRows.find((r) => {
-          const nc = backendServices.nonAucCols(r, nonAucTab.headers);
-          return nc.id >= 0 && String(r[nc.id] || "").trim() === partyNaId;
-        })) || (() => {
-          const orgMatches = nonAucRows.filter((r) => {
-            const nc = backendServices.nonAucCols(r, nonAucTab.headers);
-            return backendServices.normalizeOrganiserName(r[nc.organiser]) === targetOrg;
-          });
-          return (orgMatches.length > 1 && targetVal > 0)
-            ? (orgMatches.find((r) => {
-                const nc = backendServices.nonAucCols(r, nonAucTab.headers);
-                return Number(r[nc.chitValue]) === targetVal;
-              }) || orgMatches[0])
-            : orgMatches[0];
-        })();
+        const naRow = backendServices.linkedChit(nonAucRows,partyNaId,targetOrg,targetVal,nonAucTab.headers);
         if (naRow) {
           const nc = backendServices.nonAucCols(naRow, nonAucTab.headers);
           const expectedAmt = naRow[nc.termOffset + (editedTerm - 1)];
@@ -7645,20 +7711,16 @@ function updateChitSummary(data) {
       const ov = backendServices.buildChitOverviewMatrix();
       const targetOvRow = ov.chitRows && ov.chitRows[col - 2] ? ov.chitRows[col - 2] : null;
       const chitRows = backendServices.readDecryptedFinTab(FIN_TABS.CHIT).rows.map((r) => r.slice());
-      let chitIdx = col - 2;
-      if (targetOvRow) {
-        const targetPid = String(targetOvRow[0] || "").trim();
-        const targetName = String(targetOvRow[1] || "").trim().toLowerCase();
-        const matchedIdx = chitRows.findIndex((r) => (targetPid && String(r[0] || "").trim() === targetPid) || (targetName && String(r[1] || "").trim().toLowerCase() === targetName));
-        if (matchedIdx >= 0) chitIdx = matchedIdx;
-      }
-      if (chitIdx < 0 || chitIdx >= chitRows.length) return "Error - Invalid column index";
+      if (!targetOvRow || ov.synthetic?.[col-2] || (payload.partyId && payload.partyId !== targetOvRow[0]))
+        return "Error - Chit overview changed. Refresh the overview before editing.";
+      const chitIdx = chitRows.indexOf(backendServices.matchParty(chitRows,targetOvRow[0],targetOvRow[1]));
+      if (chitIdx < 0) return "Error - Chit not found. Refresh before editing.";
       while (chitRows[chitIdx].length < 23) chitRows[chitIdx].push("");
 
       const partyId = String(chitRows[chitIdx][0] || "").trim();
       const sheetName = String(chitRows[chitIdx][1] || "").trim();
       const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
-      const party = partiesRows.find((p) => (partyId && String(p[0] || "") === partyId) || String(p[1] || "").trim().toLowerCase() === sheetName.toLowerCase());
+      const party = backendServices.matchParty(partiesRows,partyId,sheetName);
       const isNonAuctionParty = Boolean(party && String(party[7] || "").toUpperCase() === "FALSE");
       let nonAucTab = null;
       let nonAucRows = null;
@@ -7669,13 +7731,7 @@ function updateChitSummary(data) {
         const targetOrg = backendServices.normalizeOrganiserName(party[1]);
         nonAucTab = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION);
         nonAucRows = nonAucTab.rows.map((r) => r.slice());
-        naRow = (pNaId && nonAucRows.find((r) => {
-          const nc = backendServices.nonAucCols(r, nonAucTab.headers);
-          return nc.id >= 0 && String(r[nc.id] || "").trim() === pNaId;
-        })) || nonAucRows.find((r) => {
-          const nc = backendServices.nonAucCols(r, nonAucTab.headers);
-          return backendServices.normalizeOrganiserName(r[nc.organiser]) === targetOrg;
-        });
+        naRow = backendServices.linkedChit(nonAucRows,pNaId,targetOrg,Number(chitRows[chitIdx][2]),nonAucTab.headers);
       }
       const updatedTerms = new Map();
       let nonAucMismatchError = "";
@@ -7683,7 +7739,7 @@ function updateChitSummary(data) {
         payload.cellUpdates.forEach((u) => {
           if (nonAucMismatchError) return;
           const r = Number(u.row);
-          if (r >= 8 && r <= 27) {
+          if (Number.isInteger(r) && r >= 8 && r <= 7 + (ov.termCounts?.[col-2] || 20)) {
             const bg = String((ov.backgrounds[r - 1] && ov.backgrounds[r - 1][col - 1]) || "").toLowerCase();
             if (bg === "#ee82ee") return;
             const term = r - 7;
@@ -7702,6 +7758,7 @@ function updateChitSummary(data) {
         });
       }
       if (nonAucMismatchError) return nonAucMismatchError;
+      if (!updatedTerms.size) return "Error - No editable terms selected. Refresh the overview.";
 
       backendServices.writeFinTabRows(FIN_TABS.CHIT, chitRows);
 
@@ -8432,7 +8489,7 @@ function getChitTermAmount(columnName, value, authToken, nonAuctionId) {
   return backendServices.readChitTermAmount(columnName, value, nonAuctionId);
 }
 
-backendServices.estimateChitTerm = function estimateChitTerm(matrix, column, term, value, history = []) {
+backendServices.estimateChitTerm = function estimateChitTerm(matrix, column, term, value, history = [], nonAuctionId) {
   const amount = v => v == null || String(v).trim() === "" || !Number.isFinite(Number(v)) ? "" : Number(v);
   const termNumber = Number(term);
   const previousTerm = gap => termNumber > gap ? amount(matrix[7 + termNumber - gap - 1]?.[column]) : "";
@@ -8452,7 +8509,7 @@ backendServices.estimateChitTerm = function estimateChitTerm(matrix, column, ter
     return { lastChitAmount: "", currChitAmount: "" };
   }
   const organiser = matrix[0][column].toLowerCase().split("-")[0].trim();
-  const terms = JSON.parse(backendServices.readChitTermAmount(organiser, value));
+  const terms = JSON.parse(backendServices.readChitTermAmount(organiser, value, nonAuctionId));
   return { lastChitAmount: previousTerm(1), currChitAmount: Array.isArray(terms) ? terms[term - 1] ?? "" : "" };
 };
 
@@ -8464,16 +8521,16 @@ backendServices.readChitTermAmount = function readChitTermAmount(columnName, val
 
   for (let col = 1; col < headerRows[0].length; col++) {
     if (targetNaId && String(headerRows[1][col] || "").trim() === targetNaId) {
+      if (colIndex!==-1) return JSON.stringify("Error - Ambiguous non-auction chit");
       colIndex = col;
-      break;
     }
     if (
       !targetNaId &&
       headerRows[0][col].toString().toLowerCase().trim() == String(columnName || "").toLowerCase().trim() &&
       Number(headerRows[2][col]) == Number(value)
     ) {
+      if (colIndex!==-1) return JSON.stringify("Error - Ambiguous non-auction chit");
       colIndex = col;
-      break;
     }
   }
 
@@ -8495,7 +8552,7 @@ function approveSheet(closedDate, sheetName, authToken) {
 
     return withScriptLock(() => {
       const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
-      const party = partiesRows.find((p) => String(p[1] || "").trim().toLowerCase() === cleanSheetName.toLowerCase());
+      const party = backendServices.matchParty(partiesRows,null,cleanSheetName);
       if (!party) return JSON.stringify("Error - Record not found.");
       if (!canCallerAccessRecord(String(party[2] || "").trim(), session.email)) {
         return JSON.stringify("Error - Unauthorized to close this record.");
@@ -8618,7 +8675,7 @@ backendServices.computeAllActiveChitsDetails = function computeAllActiveChitsDet
       } else if (targetRowValues[8] !== "" && !isNaN(Number(targetRowValues[8]))) {
         chitValue = Number(targetRowValues[8]);
       } else {
-        const ovMatch = ovRows.find((r) => String(r[1] || "").toLowerCase().trim() === String(p[1] || "").toLowerCase().trim());
+        const ovMatch = backendServices.matchParty(ovRows,p[0],p[1]);
         if (ovMatch && ovMatch[2]) chitValue = Number(ovMatch[2]) || 0;
       }
 
@@ -10247,6 +10304,39 @@ function createTask(taskDataJson) {
 /**
 * Updates task progress, or holds and resumes a task for its creator.
 */
+backendServices.nextTaskDue = function nextTaskDue(recurrence,due,today) {
+  const text = String(recurrence).trim().toLowerCase();
+  const custom = /^every (\d+) (day|week|month|year)s?(?: until (\d{4}-\d{2}-\d{2}))?$/.exec(text);
+  const unit = custom ? custom[2] : ({daily:"day",weekly:"week",monthly:"month",yearly:"year"})[text];
+  const step = custom ? Number(custom[1]) : 1;
+  const parse = value => {
+    const d = new Date(value+"T00:00:00Z");
+    if (!Number.isFinite(d.getTime()) || d.toISOString().slice(0,10)!==value) throw new Error("Invalid recurrence date.");
+    return d;
+  };
+  if (!["day","week","month","year"].includes(unit) || !Number.isSafeInteger(step) || step<1) throw new Error("Invalid recurrence.");
+  const base = parse(due || today), now = parse(today);
+  const end = custom && custom[3] ? parse(custom[3]) : null;
+  let next;
+  if (unit==="day" || unit==="week") {
+    const period = step * (unit==="week" ? 7 : 1) * 86400000;
+    next = new Date(base.getTime()+period*Math.max(1,Math.ceil((now-base)/period)));
+  } else {
+    const interval = step*(unit==="year" ? 12 : 1);
+    const months = (now.getUTCFullYear()-base.getUTCFullYear())*12+now.getUTCMonth()-base.getUTCMonth();
+    const at = n => {
+      const month = base.getUTCMonth()+interval*n;
+      const last = new Date(Date.UTC(base.getUTCFullYear(),month+1,0)).getUTCDate();
+      return new Date(Date.UTC(base.getUTCFullYear(),month,Math.min(last,base.getUTCDate())));
+    };
+    const n = Math.max(1,Math.floor(months/interval));
+    next = at(n);
+    if (next<now) next=at(n+1);
+  }
+  if (!Number.isFinite(next.getTime()) || next.getUTCFullYear()>9999) throw new Error("Invalid next date.");
+  return end && next>end ? "" : next.toISOString().slice(0,10);
+};
+
 function updateTaskStatus(taskId, newStatus, authToken) {
   try {
     const session = requireAuthSession(authToken);
@@ -10371,100 +10461,29 @@ backendServices.updateTaskStatus = function updateTaskStatus(taskId, newStatus, 
     }
 
     let nextMsg = "";
-    if (cleanStatus.toLowerCase() === "closed") {
-      const recurrence = taskRecurrence;
-      if (recurrence && recurrence.toLowerCase() !== "none") {
-        try {
-          const currentDueDate = taskDueDate;
-          let baseDate = new Date();
-          if (currentDueDate) {
-            const parsedD = new Date(currentDueDate);
-            if (!isNaN(parsedD.getTime())) baseDate = parsedD;
-          }
-          let nextDate = new Date(baseDate);
-          const today = new Date();
-          today.setHours(0, 0, 0, 0);
-          let shouldSchedule = true;
-
-          const customMatch = recurrence.match(/Every\s+(\d+)\s+([A-Za-z]+)(?:\s+until\s+([\d-]+))?/i);
-          // Calculates the next due date for a recurring task schedule.
-          function advanceRecurringDate() {
-            if (customMatch) {
-              const interval = parseInt(customMatch[1], 10) || 1;
-              const unit = customMatch[2].toLowerCase();
-              if (unit.startsWith("day")) {
-                nextDate.setDate(nextDate.getDate() + interval);
-              } else if (unit.startsWith("week")) {
-                nextDate.setDate(nextDate.getDate() + (interval * 7));
-              } else if (unit.startsWith("month")) {
-                nextDate.setMonth(nextDate.getMonth() + interval);
-              } else if (unit.startsWith("year")) {
-                nextDate.setFullYear(nextDate.getFullYear() + interval);
-              }
-            } else {
-              const rLower = recurrence.toLowerCase();
-              if (rLower === "daily") {
-                nextDate.setDate(nextDate.getDate() + 1);
-              } else if (rLower === "weekly") {
-                nextDate.setDate(nextDate.getDate() + 7);
-              } else if (rLower === "monthly") {
-                nextDate.setMonth(nextDate.getMonth() + 1);
-              } else if (rLower === "yearly") {
-                nextDate.setFullYear(nextDate.getFullYear() + 1);
-              }
-            }
-          }
-
-          advanceRecurringDate();
-
-          while (nextDate < today) {
-            advanceRecurringDate();
-          }
-
-          if (customMatch && customMatch[3]) {
-            const endD = new Date(customMatch[3]);
-            if (!isNaN(endD.getTime()) && nextDate > endD) {
-              shouldSchedule = false;
-            }
-          }
-          const nextDueDateStr = Utilities.formatDate(nextDate, "Asia/Kolkata", "yyyy-MM-dd");
-          const nextTaskId = "TSK-" + Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyyMMdd") + "-" + Math.floor(1000 + Math.random() * 9000);
-          const nowStr = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyy-MM-dd HH:mm:ss");
-
-          const encryptedAssignee = isCol1Id ? allRows[rowIndex][1] : allRows[rowIndex][0];
-          const encryptedDesc = isCol1Id ? allRows[rowIndex][2] : allRows[rowIndex][1];
-          const creatorToStore = taskCreator ? backendServices.encryptValue(taskCreator) : (isCol1Id ? (isRecAtD ? allRows[rowIndex][8] : allRows[rowIndex][7]) : allRows[rowIndex][6]);
-
+    if (nextStatus === "closed" && taskRecurrence.toLowerCase() !== "none") {
+      try {
+        const nextDue = backendServices.nextTaskDue(taskRecurrence,taskDueDate,formatDateIST(new Date()));
+        const nextId = "TSK-" + computeSha256Hex("next|" + cleanTaskId).slice(0,24);
+        const fields = getTaskSheetColumnIndices(taskHeaders);
+        const exists = allRows.some(row=>row[fields.idxTaskId]===nextId);
+        if (nextDue && !exists) {
+          if ([fields.idxTaskId,fields.idxAssignee,fields.idxDesc,fields.idxDueDate,fields.idxStatus,fields.idxRec].some(i=>i<0))
+            throw new Error("Check task headers.");
+          const next = allRows[rowIndex].map(()=> "");
+          next[fields.idxTaskId] = nextId;
+          for (const col of [fields.idxAssignee,fields.idxDesc,fields.idxRec,fields.idxPriority,fields.idxCal,fields.idxCreatedBy])
+            if (col>=0) next[col]=allRows[rowIndex][col];
+          next[fields.idxDueDate]=backendServices.encryptValue(nextDue);
+          next[fields.idxStatus]=backendServices.encryptValue("Open");
+          if (fields.idxCreatedDate>=0) next[fields.idxCreatedDate]=backendServices.encryptValue(formatDateIST(new Date(),"yyyy-MM-dd HH:mm:ss"));
           sheet.insertRowBefore(2);
-          if (taskHeaders.length >= 10 || idxCal !== -1) {
-            sheet.getRange(2, 1, 1, 10).setValues([[
-                nextTaskId,
-                encryptedAssignee,
-                encryptedDesc,
-                backendServices.encryptValue(recurrence),
-                backendServices.encryptValue(existingCalId ? (existingCalId === "Yes" ? "Yes" : existingCalId) : "No"),
-                backendServices.encryptValue(taskPriority),
-                backendServices.encryptValue("Open"),
-                backendServices.encryptValue(nextDueDateStr),
-                backendServices.encryptValue(nowStr),
-                creatorToStore
-            ]]);
-          } else {
-            sheet.getRange(2, 1, 1, 9).setValues([[
-                nextTaskId,
-                encryptedAssignee,
-                encryptedDesc,
-                backendServices.encryptValue(recurrence),
-                backendServices.encryptValue(taskPriority),
-                backendServices.encryptValue("Open"),
-                backendServices.encryptValue(nextDueDateStr),
-                backendServices.encryptValue(nowStr),
-                creatorToStore
-            ]]);
-          }
-          nextMsg = " Next recurring task scheduled for " + nextDueDateStr + ".";
-        } catch (recErr) {
+          sheet.getRange(2,1,1,next.length).setValues([next]);
+          nextMsg = " Next recurring task scheduled for " + nextDue + ".";
         }
+      } catch (err) {
+        nextMsg = " Check recurrence settings and verify the next task.";
+        console.error("Check recurring task after closure.");
       }
     }
 

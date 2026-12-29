@@ -178,16 +178,25 @@ backendServices.checkProfitHistory = function checkProfitHistory(alreadySent) {
     const name = "Profit Mail State";
     const col = backendServices.stateColumn(data[0],name);
     if (col < data[0].length-1 || (alreadySent.length && col === data[0].length)) throw new Error("Run setupAppColumns first.");
+    const receipts = backendServices.profitReceipts(sheet);
+    const parties = book.getSheetByName(FIN_TABS.PARTIES).getDataRange().getValues().slice(1).map(r=>r.map(v=>backendServices.decryptValue(v)));
     const candidates = new Map();
     for (let i=1; i<data.length; i++) {
-      const row = data[i], terms = row.slice(3,Math.min(23,col));
-      if (row[col] || !row[0] || terms.length !== 20 || terms.some(v=>backendServices.decryptValue(v)==="")) continue;
-      const token = computeSha256Hex(JSON.stringify([book.getId(),sheet.getSheetId(),i, row.slice(0,23)])).slice(0,16);
+      const row = data[i], id = backendServices.decryptValue(row[0]);
+      if (row[col] || !id || receipts.has(id)) continue;
+      const party = backendServices.matchParty(parties,id,"");
+      const declared = party && Number(party[backendServices.partyCols(party).totalChitTerms]);
+      const terms = row.slice(3,col).map(v=>backendServices.decryptValue(v));
+      while (terms.length && terms[terms.length-1]==="") terms.pop();
+      const count = Number.isInteger(declared) && declared>0 ? declared : Math.max(20,terms.length);
+      if (terms.length<count || terms.slice(0,count).includes("")) continue;
+      const token = computeSha256Hex(JSON.stringify([book.getId(),sheet.getSheetId(),i, row.slice(0,col)])).slice(0,16);
       console.log("Check Sent mail for ChitOverview row " + (i+1) + ". Confirmation code: " + token);
       candidates.set(token,i);
     }
     if (alreadySent.some(code=>!candidates.has(code))) throw new Error("Review the current rows. No changes made.");
     for (const code of new Set(alreadySent)) {
+      receipts.remember(backendServices.decryptValue(data[candidates.get(code)][0]));
       backendServices.writeState(sheet,data,candidates.get(code),name,{status:"sent",source:"confirmed history",at:new Date().toISOString()});
     }
     if (alreadySent.length) SpreadsheetApp.flush();

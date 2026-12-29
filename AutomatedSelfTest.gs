@@ -591,6 +591,14 @@ function runQaSuite5_TriggersAndYearEndReset() {
       ctx.assertTrue(true, "Scheduled checks completed cleanly");
     });
 
+    ctx.recordTest("Recurrence boundaries and same-name Finance records", function () {
+      const next = backendServices.nextTaskDue;
+      ctx.assertTrue(next("Monthly","2028-01-31","2028-02-01")==="2028-02-29","Leap month end");
+      ctx.assertTrue(next("Every 2 Days until 2026-12-31","2026-12-31","2026-12-31")==="","Stop after end date");
+      const rows = [["1","Same"],["2","Same"]];
+      ctx.assertTrue(backendServices.matchParty(rows,"2","Same")===rows[1],"Exact party ID");
+    });
+
     ctx.recordTest("Assign zeros carries January balance to February without replacing manual balances", function () {
       const read = backendServices.readDecryptedFinTab;
       const write = backendServices.writeFinTabRows;
