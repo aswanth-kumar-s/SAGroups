@@ -594,6 +594,17 @@ run("profit notices group recipients, survive reordering and block retries after
             for (const r of chitRows) [r[1],2500,0,true,"","",r[0]==="C"?"c@test.example":"a@test.example",...r.slice(3),2000,0,500].forEach((v,i)=>values[i].push(v));
             return {values,chitRows};
         }});
+    const finance={getId:()=>"finance",getSheetByName:()=>sheet};
+    c.SpreadsheetApp.getActiveSpreadsheet=()=>finance;
+    b.getSpreadsheet=()=>finance;
+    vm.runInContext(read("MigrateAppProperties.gs"),c);
+    assert.throws(()=>b.sendChitProfitMail(true),/setupProfitMailColumn/);
+    const before=JSON.stringify(rows.slice(1));
+    assert.equal(c.setupProfitMailColumn(),24);
+    assert.equal(c.setupProfitMailColumn(),24);
+    assert.equal(rows[0].length,24);
+    assert.equal(JSON.stringify(rows.slice(1)),before);
+    assert.equal(sent.length,0);
     b.sendChitProfitMail(true,new Set(["a@test.example"]));
     assert.equal(sent.length,1);
     const tab=b.readDecryptedFinTab("ChitOverview",null,true);
@@ -603,6 +614,9 @@ run("profit notices group recipients, survive reordering and block retries after
     b.sendChitProfitMail(true);
     assert.deepEqual(sent,["a@test.example","c@test.example"]);
     assert.equal(JSON.parse(dec(rows[1][23])).status,"review");
+    const recorded=rows[3][23];
+    c.setupProfitMailColumn();
+    assert.equal(rows[3][23],recorded);
     assert.equal(JSON.parse(dec(rows[3][23])).status,"sent");
     const logs=[];
     c.console={log:msg=>logs.push(msg)};

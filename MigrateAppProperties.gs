@@ -13,6 +13,32 @@ function migrateAppProperties() {
   return backendServices.transferAppProperties("copy");
 }
 
+function setupProfitMailColumn() {
+  const book = SpreadsheetApp.getActiveSpreadsheet();
+  if (!book || book.getId() !== backendServices.getSpreadsheet().getId() || !book.getSheetByName("App Details"))
+    throw new Error("Run from the Finance editor.");
+  return withScriptLock(() => {
+    const sheet = book.getSheetByName(FIN_TABS.CHIT);
+    if (!sheet || sheet.getLastColumn() < 3) throw new Error("Check the ChitOverview header first.");
+    const name = "Profit Mail State";
+    const width = sheet.getLastColumn();
+    const headers = sheet.getRange(1,1,1,width).getValues()[0];
+    const col = backendServices.stateColumn(headers,name);
+    if (col < width-1 || headers.some(h=>h!==name && String(h).trim().toLowerCase()===name.toLowerCase()))
+      throw new Error("Review the existing Profit Mail State header. It must be last.");
+    if (col === width) {
+      if (sheet.getMaxColumns && sheet.getMaxColumns() === width) sheet.insertColumnAfter(width);
+      const cell = sheet.getRange(1,width+1);
+      if (sheet.getLastColumn() !== width || (cell.getFormula && cell.getFormula())) throw new Error("Columns changed. Review first.");
+      cell.setValue(name);
+      SpreadsheetApp.flush();
+    }
+    if (sheet.getRange(1,1,1,col+1).getValues()[0][col] !== name) throw new Error("Check ChitOverview.");
+    console.log("Profit Mail State verified in column " + (col+1) + ". No mail sent.");
+    return col+1;
+  });
+}
+
 function cleanupAppProperties() {
   return backendServices.transferAppProperties("cleanup");
 }
@@ -137,7 +163,7 @@ backendServices.checkProfitHistory = function checkProfitHistory(alreadySent) {
     const data = sheet.getDataRange().getValues();
     const name = "Profit Mail State";
     const col = backendServices.stateColumn(data[0],name);
-    if (col < data[0].length-1) throw new Error("Profit Mail State must be last.");
+    if (col < data[0].length-1 || (alreadySent.length && col === data[0].length)) throw new Error("Run setupProfitMailColumn first.");
     const candidates = new Map();
     for (let i=1; i<data.length; i++) {
       const row = data[i], terms = row.slice(3,Math.min(23,col));

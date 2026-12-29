@@ -1861,7 +1861,7 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
   const data = tab.sheet.getDataRange().getValues();
   const header = "Profit Mail State";
   const stateCol = backendServices.stateColumn(data[0],header);
-  if (stateCol < data[0].length-1) throw new Error("Profit Mail State must be last.");
+  if (stateCol !== data[0].length-1) throw new Error("Run setupProfitMailColumn. Profit Mail State must be last.");
   const byId = new Map();
   data.slice(1).forEach((row,i) => {
     const id = backendServices.decryptValue(row[0]);
