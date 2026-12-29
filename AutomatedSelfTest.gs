@@ -5,8 +5,8 @@
  * Modified Version: V2.0
  *
  * Version     Date          Modified By        Reason
- * V1.0        2026-12-28    Ashok Aswanth      Added 7 modular <6-min Apps Script QA suites (Auth, App Details/Maintenance, Finance/Non-Auction, Gold/Events/Tasks, Triggers, Null/Non-Null Matrix, Emails).
- * V2.0        2026-12-29    Aswanth Kumar S    Check Finance and contributions routing in the isolated QA workbook.
+ * V1.0        2026-12-28                       Added 7 modular <6-min Apps Script QA suites (Auth, App Details/Maintenance, Finance/Non-Auction, Gold/Events/Tasks, Triggers, Null/Non-Null Matrix, Emails).
+ * V2.0        2026-12-29                       Check Finance and contributions routing in the isolated QA workbook.
  */
 
 /**
@@ -31,7 +31,8 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
   const origGetDefaultCal = typeof CalendarApp !== "undefined" ? CalendarApp.getDefaultCalendar : null;
   const dummyCacheStore = {};
   const dummyPropsStore = {
-    encryptKey: "QA-Dummy-Encrypt-Key",
+    DATA_ENCRYPTION_KEY: "a".repeat(64),
+    DATA_KEY_CHECK: computeSha256Hex("a".repeat(64)),
     APP_HMAC_SECRET: "qa-dummy-hmac-secret-0123456789abcdef0123456789abcdef"
   };
   const sentEmails = [];
@@ -90,7 +91,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     appDetailsSheet.appendRow(["inactiveDeactivateDays", "30", "Deactivate Days"]);
     appDetailsSheet.appendRow(["principalMilestoneStep", "500000", "Principal Milestone Step"]);
     appDetailsSheet.appendRow(["goldMilestoneStep", "100000", "Gold Milestone Step"]);
-    appDetailsSheet.appendRow(["appDataAndOtherContributionsSpreadsheetUrl", dummyUrl, "App Data 2"]);
+    appDetailsSheet.appendRow(["coreVaultSpreadsheetUrl", dummyUrl, "Core Vault"]);
     appDetailsSheet.appendRow(["financeSpreadsheetUrl", dummyUrl, "Finance"]);
     appDetailsSheet.appendRow(["liveGoldSilverGMPSpreadsheetUrl", dummyUrl, "Live Market"]);
 
@@ -159,6 +160,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     financeSheet.appendRow(["Month", "Interest", "Amount Received", "Chit Term", "Chit Amount", "Interest Closure Date", "Balance", "Notes"]);
     financeSheet.appendRow(["January", "1000", "1000", "1", "5000", "", "100000", ""]);
 
+    delete executionCache.dataCipherKey;
     executionCache.spreadsheet = dummyWb;
     executionCache.workbook = dummyWb;
     executionCache.goldWorkbook = dummyWb;
@@ -275,10 +277,10 @@ function runQaSuite1_AuthSignupAndUsers() {
     ctx.recordTest("Public App Config hides internal workbook URLs", function () {
       const cfg = getPublicAppConfig();
       ctx.assertTrue(cfg && cfg.appName === "SA Groups QA Dummy", "Expected dummy appName");
-      ctx.assertTrue(!cfg.financeSpreadsheetUrl && !cfg.appDataAndOtherContributionsSpreadsheetUrl, "Internal workbook URL must not leak");
+      ctx.assertTrue(!cfg.financeSpreadsheetUrl && !cfg.coreVaultSpreadsheetUrl, "Internal workbook URL must not leak");
       ctx.assertTrue(backendServices.getGoldSheet().getSheetId() === ctx.goldSheet.getSheetId(), "Use the Gold tab");
       ctx.assertTrue(backendServices.getAppDetailsWorkbook() === ctx.wb, "Settings must follow Finance");
-      ctx.assertTrue(backendServices.getTasksWorkbook() === ctx.wb && backendServices.getEventWorkbook() === ctx.wb, "Expected the dummy contributions workbook");
+      ctx.assertTrue(backendServices.getTasksWorkbook() === ctx.wb && backendServices.getEventWorkbook() === ctx.wb, "Expected the dummy Core Vault workbook");
     });
 
     ctx.recordTest("Disposable email blocked on signup OTP", function () {

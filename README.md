@@ -5,7 +5,7 @@
   Modified Version: V2.0
 
   Version     Date          Modified By        Reason
-  V2.0        2026-12-29    Aswanth Kumar S    Document the Finance and contributions workbook split.
+  V2.0        2026-12-29                       Document the Finance and Core Vault workbook split.
 -->
 # SA Groups (V2.0) — Automated Operations & Finance System
 
@@ -26,7 +26,6 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
 | `regression-tests.cjs` | Local Node.js regression suite (119 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
-| `browser-regression-tests.cjs` | Browser end-to-end verification script |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -63,10 +62,10 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | Data | Source |
 | --- | --- |
 | Finance and App Details | The active Finance workbook resolved by the existing Finance helper |
-| Users, OTP History, `Gold` (transactions), Events, Plan My Day and operational feedback lookups | `appDataAndOtherContributionsSpreadsheetUrl` in Finance → App Details |
+| Users, OTP History, `Gold` (transactions), Events, Plan My Day and operational feedback lookups | `coreVaultSpreadsheetUrl` in Finance → App Details |
 | Live Gold, Silver and GMP | `liveGoldSilverGMPSpreadsheetUrl` in Finance → App Details |
 
-Keep one entry for each routing key. Missing or duplicate routes block access to the affected workbook. Run `inspectDataSources_` from the editor and compare the logged links and counts to the intended sheets. Previous App Details URL properties, old operational workbook names and cached tab locations are ignored. Finance backups now include App Details. Restrict access accordingly.
+Keep one entry for each routing key. Missing or duplicate routes block access to the affected workbook. Verify the Finance and Core Vault workbooks before deployment. Previous App Details URL properties, old operational workbook names and cached tab locations are ignored. Finance backups now include App Details. Restrict access accordingly.
 
 Finish any ongoing migration before moving tabs. The temporary migration verifies workbook and sheet IDs. Moving a tab changes its identity. If you already completed the migration, keep your keys and copy the encrypted cells unchanged. Moving App Details alone does not require re-encryption.
 
@@ -75,6 +74,8 @@ Finish any ongoing migration before moving tabs. The temporary migration verifie
 ### Local Node Regression Suite
 ```bash
 node regression-tests.cjs
+node regression-tests.cjs --session-only
+node regression-tests.cjs --browser
 ```
 
 ### Apps Script Automated QA Self-Tests
@@ -105,43 +106,14 @@ For January through November, assignZeros recalculates changed parties and saves
 
 Allow separate time windows for dependent jobs. The Manager Portal can run either alert check on demand. Annual reset is scheduled only.
 
-## PIN upgrade and session cache
+## Upgrade after migration
 
-1. Restrict project and workbook access. Back up Users in a private location and verify that it can be restored. Pause user edits and sign-ins during migration.
-2. Deploy WebPageAndTriggerHandler.gs and WebPage.html together. Retire older deployments that still write legacy hashes. Confirm sign-in before proceeding.
-3. Add TempPinMigration.gs in the editor. Run `previewPinMigration_`. Check the counts against Users. Resolve any flagged row numbers first. Unknown formats, malformed history and formula-backed credentials require review. Never post PINs or hashes in logs.
-4. Run `applyPinMigration_` once. If upgrading from the earlier property names, back them up first. Apply verifies the same secret under the new names before removing the old names. This activates PIN2 for new credentials and wraps existing SHA-256 verifiers and history with HMAC-SHA-256. Store PIN_PEPPER and PIN_KEY_CHECK securely outside the project and away from the sheet backup. Never regenerate them for protected records.
-5. Preview again. Expect zero pending current and history cells. Test sign-in and PIN changes with a test account. Remove TempPinMigration.gs from the editor. If execution stopped partway through, retain both properties, repeat preview and resume apply. Writes are per cell. Do not revert to a server that cannot read PIN2. For recovery, restore the matching keys and only affected cells after checking for newer changes.
+1. Back up Finance, Core Vault and Script Properties privately. Pause edits and scheduled writers. For incomplete migrations use the compatible project at commit d15be37. Never regenerate the existing keys.
+2. Replace only DataEncryption.gs on the migrated backend. Run verifyDataEncryption_ from the editor. Stop on errors or REVIEW. Compare the sheet list and counts with the originals. PASS checks marked ciphertext and migration state across Finance, Core Vault and Script Properties. It cannot establish completeness of plaintext, external backups or previous revisions.
+3. Install the updated permanent files above and temporarily add RenameCoreVaultKey.gs. Run renameCoreVaultKey_ once. It renames appDataAndOtherContributionsSpreadsheetUrl to coreVaultSpreadsheetUrl in Finance App Details. The existing URL and description stay intact. Use unique Key and Value headers. Run verifyDataEncryption_ again.
+4. Redeploy, retire incompatible deployments and test login, balances, tasks, settings, saving and reloading. With writers still paused run cleanupMigrationProperties_ only after confirming recovery backups. It repeats verification and deletes only encryptKey, DATA_MIGRATION_PLAN, DATA_PREVIOUS_PLAN and DATA_SOURCE_PREVIEW. Remove the temporary file and old migration helpers. Resume scheduled work.
+5. Retain DATA_ENCRYPTION_KEY, DATA_KEY_CHECK, PIN_PEPPER, PIN_KEY_CHECK and active signing secrets. Keep the original keys securely offline for older backups. The bundled MIT-licensed cipher runs within Apps Script.
 
-A valid login refreshes App Details, with cached settings available if the sheet read fails. Other requests use a five-minute cache. Logout clears client account data and invalidates server App Details and summary caches when the active token is revoked. Old summary entries expire naturally. Remember Me and theme preferences remain. Timing tests use local mocks, so measure real execution times in Apps Script before setting latency targets.
+## Remember Me
 
-## Data encryption rollout
-
-This is separate from the PIN migration. No live data is changed by copying these files. New writes through `encryptValue` switch to AES-256-GCM only after activation. The bundled MIT-licensed @noble/ciphers 1.3.0 runs locally in Apps Script. Each encrypted value uses a fresh nonce, UTF-8 and an authentication tag. Plaintext fields, formulas, headers, PIN verifiers, existing caches, external backups and older spreadsheet revisions are outside the conversion. Existing legacy cells cannot prove their original integrity. Verify known values before conversion.
-
-1. Test in a private copy with isolated Script Properties and verified test-only workbook links. Back up all target workbooks and Script Properties separately. Confirm recovery. Limit editor access. Pause sign-ins, edits and scheduled writers during conversion.
-2. Deploy `DataEncryption.gs`, `WebPageAndTriggerHandler.gs` and `WebPage.html` together. Retire incompatible deployments. Keep the current TriggersAndSchedules.gs. Add `TempDataMigration.gs` to the editor temporarily. Never install triggers for the migration.
-3. Run `prepareDataEncryption_` with no pending key. It records a source fingerprint and logs sheet links. Review every link privately. If a wanted sheet is absent or points elsewhere, stop and fix configuration, then repeat preview. `inspectDataSources_` also reports App Details and Plan My Day locations and row counts. Confirm the original `encryptKey` is intact.
-4. Open `GenerateDataKey.html` locally using a trusted browser. Do not deploy it. Generate one key, save it privately in a password manager and set the Apps Script **Script Property** `PENDING_DATA_KEY` to the same 64 lower-case hex characters. Clear the clipboard and close the page. Run `prepareDataEncryption_` again. It verifies the source fingerprint, installs the key, tests it and removes the pending property. Back up `DATA_ENCRYPTION_KEY`, `DATA_KEY_CHECK`, `DATA_MIGRATION_PLAN` and the original `encryptKey`. Never replace or remove these properties.
-5. Run each function separately. Repeat the same one on MORE. DONE ends that group. Investigate NO SHEETS. Each run aims for 60 seconds and up to 12 blocks. A slow service call can exceed this target.
-
-| Function | Scope |
-| --- | --- |
-| `migrateFinance_` | Parties, MonthlyLedger, ChitOverview, NonAuctionChits |
-| `migrateGoldAndEvents_` | `Gold` and the selected Event sheet |
-| `migrateTasks_` | Selected Plan My Day sheet |
-| `migrateOtherSheets_` | Users including encrypted history and shared identities, OTP History, App Details |
-
-The tool converts marked legacy ENC_ cells, checks authenticated cells and skips unmarked values. It verifies each block before advancing the cursor. On interruption, keep the same keys and workbook, prevent edits and rerun the same function. A partial block is safe to reread. Stop on key, source or data errors. Compare affected cells to backups before any restoration. Do not restore an old server over converted data. Verify sign-in, balances, task counts, settings, a new write and a reload before removing only TempDataMigration.gs and resuming writers. Repeating a finished group scans it again for verification.
-
-### Recovering a missing preview or a moved tab
-
-Keep the existing keys and progress properties. Run `prepareDataEncryption_` and check its final message. Row counts can change without invalidating a preview. A workbook ID, tab ID or tab name change affects the preview.
-
-- **PREVIEW only** means encryption has not been activated. Verify every link against the backups. If a pending key already exists, reuse it. Run preparation again to activate.
-- **MOVE PREVIEW only** means encryption is already active and one or more source groups changed. If the move was intentional and all links are correct, run `confirmMovedSheets_` and recheck the listed groups. This retains the old plan in `DATA_PREVIOUS_PLAN` and leaves keys and cursors unchanged.
-- **Encryption active** means the batch functions can run. Stop on an unmatched key, an unexpected source or a changed group with unfinished work. Preserve backups and restore the original location or key before resuming.
-
-## Freshness and browser privacy
-
-App Details checks persisted values after saving. App Details follows the Finance workbook. No App Details URL property is required. The task screen and home summary fetch fresh rows on opening. Previously saved user identifiers and name-based birthday keys are cleared on load. Remember Me stores an opaque signed identifier for 30 days. A PIN is still required. Type an email to switch accounts or to use Forgot PIN. Uncheck Remember Me to remove the saved identifier.
+Sign in once with Remember Me selected. The browser stores encrypted email and a non-exportable key in IndexedDB for autofill for up to 30 days. Anyone using the same browser profile can see the filled address. Uncheck Remember Me to forget it. Blocking browser storage may prevent autofill.

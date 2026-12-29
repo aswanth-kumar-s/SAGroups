@@ -5,7 +5,7 @@
  * Modified Version: V2.0
  *
  * Version     Date          Modified By        Reason
- * V2.0        2026-12-29    Aswanth Kumar S    Document the bundled cipher and its permanent runtime role.
+ * V2.0        2026-12-29                       Document the bundled cipher and its permanent runtime role.
  */
 /* @noble/ciphers 1.3.0, bundled with esbuild 0.25.12 from aes and utils.
 The MIT License (MIT)
@@ -652,15 +652,11 @@ var sheetCipher_ = (() => {
 */
 
 // Runtime adapter. Keep this file after migration.
-function dataCipherKey_(required) {
-  if (executionCache.dataCipherKey !== undefined) {
-    if (required && !executionCache.dataCipherKey) throw new Error("Data encryption is not configured.");
-    return executionCache.dataCipherKey;
-  }
+function dataCipherKey_() {
+  if (executionCache.dataCipherKey) return executionCache.dataCipherKey;
   const props = PropertiesService.getScriptProperties();
   const key = props.getProperty("DATA_ENCRYPTION_KEY");
   const check = props.getProperty("DATA_KEY_CHECK");
-  if (!check && !required && !key && !props.getProperty('DATA_MIGRATION_PLAN')) return (executionCache.dataCipherKey = null);
   if (!key || !/^[a-f0-9]{64}$/.test(key) || !check || computeSha256Hex(key) !== check) {
     throw new Error("Data encryption key unavailable. Restore the original Script Properties.");
   }
@@ -681,7 +677,7 @@ function sealDataCell_(text, key) {
 }
 
 function openDataCell_(text) {
-  const key = dataCipherKey_(true);
+  const key = dataCipherKey_();
   try {
     const packed = Uint8Array.from(Utilities.base64Decode(text.slice(8)));
     if (packed.length < 28) throw new Error();
@@ -690,4 +686,67 @@ function openDataCell_(text) {
   } catch (err) {
     throw new Error("Encrypted cell failed authentication. Check the key and restore the original cell from backup.");
   }
+}
+
+// Editor only. Do not log keys, ciphertext, decrypted values or email addresses.
+function verifyDataEncryption_() {
+  return withScriptLock(() => {
+    const props = PropertiesService.getScriptProperties().getProperties();
+    const b = backendServices;
+    if (typeof b.getEncryptKey === "function" && !props.encryptKey) throw new Error("Check the original property backup before using the migration backend.");
+    const key = dataCipherKey_();
+    if (openDataCell_(sealDataCell_("check", key)) !== "check") throw new Error("Data key self-test failed.");
+    const finance = b.getSpreadsheet();
+    const core = b.getBaseAppDataWorkbook();
+    const groups = {
+      finance: Object.values(FIN_TABS).map(name => finance.getSheetByName(name)),
+      goldEvents: [b.getGoldSheet(), b.getEventSheet(false)],
+      tasks: [b.getTasksSheet(false)],
+      other: [b.getUsersSheet(), core.getSheetByName("OTP History"), b.getAppDetailsSheet()]
+    };
+    const plan = JSON.parse(props.DATA_MIGRATION_PLAN || "null");
+    const report = {status:"REVIEW", sheets:[], protected:0, legacy:0, invalid:0, issues:[], examples:[]};
+    if (Object.keys(props).some(k => k.startsWith("DATA_CURSOR_")) || props.PENDING_DATA_KEY) report.issues.push("Unfinished migration");
+    for (const [name,sheets] of Object.entries(groups)) {
+      if (sheets.some(s => !s)) {
+        report.issues.push("Missing sheet in " + name);
+        continue;
+      }
+      const identity = sheets.map(s => [s.getParent().getId(),s.getSheetId(),s.getName()]);
+      if (plan && plan[name] !== computeSha256Hex(JSON.stringify(identity))) report.issues.push("Source changed in " + name);
+    }
+    const check = (value, where) => {
+      if (typeof value !== "string") return;
+      const cell = value.trim().replace(/^shared:(?=ENC_)/,"");
+      if (!cell.startsWith("ENC_")) return;
+      if (cell.startsWith("ENC_GCM:")) {
+        try { openDataCell_(cell); report.protected++; return; }
+        catch (err) { report.invalid++; }
+      } else report.legacy++;
+      if (report.examples.length < 12) report.examples.push(where);
+    };
+    const seen = new Set();
+    for (const book of [finance,core]) {
+      if (seen.has(book.getId())) continue;
+      seen.add(book.getId());
+      for (const sheet of book.getSheets()) {
+        const label = (book === finance ? "Finance/" : "Core Vault/") + sheet.getName();
+        const start = report.protected;
+        const width = sheet.getLastColumn(), rows = sheet.getLastRow();
+        const size = Math.max(1,Math.floor(3000/Math.max(width,1)));
+        for (let row=1; width && row<=rows; row+=size) {
+          const data = sheet.getRange(row,1,Math.min(size,rows-row+1),width).getValues();
+          data.forEach((line,i) => line.forEach((v,j) => check(v,label+" R"+(row+i)+"C"+(j+1))));
+        }
+        report.sheets.push({sheet:label,rowsBelowHeader:Math.max(0,rows-1),protected:report.protected-start});
+      }
+    }
+    if (!report.protected) report.issues.push("No protected cells found");
+    for (const [name,value] of Object.entries(props)) {
+      if (name !== "encryptKey") check(value,"Script property " + name.split("_")[0]);
+    }
+    if (!report.issues.length && !report.legacy && !report.invalid) report.status = "PASS";
+    console.log(JSON.stringify(report));
+    return report;
+  });
 }

@@ -5,8 +5,8 @@
  * Modified Version: V2.0
  *
  * Version     Date          Modified By        Reason
- * V1.0        2026-12-28    Ashok Aswanth      Production-ready release with Manager Portal isolation, Non-Auction validation, App Details Delete/Validation, Finance propagation, and security hardening.
- * V2.0        2026-12-29    Aswanth Kumar S    Read settings from Finance and use the contributions workbook with the fixed Gold tab.
+ * V1.0        2026-12-28                       Production-ready release with Manager Portal isolation, Non-Auction validation, App Details Delete/Validation, Finance propagation, and security hardening.
+ * V2.0        2026-12-29                       Read settings from Finance and use the Core Vault workbook with the fixed Gold tab.
  */
 // ============================================================================
 // SECTION 0: GLOBAL CONFIGURATION & CONSTANTS
@@ -682,7 +682,7 @@ backendServices.getAppDetailsSheet = function getAppDetailsSheet() {
 
 backendServices.getBaseAppDataWorkbook = function getBaseAppDataWorkbook() {
   if (!executionCache.baseAppDataWorkbook) {
-    const url = backendServices.getDynamicAppDataSpreadsheetUrl();
+    const url = backendServices.getCoreVaultSpreadsheetUrl();
     executionCache.baseAppDataWorkbook = SpreadsheetApp.openByUrl(url);
   }
   return executionCache.baseAppDataWorkbook;
@@ -1535,21 +1535,6 @@ backendServices.sendMailAsync = function sendMailAsync(subject, toEmail, bodyHtm
 };
 
 /**
-* Queues a threaded billing/account email dispatch to run asynchronously.
-*/
-backendServices.sendThreadedBillingEmailAsync = function sendThreadedBillingEmailAsync(subject, toEmail, bodyHtml, ccEmail = null, replyToEmail = null) {
-  backendServices.enqueueAsyncAppDetailNotification({
-    type: "sendMail",
-    threadedBilling: true,
-    subject: subject,
-    toEmail: toEmail,
-    bodyHtml: bodyHtml,
-    ccEmail: ccEmail || null,
-    replyToEmail: replyToEmail || null
-  });
-};
-
-/**
 * Escapes HTML special characters to prevent XSS in generated markup and emails.
 */
 function escapeHtml(str) {
@@ -1561,90 +1546,22 @@ function escapeHtml(str) {
   .replace(/'/g, "&#039;");
 }
 
-/**
-* Returns and caches the encryption key once per execution (avoids thousands of PropertiesService RPCs).
-*/
-backendServices.getEncryptKey = function getEncryptKey() {
-  if (executionCache.encryptKey) return executionCache.encryptKey;
-  let key = "";
-  try {
-    const props = PropertiesService.getScriptProperties();
-    key = props.getProperty("encryptKey") || "";
-    if (!key) {
-      key = "Finance Management Encryption";
-      props.setProperty("encryptKey", key);
-    }
-  } catch (e) {
-    key = "Finance Management Encryption";
-  }
-  executionCache.encryptKey = key;
-  executionCache.encryptKeyCodes = key.split("").map((c) => c.charCodeAt(0));
-  return key;
-};
-
-/**
-* Obfuscates sensitive text values with the script encryption key for sheet storage.
-*/
 backendServices.encryptValue = function encryptValue(val) {
   if (val === null || val === undefined || val === "") return "";
   const str = String(val);
-  if (str.startsWith("ENC_")) return str;
-  const dataKey = dataCipherKey_(false);
-  if (dataKey) return sealDataCell_(str, dataKey);
-  const key = backendServices.getEncryptKey();
-  const keyCodes = executionCache.encryptKeyCodes;
-  const keyLen = keyCodes.length;
-  const bytes = new Array(str.length);
-  for (let i = 0; i < str.length; i++) {
-    bytes[i] = (str.charCodeAt(i) ^ keyCodes[i % keyLen]) & 0xFF;
-  }
-  return "ENC_" + Utilities.base64Encode(bytes);
-};
-
-/**
-* Decodes obfuscated sheet values back to plaintext while preserving dates.
-*/
-backendServices.decryptValue = function decryptValue(val) {
-  if (val === null || val === undefined) return "";
-  if (val instanceof Date) {
-    return Utilities.formatDate(val, "Asia/Kolkata", "yyyy-MM-dd");
-  }
-  const str = String(val).trim();
-  if (str.startsWith("ENC_GCM:")) return openDataCell_(str);
-  if (!str) return "";
-  if (/^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}/.test(str)) {
+  if (str.startsWith("ENC_")) {
+    backendServices.decryptValue(str);
     return str;
   }
-  backendServices.getEncryptKey();
-  const keyCodes = executionCache.encryptKeyCodes;
-  const keyLen = keyCodes.length;
+  return sealDataCell_(str, dataCipherKey_());
+};
 
-  if (str.startsWith("ENC_")) {
-    try {
-      const bytes = Utilities.base64Decode(str.substring(4));
-      const chars = new Array(bytes.length);
-      for (let i = 0; i < bytes.length; i++) {
-        chars[i] = String.fromCharCode((bytes[i] & 0xFF) ^ keyCodes[i % keyLen]);
-      }
-      return chars.join("");
-    } catch (e) {
-      return str;
-    }
-  }
-
-  try {
-    const bytes = Utilities.base64Decode(str);
-    if (bytes && bytes.length > 0) {
-      let decoded = "";
-      for (let i = 0; i < bytes.length; i++) {
-        decoded += String.fromCharCode((bytes[i] & 0xFF) ^ keyCodes[i % keyLen]);
-      }
-      if (/^[\x20-\x7E\s]+$/.test(decoded)) {
-        return decoded;
-      }
-    }
-  } catch (e) {}
-
+backendServices.decryptValue = function decryptValue(val) {
+  if (val === null || val === undefined) return "";
+  if (val instanceof Date) return Utilities.formatDate(val, "Asia/Kolkata", "yyyy-MM-dd");
+  const str = String(val).trim();
+  if (str.startsWith("ENC_GCM:")) return openDataCell_(str);
+  if (str.startsWith("ENC_")) throw new Error("Unconverted encrypted value. Restore the compatible release and finish migration.");
   return str;
 };
 
@@ -1813,13 +1730,6 @@ function openWorkbookViaCacheOrDrive(cachePropKey, candidateNames, requiredSheet
   return null;
 }
 
-/**
-* Returns and caches the list of sheets in the primary finance workbook.
-*/
-backendServices.getWorkbook = function getWorkbook() {
-  return executionCache.workbook || (executionCache.workbook = backendServices.getSpreadsheet().getSheets());
-};
-
 const FIN_TABS = {
   PARTIES: "Parties",
   LEDGER: "MonthlyLedger",
@@ -1969,13 +1879,6 @@ backendServices.getLoggedInUserEmail = function getLoggedInUserEmail() {
 backendServices.isPrivilegedUserRole = function isPrivilegedUserRole(email) {
   const role = backendServices.getUserRole(email);
   return role === "manager" || role === "admin";
-};
-
-/**
-* Checks if the user has an active Admin role.
-*/
-backendServices.isAdminUserRole = function isAdminUserRole(email) {
-  return backendServices.getUserRole(email) === "admin";
 };
 
 /**
@@ -2257,14 +2160,6 @@ backendServices.getActiveAdminEmails = function getActiveAdminEmails() {
   } catch (e) {
     return [];
   }
-};
-
-/**
-* Returns active Manager emails from the Users sheet (falls back to active Admins if no Managers exist).
-*/
-backendServices.getActiveManagerEmails = function getActiveManagerEmails() {
-  const mgrs = backendServices.getAllActiveManagerEmails();
-  return mgrs.length > 0 ? mgrs : backendServices.getActiveAdminEmails();
 };
 
 /**
@@ -3090,9 +2985,9 @@ function executeManualResetFailedLoginAttempts(authToken) {
     backendServices.resetFailedLoginAttempts(backendServices.getManualTriggerScopeSet(session), true) + " account(s).", "", authToken, "executeManualResetFailedLoginAttempts");
 }
 
-function loginUser(identifier, pin, portalMode, remember) {
+function loginUser(identifier, pin, portalMode) {
   try {
-    return withScriptLock(() => backendServices.loginUserWithAttemptCheck(identifier, pin, portalMode, remember === true));
+    return withScriptLock(() => backendServices.loginUserWithAttemptCheck(identifier, pin, portalMode));
   } catch (error) {
     return { success: false, message: "Sign-in is temporarily unavailable. Please try again." };
   }
@@ -3151,8 +3046,8 @@ backendServices.legacyPinEmails = function legacyPinEmails(props, key) {
   } catch (err) { return []; }
 };
 
-backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(identifier, pin, portalMode, remember) {
-  let cleanId = String(identifier || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(identifier, pin, portalMode) {
+  const cleanId = String(identifier || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
   const cleanPin = String(pin || "").trim();
 
   if (!cleanId) return { success: false, message: "Please enter your username or email." };
@@ -3164,7 +3059,7 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
     return {
       success: false,
       isConfigError: true,
-      message: "Check the Users tab and appDataAndOtherContributionsSpreadsheetUrl in Finance App Details.",
+      message: "Check the Users tab and coreVaultSpreadsheetUrl in Finance App Details.",
     };
   }
   const allUsersWithHeader = backendServices.decryptUsersMatrix(uSheet.getDataRange().getValues());
@@ -3186,15 +3081,6 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
   const roleCol = userCols.roleCol;
 
   const contactCol = userCols.contactCol;
-  const deviceTag = (prefix, email) => computeHmacSha256Hex("remember|" + prefix + "|" + email, backendServices.getHmacSecret());
-  if (cleanId.startsWith("device:")) {
-    const parts = cleanId.split(":");
-    const prefix = parts.slice(0, 3).join(":");
-    const matched = /^device:\d{13}:[a-f0-9]{32}:[a-f0-9]{64}$/.test(cleanId) && Number(parts[1]) > Date.now() &&
-      allUsers.find(row => !row[userCols.sharedInternalEmailCol] && constantTimeEquals(parts[3], deviceTag(prefix, extractCleanEmail(row[emailCol]))));
-    if (!matched) return {success:false, forgetDevice:true, message:"Please enter your email again."};
-    cleanId = extractCleanEmail(matched[emailCol]);
-  }
   const cleanIdEmail = extractCleanEmail(cleanId);
   const cleanIdDigits = cleanId.replace(/\D/g, "");
   const isEmailInput = cleanId.includes("@");
@@ -3301,11 +3187,6 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
         }
       } catch (e) {}
 
-      let isEncryptedMatch = false;
-      try {
-        if (!storedStr.startsWith("ENC_") && !dataCipherKey_(false) && constantTimeEquals(backendServices.encryptValue(cleanPin), storedStr)) isEncryptedMatch = true;
-      } catch (e) {}
-
       let isEmailSaltMatch = false;
       if (uEmail && !digestMatches(sha256WithUuid)) {
         const aliases = [uEmail, ...backendServices.legacyPinEmails(props, backendServices.legacyPinEmailKey(uuid))];
@@ -3326,7 +3207,6 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
       isPlaintextMatch ||
       isNumericPlaintextMatch ||
       isLegacyCipherMatch ||
-      isEncryptedMatch ||
       isEmailSaltMatch ||
       isMd5Match;
 
@@ -3571,11 +3451,9 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
     }
   } catch (bdayErr) {}
 
-  const prefix = remember ? "device:" + (Date.now() + 30 * 86400000) + ":" + Utilities.getUuid().replace(/-/g, "") : "";
   return {
     success: true,
     sessionToken: sessionToken,
-    rememberedDevice: prefix ? prefix + ":" + deviceTag(prefix, cleanUserEmail) : "",
     birthdayTag: computeHmacSha256Hex("birthday|" + cleanUserEmail, backendServices.getHmacSecret()).slice(0, 32),
     publicConfig: buildPublicAppConfig(loginConfig),
     message: "Success - Logging in",
@@ -4940,10 +4818,6 @@ function saveAccountDetails(data) {
 */
 backendServices.otpHash = function otpHash(email, otp, purpose) {
   return purpose + ":" + computeHmacSha256Hex(JSON.stringify([purpose, email, otp]), backendServices.getHmacSecret());
-};
-
-backendServices.otpCacheKey = function otpCacheKey(email, purpose) {
-  return "active_otp_" + computeSha256Hex(purpose + "|" + email).slice(0, 32);
 };
 
 backendServices.verifyEmailOtpCode = function verifyEmailOtpCode(targetEmail, rawOtp, purpose, deferConsumption = false) {
@@ -6939,91 +6813,6 @@ function getFinanceContactSuggestions(authToken) {
 
   return JSON.stringify(Object.values(contactsMap));
 }
-
-/**
-* Aggregates monthly interest and chit records for a given owner for reporting.
-*/
-backendServices.getDataForReport = function getDataForReport(owner, targetMonthIndex = null) {
-  let parties = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
-  if (owner !== null) {
-    parties = parties.filter((p) => String(p[2] || "").toLowerCase().includes(owner));
-  }
-
-  let allInterestData = [];
-  let totals = {
-    totalPrinciple: 0,
-    totalActualInterestAmount: 0,
-    totalPreviousMonthBalance: 0,
-    totalInterestAmountReceived: 0,
-    totalChitType: 0,
-    totalChitAmount: 0,
-    totalChitAmountPaid: 0,
-    totalInterestCurrentBalance: 0,
-  };
-
-  const effectiveMonthIdx = (targetMonthIndex !== null && targetMonthIndex !== undefined && !isNaN(Number(targetMonthIndex)))
-  ? Number(targetMonthIndex)
-  : new Date().getMonth();
-  const currMonthName = monthNames[effectiveMonthIdx].toLowerCase();
-
-  parties.forEach((p) => {
-    const { grid } = backendServices.buildVirtualPartyGrid(p);
-    const dataRange = grid.slice(2, 15);
-    const row = dataRange.find(
-    (r) => String(r[0] || "").toLowerCase() === currMonthName,
-    );
-
-    if (row) {
-      const currMonthRow = {
-        name: sheet.getName().split("-")[0].trim(),
-        transactiondate: row[1]
-        ? new Date(row[1]).toLocaleDateString("en-US", {
-          month: "short",
-          day: "2-digit",
-          year: "numeric",
-        })
-        : "",
-        principle: row[2],
-        interest: row[3],
-        actualinterestamount: row[4],
-        previousmonthbalance: row[5],
-        interestamountreceived: row[6],
-        chitmonth: row[7],
-        chittype: row[8],
-        chitamount: row[9],
-        currentbalance: Number(row[10]),
-      };
-
-      totals.totalPrinciple += Number(row[2]);
-      totals.totalActualInterestAmount += Number(row[4]);
-      totals.totalPreviousMonthBalance += Number(row[5]);
-      totals.totalInterestAmountReceived += Number(row[6]);
-      totals.totalChitType += Number(row[8]);
-      totals.totalChitAmount += Number(row[9]);
-
-      if (row[9] != null && row[6] < 0) {
-        totals.totalChitAmountPaid += Number(row[6]);
-      }
-      totals.totalInterestCurrentBalance += Number(row[10]);
-
-      allInterestData.push(currMonthRow);
-    }
-  });
-
-  return {
-    interest: allInterestData,
-    totalPrinciple: totals.totalPrinciple,
-    totalActualInterestAmount: totals.totalActualInterestAmount,
-    totalPreviousMonthBalance: totals.totalPreviousMonthBalance,
-    totalInterestAmountReceived: totals.totalInterestAmountReceived,
-    totalChitAmountPaid: totals.totalChitAmountPaid
-    .toString()
-    .replace(/^-+/, ""),
-    totalChitType: totals.totalChitType,
-    totalChitAmount: totals.totalChitAmount,
-    totalInterestCurrentBalance: totals.totalInterestCurrentBalance,
-  };
-};
 
 /**
 * Collects current-month chit metadata across all active finance sheets.
@@ -9707,28 +9496,6 @@ backendServices.getTasksWorkbook = function getTasksWorkbook() {
   return backendServices.getBaseAppDataWorkbook();
 };
 
-function inspectDataSources_() {
-  const settings = backendServices.getAppDetailsSheet();
-  console.log("Finance App Details " + settings.getParent().getUrl().split("#")[0] + "#gid=" + settings.getSheetId());
-  backendServices.getAppDetailsConfig(true);
-  const describe = sheet => sheet ? {
-    workbook: sheet.getParent().getName(), tab: sheet.getName(),
-    link: sheet.getParent().getUrl().split("#")[0] + "#gid=" + sheet.getSheetId(),
-    rowsBelowHeader: Math.max(0, sheet.getLastRow() - 1)
-  } : null;
-  const book = backendServices.getBaseAppDataWorkbook();
-  const result = {
-    finance: settings.getParent().getUrl(), appDetails: describe(settings), contributions: book.getUrl(),
-    users: describe(backendServices.getUsersSheet()), otp: describe(book.getSheetByName("OTP History")),
-    goldTransactions: describe(backendServices.getGoldSheet()), events: describe(backendServices.getEventSheet(false)),
-    planMyDay: describe(backendServices.getTasksSheet(false))
-  };
-  try { result.liveGoldSilverGMP = backendServices.getGoldWorkbook().getUrl(); }
-  catch (err) { result.liveGoldSilverGMP = "Check liveGoldSilverGMPSpreadsheetUrl"; }
-  console.log(JSON.stringify(result));
-  return result;
-}
-
 /**
 * Returns or initializes the Plan My Day Tasks sheet.
 */
@@ -11212,7 +10979,7 @@ backendServices.getAppDetailsConfig = function getAppDetailsConfig(refresh) {
           const v = String(backendServices.decryptValue(String(rawV)) || rawV).trim();
           if (k) {
             config[k] = v;
-            if (/^(appDataAndOtherContributionsSpreadsheetUrl|liveGoldSilverGMPSpreadsheetUrl)$/i.test(k)) {
+            if (/^(coreVaultSpreadsheetUrl|liveGoldSilverGMPSpreadsheetUrl)$/i.test(k)) {
               const id = k.toLowerCase();
               routingCounts[id] = (routingCounts[id] || 0) + 1;
             }
@@ -11424,7 +11191,7 @@ function buildPublicAppConfig(appDetails) {
 * Reads a required App Details setting (case-insensitive key match) and throws if missing or empty (no fallback).
 */
 backendServices.getRequiredAppDetail = function getRequiredAppDetail(key) {
-  const routing = key === "appDataAndOtherContributionsSpreadsheetUrl" || key === "liveGoldSilverGMPSpreadsheetUrl";
+  const routing = key === "coreVaultSpreadsheetUrl" || key === "liveGoldSilverGMPSpreadsheetUrl";
   if (routing && !executionCache.routingConfig) backendServices.getAppDetailsConfig(true);
   if (routing && executionCache.routingCounts?.[key.toLowerCase()] > 1) throw new Error("Duplicate App Details setting: " + key);
   const cfg = routing ? executionCache.routingConfig : backendServices.getAppDetailsConfig();
@@ -11495,8 +11262,8 @@ backendServices.getVipBirthdaySettings = function getVipBirthdaySettings() {
 /**
 * Returns the configured spreadsheet URL for application operational data and Users sheet (throws if missing).
 */
-backendServices.getDynamicAppDataSpreadsheetUrl = function getDynamicAppDataSpreadsheetUrl() {
-  return backendServices.getRequiredAppDetail("appDataAndOtherContributionsSpreadsheetUrl");
+backendServices.getCoreVaultSpreadsheetUrl = function getCoreVaultSpreadsheetUrl() {
+  return backendServices.getRequiredAppDetail("coreVaultSpreadsheetUrl");
 };
 
 /**

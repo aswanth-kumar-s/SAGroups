@@ -5,8 +5,8 @@
   Modified Version: V2.0
 
   Version     Date          Modified By        Reason
-  V1.0        2026-12-28    Ashok Aswanth      Unified Login, Manager/User Portal banners & scoping, 24K-1K Gold carats, 12h IST Maintenance banner, 140px Action column, and consistent 8px layout gutters.
-  V2.0        2026-12-29    Aswanth Kumar S    Document the portal with the shared file header.
+  V1.0        2026-12-28                       Unified Login, Manager/User Portal banners & scoping, 24K-1K Gold carats, 12h IST Maintenance banner, 140px Action column, and consistent 8px layout gutters.
+  V2.0        2026-12-29                       Document the portal with the shared file header.
 -->
 <!doctype html>
 <html lang="en" data-theme="dark">
@@ -11839,7 +11839,7 @@
           } catch (e) {}
           try {
               for (const key of Object.keys(localStorage)) {
-                  if (key === "remembered_user" || (key.startsWith("birthday_poppers_") && !/^birthday_poppers_\d{4}_[a-f0-9]{32}$/.test(key)) || key === "active_session_email" || key === "remember_me_checked" || key.startsWith("maint_dismissed_")) {
+                  if (key === "remembered_device" || key === "remembered_user" || (key.startsWith("birthday_poppers_") && !/^birthday_poppers_\d{4}_[a-f0-9]{32}$/.test(key)) || key === "active_session_email" || key === "remember_me_checked" || key.startsWith("maint_dismissed_")) {
                       localStorage.removeItem(key);
                   }
               }
@@ -12681,7 +12681,7 @@
                     ${nameGroupHtml}
                     <div class="form-group" style="margin-bottom: 0;">
                         <label for="logged-user-identifier" style="font-weight: 600;">Email <span style="color: var(--danger-text)">*</span></label>
-                        <input type="email" id="logged-user-identifier" placeholder="e.g., test@example.com" value="${escapeHtml(emailVal)}" required style="text-align: center;" autocomplete="email" ${CURRENT_AUTH_STATE === "Login" ? 'oninput="renderLoginAttemptHint(null)"' : ""} />
+                        <input type="email" id="logged-user-identifier" placeholder="Enter email" value="${escapeHtml(emailVal)}" required style="text-align: center;" autocomplete="email" ${CURRENT_AUTH_STATE === "Login" ? 'oninput="renderLoginAttemptHint(null)"' : ""} />
                     </div>
                     ${otpGroupHtml}
                     <div class="form-group" style="margin-bottom: 0;">
@@ -12708,6 +12708,64 @@
             `;
       }
 
+      // Keep only encrypted autofill data and a non-exportable browser key on this device.
+      let emailStorageQueue = Promise.resolve();
+      function rememberedEmail(action, email) {
+          const run = async () => {
+              const db = await new Promise((resolve, reject) => {
+                  const request = indexedDB.open("sa-groups-login", 1);
+                  request.onupgradeneeded = () => request.result.createObjectStore("email");
+                  request.onerror = () => reject(request.error);
+                  request.onsuccess = () => resolve(request.result);
+              });
+              try {
+                  const transact = operation => new Promise((resolve, reject) => {
+                      const tx = db.transaction("email", "readwrite");
+                      const request = operation(tx.objectStore("email"));
+                      tx.oncomplete = () => resolve(request.result);
+                      tx.onabort = () => reject(tx.error);
+                  });
+                  if (action === "save") {
+                      const key = await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+                      const iv = crypto.getRandomValues(new Uint8Array(12));
+                      const data = await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(email));
+                      await transact(store => store.put({key,iv,data,expires:Date.now()+30*86400000},"login"));
+                      return "";
+                  }
+                  if (action === "read") {
+                      const item = await transact(store => store.get("login"));
+                      if (!item) return "";
+                      if (item.expires > Date.now()) {
+                          const bytes = await crypto.subtle.decrypt({name:"AES-GCM",iv:item.iv},item.key,item.data);
+                          return new TextDecoder().decode(bytes);
+                      }
+                  }
+                  await transact(store => store.delete("login"));
+                  return "";
+              } finally { db.close(); }
+          };
+          emailStorageQueue = emailStorageQueue.then(run).catch(() => {
+              if (action !== "read") showToast("Browser storage is unavailable. Check Remember Me on this device.", true);
+              return "";
+          });
+          return emailStorageQueue;
+      }
+
+      function restoreRememberedEmail(field, checkbox) {
+          let touched = false;
+          field.addEventListener("input", () => { touched = true; });
+          checkbox.addEventListener("change", () => {
+              touched = true;
+              if (!checkbox.checked) rememberedEmail("remove");
+          });
+          return rememberedEmail("read").then(email => {
+              if (!email || touched || !field.isConnected || field.value || CURRENT_AUTH_STATE !== "Login" || IS_LOGGED_IN) return;
+              field.value = email;
+              checkbox.checked = true;
+              if (document.activeElement === field) document.getElementById("logged-user-pin")?.focus();
+          });
+      }
+
       // Binds submit, Enter-key navigation, focus, and remembered-user state to embedded auth controls.
       function bindEmbeddedAuthEvents(focusInputs) {
           syncSignupAvailability();
@@ -12728,23 +12786,7 @@
           const idEl = document.getElementById("logged-user-identifier");
           const remCb = document.getElementById("remember-me");
           if (idEl) {
-              try {
-                  const saved = localStorage.getItem("remembered_device") || "";
-                  if (CURRENT_AUTH_STATE === "Login" && remCb && /^device:\d{13}:[a-f0-9]{32}:[a-f0-9]{64}$/.test(saved) && Number(saved.split(":")[1]) > Date.now()) {
-                      remCb.checked = true;
-                      idEl.dataset.savedDevice = saved;
-                      idEl.required = false;
-                      idEl.placeholder = "Saved account or enter email";
-                      remCb.addEventListener("change", () => {
-                          if (!remCb.checked) {
-                              delete idEl.dataset.savedDevice;
-                              idEl.required = true;
-                              idEl.placeholder = "Email address";
-                              try { localStorage.removeItem("remembered_device"); } catch (e) {}
-                          }
-                      });
-                  }
-              } catch (e) {}
+              if (CURRENT_AUTH_STATE === "Login" && remCb) restoreRememberedEmail(idEl, remCb);
               idEl.addEventListener("keypress", function(e) {
                   if (e.key === "Enter") {
                       e.preventDefault();
@@ -12779,7 +12821,7 @@
           const pinEl = document.getElementById("logged-user-pin");
           if (pinEl) {
               if (focusInputs && CURRENT_AUTH_STATE !== "Sign Up") {
-                  if (idEl && (idEl.value || idEl.dataset.savedDevice)) pinEl.focus();
+                  if (idEl && idEl.value) pinEl.focus();
                   else if (idEl) idEl.focus();
                   else pinEl.focus();
               }
@@ -15762,9 +15804,7 @@
           const remCb = document.getElementById("remember-me");
           if (!pinInput) return;
 
-          const typedEmail = normalizeEmailAddress(idInput ? idInput.value : APP_USER_DATA[1]);
-          const remembered = !typedEmail && remCb?.checked && idInput?.dataset.savedDevice;
-          const identifierVal = typedEmail || remembered;
+          const identifierVal = normalizeEmailAddress(idInput ? idInput.value : APP_USER_DATA[1]);
           const pinVal = pinInput.value.toString().trim();
           pinInput.value = pinVal;
 
@@ -15775,7 +15815,7 @@
           if (!identifierVal) {
               if (idInput) setFieldError(idInput, "Email address is required.");
               loginHasErr = true;
-          } else if (!remembered && !emailRegex.test(identifierVal)) {
+          } else if (!emailRegex.test(identifierVal)) {
               if (idInput) setFieldError(idInput, "Please enter a valid email address.");
               loginHasErr = true;
           }
@@ -15837,8 +15877,7 @@
                   };
               }
 
-              if (resObj?.forgetDevice && remCb) { remCb.checked = false; remCb.dispatchEvent(new Event("change")); }
-              const sameEmail = normalizeEmailAddress(idInput?.value) === typedEmail;
+              const sameEmail = normalizeEmailAddress(idInput?.value) === identifierVal;
               renderLoginAttemptHint(sameEmail && resObj?.invalidCredentials ? resObj.attemptsRemaining : null);
               if (resObj?.attemptBlocked) {
                   if (sameEmail) showToast(resObj.message || "Temporarily blocked after too many invalid PIN attempts.", true, true);
@@ -15869,15 +15908,7 @@
                   }
 
                   window.birthdayTag = resObj.birthdayTag || "";
-                  if (remCb && remCb.checked && resObj.rememberedDevice) {
-                      try {
-                          localStorage.setItem("remembered_device", resObj.rememberedDevice);
-                      } catch (e) {}
-                  } else {
-                      try {
-                          localStorage.removeItem("remembered_device");
-                      } catch (e) {}
-                  }
+                  rememberedEmail(remCb?.checked ? "save" : "remove", identifierVal);
 
                   const isMaint = isMaintenanceActiveNow(resObj);
                   if (isMaint) {
@@ -15974,7 +16005,7 @@
               }
               document.body.classList.remove("loading");
               showToast("Error signing in: " + (err.message || err));
-          }).loginUser(identifierVal, pinVal, "user", Boolean(remCb?.checked));
+          }).loginUser(identifierVal, pinVal, "user");
       }
 
       // Handles auth-card profile completion or Forgot PIN verification submission.
@@ -16325,7 +16356,7 @@
               if (/^Success\b/i.test(result)) {
                   clearClientCache();
                   if (identity === normalizeEmailAddress(APP_USER_DATA[1])) {
-                      try { localStorage.removeItem("remembered_device"); } catch (error) {}
+                      rememberedEmail("remove");
                       logoutApp();
                   } else {
                       closePopup();
@@ -27022,9 +27053,7 @@
                   return;
               }
               closePopup();
-              try {
-                  localStorage.removeItem("remembered_device");
-              } catch (e) {}
+              rememberedEmail("remove");
               logoutApp();
               showToast(res);
           })
