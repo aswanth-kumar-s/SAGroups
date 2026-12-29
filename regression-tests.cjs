@@ -647,7 +647,7 @@ run("Finance owns App Details, contributions owns operational tabs and live pric
         return wb;
     };
     const finance = book("finance",{"App Details":fakeSheet(values),"Users":fakeSheet([headers]),"Gold":fakeSheet([["wrong"]])});
-    const ops = book(opsUrl,{"App Details":fakeSheet([["wrong"]]),Users:fakeSheet([headers]),Gold:fakeSheet([["Carat"]]),
+    const ops = book(opsUrl,{"Gold Transactions":fakeSheet([["Carat"],["22"]]),"App Details":fakeSheet([["wrong"]]),Users:fakeSheet([headers]),Gold:fakeSheet([["Carat"]]),
         "Event":fakeSheet([["Date"]]),"Plan My Day":fakeSheet([["Task ID"]]),"OTP History":fakeSheet([["Email"]])});
     const market = book(pricesUrl,{"Live Gold Price":fakeSheet([["Price"]])});
     const opened = [];
@@ -664,6 +664,12 @@ run("Finance owns App Details, contributions owns operational tabs and live pric
     const result = c.inspectDataSources_();
     assert.equal(result.appDetails.workbook,"finance");
     assert.equal(result.liveGoldSilverGMP,pricesUrl);
+    assert.equal(result.goldTransactions.tab,"Gold");
+    const originalLookup = ops.getSheetByName;
+    ops.getSheetByName = n => n === "Gold" ? null : originalLookup(n);
+    vm.runInContext("executionCache.goldSheet = null", c);
+    assert.equal(b.getGoldSheet(),null);
+    ops.getSheetByName = originalLookup;
     for(const name of ["users","planMyDay","events","goldTransactions","otp"]) assert.equal(result[name].workbook,opsUrl);
     assert.equal(c.findLiveBullionSheet(false).getParent(),market);
     assert.equal(b.expirePendingOtps(),0);

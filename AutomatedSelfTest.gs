@@ -146,9 +146,6 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     const goldSheet = dummyWb.insertSheet("Gold");
     goldSheet.appendRow(["ID", "Date", "Description", "Owner", "Carat", "Grams", "Type", "Amount"]);
 
-    const goldTxSheet = dummyWb.insertSheet("Gold Transactions");
-    goldTxSheet.appendRow(["ID", "Date", "Description", "Carat", "Grams", "Type", "Amount", "Owner"]);
-
     const naSheet = dummyWb.insertSheet("Non-Auction");
     naSheet.appendRow(["Chit ID", "Chit Value", "Max Terms", "Schedule JSON", "Owner"]);
 
@@ -224,7 +221,6 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
       pmdSheet: pmdSheet,
       eventsSheet: eventsSheet,
       goldSheet: goldSheet,
-      goldTxSheet: goldTxSheet,
       naSheet: naSheet,
       financeSheet: financeSheet,
       sentEmails: sentEmails,
@@ -280,6 +276,7 @@ function runQaSuite1_AuthSignupAndUsers() {
       const cfg = getPublicAppConfig();
       ctx.assertTrue(cfg && cfg.appName === "SA Groups QA Dummy", "Expected dummy appName");
       ctx.assertTrue(!cfg.financeSpreadsheetUrl && !cfg.appDataAndOtherContributionsSpreadsheetUrl, "Internal workbook URL must not leak");
+      ctx.assertTrue(backendServices.getGoldSheet().getSheetId() === ctx.goldSheet.getSheetId(), "Use the Gold tab");
       ctx.assertTrue(backendServices.getAppDetailsWorkbook() === ctx.wb, "Settings must follow Finance");
       ctx.assertTrue(backendServices.getTasksWorkbook() === ctx.wb && backendServices.getEventWorkbook() === ctx.wb, "Expected the dummy contributions workbook");
     });

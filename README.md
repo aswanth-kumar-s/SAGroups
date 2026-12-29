@@ -63,7 +63,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | Data | Source |
 | --- | --- |
 | Finance and App Details | The active Finance workbook resolved by the existing Finance helper |
-| Users, OTP History, Gold transactions, Events, Plan My Day and operational feedback lookups | `appDataAndOtherContributionsSpreadsheetUrl` in Finance → App Details |
+| Users, OTP History, `Gold` (transactions), Events, Plan My Day and operational feedback lookups | `appDataAndOtherContributionsSpreadsheetUrl` in Finance → App Details |
 | Live Gold, Silver and GMP | `liveGoldSilverGMPSpreadsheetUrl` in Finance → App Details |
 
 Keep one entry for each routing key. Missing or duplicate routes block access to the affected workbook. Run `inspectDataSources_` from the editor and compare the logged links and counts to the intended sheets. Previous App Details URL properties, old operational workbook names and cached tab locations are ignored. Finance backups now include App Details. Restrict access accordingly.
@@ -128,7 +128,7 @@ This is separate from the PIN migration. No live data is changed by copying thes
 | Function | Scope |
 | --- | --- |
 | `migrateFinance_` | Parties, MonthlyLedger, ChitOverview, NonAuctionChits |
-| `migrateGoldAndEvents_` | Selected Gold and Event sheets |
+| `migrateGoldAndEvents_` | `Gold` and the selected Event sheet |
 | `migrateTasks_` | Selected Plan My Day sheet |
 | `migrateOtherSheets_` | Users including encrypted history and shared identities, OTP History, App Details |
 

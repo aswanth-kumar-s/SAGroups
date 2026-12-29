@@ -6,7 +6,7 @@
  *
  * Version     Date          Modified By        Reason
  * V1.0        2026-12-28    Ashok Aswanth      Production-ready release with Manager Portal isolation, Non-Auction validation, App Details Delete/Validation, Finance propagation, and security hardening.
- * V2.0        2026-12-29    Aswanth Kumar S    Read App Details from Finance and use the contributions URL for operational data.
+ * V2.0        2026-12-29    Aswanth Kumar S    Read settings from Finance and use the contributions workbook with the fixed Gold tab.
  */
 // ============================================================================
 // SECTION 0: GLOBAL CONFIGURATION & CONSTANTS
@@ -9013,11 +9013,8 @@ backendServices.getGoldWorkbook = function getGoldWorkbook() {
 backendServices.getGoldSheet = function getGoldSheet() {
   if (executionCache.goldSheet) return executionCache.goldSheet;
   const wb = backendServices.getBaseAppDataWorkbook();
-  const names = [getConfiguredAppSheetName("gold", "Gold"), "Gold", "Transactions"];
-  const match = findSheetByNames(wb, names);
-  if (match && isGoldTransactionsCandidateSheet(match)) return (executionCache.goldSheet = match);
-  const candidates = wb.getSheets().filter(sh => /gold|trans/i.test(sh.getName()) && isGoldTransactionsCandidateSheet(sh));
-  return (executionCache.goldSheet = candidates.find(sh => sh.getLastRow() > 1) || candidates[0] || null);
+  const sheet = wb.getSheetByName("Gold");
+  return (executionCache.goldSheet = sheet && sheet.getName() === "Gold" ? sheet : null);
 };
 
 backendServices.getEventWorkbook = function getEventWorkbook() {
@@ -9697,21 +9694,6 @@ function findLiveBullionSheet(isSilver) {
     if (fuzzy) return fuzzy;
   }
   return null;
-}
-
-/**
-* Checks whether a sheet row 1 looks like Gold Transactions (not Live Price, Silver, GMP, or Ceremony).
-*/
-function isGoldTransactionsCandidateSheet(sheet) {
-  if (!sheet) return false;
-  const n = String(sheet.getName() || "").toLowerCase();
-  if (n.includes("live") || n.includes("price") || n.includes("silver") || n.includes("gmp") || n.includes("ceremon") || n.includes("task") || n.includes("user") || n.includes("chit") || n.includes("app detail")) {
-    return false;
-  }
-  if (sheet.getLastRow() <= 0) return n.includes("gold");
-  const hdr = sheet.getRange(1, 1, 1, Math.min(8, Math.max(1, sheet.getLastColumn()))).getValues()[0].join("|").toLowerCase();
-  if (hdr.includes("ceremon") || hdr.includes("to whom")) return false;
-  return n.includes("gold") || hdr.includes("carat") || hdr.includes("gram") || hdr.includes("jewel") || hdr.includes("type");
 }
 
 // ============================================================================
@@ -11099,14 +11081,14 @@ backendServices.syncAppCoreSheetsOnAppsListChange = function syncAppCoreSheetsOn
   const newList = parseAppsListConfig(newRawAppsList);
   const oldByTab = {};
   oldList.forEach((item) => { if (item.tabId) oldByTab[item.tabId] = item; });
-  const defaultSheetNames = { tasks: ["Plan My Day", "Tasks"], gold: ["Gold"], ceremony: ["Event", "Events"] };
+  const defaultSheetNames = { tasks: ["Plan My Day", "Tasks"], ceremony: ["Event", "Events"] };
 
   newList.forEach((item) => {
     const name = String(item.name || "").trim();
-    if (!name || item.tabId === "interestandchit" || name.toLowerCase() === "finance") return;
+    if (!name || item.tabId === "gold" || name.toLowerCase() === "gold" || item.tabId === "interestandchit" || name.toLowerCase() === "finance") return;
 
     const oldItem = item.tabId ? oldByTab[item.tabId] : null;
-    if (oldItem && oldItem.name && oldItem.name !== name) {
+    if (oldItem && oldItem.name && oldItem.name.toLowerCase() !== "gold" && oldItem.name !== name) {
       const candidates = [oldItem.name].concat(defaultSheetNames[item.tabId] || []);
       const existing = findSheetByNames(coreWb, candidates);
       if (existing && !coreWb.getSheetByName(name)) {
