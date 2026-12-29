@@ -681,7 +681,7 @@ function openDataCell_(text) {
 
 // Editor only. Do not log keys, ciphertext, decrypted values or email addresses.
 function verifyDataEncryption() {
-  SpreadsheetApp.getUi();
+  if (!SpreadsheetApp.getActiveSpreadsheet()) throw new Error("Run from the Apps Script project bound to Finance.");
   return withScriptLock(() => {
     const props = PropertiesService.getScriptProperties().getProperties();
     const b = backendServices;

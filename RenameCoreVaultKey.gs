@@ -4,7 +4,7 @@
  * Created Date: 2026-12-29
  */
 function renameCoreVaultKey() {
-  SpreadsheetApp.getUi();
+  if (!SpreadsheetApp.getActiveSpreadsheet()) throw new Error("Run from the Apps Script project bound to Finance.");
   return withScriptLock(() => {
     const b = backendServices;
     const sheet = b.getSpreadsheet().getSheetByName("App Details");
@@ -50,7 +50,7 @@ function renameCoreVaultKey() {
 }
 
 function cleanupMigrationProperties() {
-  SpreadsheetApp.getUi();
+  if (!SpreadsheetApp.getActiveSpreadsheet()) throw new Error("Run from the Apps Script project bound to Finance.");
   return withScriptLock(() => {
     if (typeof backendServices.getEncryptKey === "function" || typeof backendServices.getCoreVaultSpreadsheetUrl !== "function")
       throw new Error("Install the updated backend first.");

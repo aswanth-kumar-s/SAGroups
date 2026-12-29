@@ -577,7 +577,9 @@ run("encryption audit checks all marked cells and properties without writing", (
     tables.Users.rows[1][1]=shared;
     properties.set("nonauc_chit_meta",sheetEncode("{}"));
     const snapshot = new Map(properties);
-    c.SpreadsheetApp={getUi:()=>({})};
+    c.SpreadsheetApp={getActiveSpreadsheet:()=>null,getUi:()=>{throw new Error("No UI");}};
+    assert.throws(()=>c.verifyDataEncryption(),/bound to Finance/);
+    c.SpreadsheetApp.getActiveSpreadsheet=()=>book;
     const result=c.verifyDataEncryption();
     assert.equal(result.status,"PASS");
     assert.equal(result.sheets.length,11);
@@ -614,7 +616,7 @@ run("encryption audit checks all marked cells and properties without writing", (
     tables["App Details"].getRange=(r,col)=>({
         getFormula:()=>"",getValue:()=>rows[r-1][col-1],setValue:v=>rows[r-1][col-1]=v
     });
-    c.SpreadsheetApp={getUi:()=>({}),flush(){},openByUrl:u=>{
+    c.SpreadsheetApp={getActiveSpreadsheet:()=>book,flush(){},openByUrl:u=>{
         assert.equal(u,"test-vault");
         return {...book,getId:()=>"vault"};
     }};
