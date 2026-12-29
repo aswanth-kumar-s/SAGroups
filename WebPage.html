@@ -8061,7 +8061,7 @@
           html[data-theme]::-webkit-scrollbar { width: 0; height: 0; }
           body:has(> .navbar #header-last-login:not([hidden])) {
             --portal-header-height: 82px;
-            padding-top: var(--header-end) !important;
+            padding-top: var(--portal-header-height) !important;
           }
           #header-last-login { font-size: 11.5px !important; }
           .navbar .brand-logo-container { max-width: none; }
@@ -8092,7 +8092,7 @@
         body:has(> .portal-session-banner:not([hidden])) {
           /* Let the banner stick to the document scrollport instead of the padded body. */
           overflow: clip visible !important;
-          padding-top: var(--header-end) !important;
+          padding-top: var(--portal-header-height) !important;
         }
         .portal-session-banner:not([hidden]) {
           position: sticky;
@@ -8967,21 +8967,13 @@
       @media screen {
         html[data-theme] body {
           --page-gap: clamp(8px, 1.2vw, 16px);
-          --page-top: max(var(--page-gap), env(safe-area-inset-top, 0px));
           --page-side: max(var(--page-gap), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
           --page-bottom: max(var(--page-gap), env(safe-area-inset-bottom, 0px));
-          --header-end: calc(var(--page-top) + var(--portal-header-height));
           margin: 0;
-          padding-top: var(--header-end) !important;
+          padding-top: var(--portal-header-height) !important;
           padding-bottom: calc(72px + var(--page-bottom)) !important;
         }
         html[data-theme] body.auth-mode { padding-bottom: var(--page-bottom) !important; }
-        html[data-theme] body > header.navbar {
-          inset: var(--page-top) var(--page-side) auto !important;
-          width: auto !important;
-          border-radius: 14px !important;
-          box-sizing: border-box;
-        }
         body > main {
           box-sizing: border-box;
           padding: var(--page-gap) var(--page-side) 0 !important;
@@ -8992,10 +8984,10 @@
           }
         }
         body.auth-mode > main #tableContainer {
-          min-height: calc(100dvh - var(--header-end) - var(--page-gap) - var(--page-bottom)) !important;
+          min-height: calc(100dvh - var(--portal-header-height) - var(--page-gap) - var(--page-bottom)) !important;
         }
         body > .portal-session-banner:not([hidden]) {
-          top: var(--header-end);
+          top: var(--portal-header-height);
           inline-size: auto;
           margin-inline: var(--page-side) !important;
         }

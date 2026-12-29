@@ -4034,6 +4034,22 @@ const runCases = `
                         portal.documentElement.scrollWidth <= width + 1;
                 });
             }
+            check(theme + " fixed header covers the top edge while scrolling at " + width, () => {
+                const nav = portal.querySelector(".navbar");
+                const spacer = portal.createElement("div");
+                spacer.style.height = "200vh";
+                portal.body.appendChild(spacer);
+                try {
+                    view.scrollTo({top:180,behavior:"instant"});
+                    const rect = nav.getBoundingClientRect();
+                    return view.scrollY > 0 && rect.top === 0 && rect.left === 0 &&
+                        rect.right === portal.documentElement.clientWidth &&
+                        [1, width/2, rect.right-2].every(x=>nav.contains(portal.elementFromPoint(x,1)));
+                } finally {
+                    view.scrollTo({top:0,behavior:"instant"});
+                    spacer.remove();
+                }
+            });
             if (width === 320) check(theme + " signed-in mobile header displays the complete last-login timestamp", () => {
                 portal.body.classList.remove("auth-mode");
                 portal.querySelector("#nav-print-item").style.display = "inline-flex";
@@ -4056,7 +4072,7 @@ const runCases = `
                 const brand = portal.querySelector(".brand-logo-container").getBoundingClientRect();
                 const title = portal.getElementById("navbar-brand-title").getBoundingClientRect();
                 const login = lastLogin.getBoundingClientRect();
-                const aligned = header.left >= 7 && header.top >= 7 && header.right <= portal.documentElement.clientWidth-7 &&
+                const aligned = header.left === 0 && header.top === 0 && header.right === portal.documentElement.clientWidth &&
                     parseFloat(portal.defaultView.getComputedStyle(portal.querySelector("main")).paddingLeft)>=8 && lines.length >= 1 && lines.every(line =>
                     line.right <= lastLogin.getBoundingClientRect().right + 1 && line.bottom <= header.bottom + 1) &&
                     login.top - title.bottom >= -1 && login.top - title.bottom <= 5 && Math.abs(login.left - title.left) < 2 &&
