@@ -2,11 +2,6 @@
   Description: Displays the sign-in screen, dashboards and User and Manager portals.
   Created By: Ashok Aswanth
   Created Date: 2025-01-01
-  Modified Version: V2.0
-
-  Version     Date          Modified By        Reason
-  V1.0        2026-12-28                       Unified Login, Manager/User Portal banners & scoping, 24K-1K Gold carats, 12h IST Maintenance banner, 140px Action column, and consistent 8px layout gutters.
-  V2.0        2026-12-29                       Document the portal with the shared file header.
 -->
 <!doctype html>
 <html lang="en" data-theme="dark">
@@ -8594,6 +8589,9 @@
           text-decoration: none !important;
         }
 
+        :root[data-theme] body :is(button.action-btn.chit-owner-pill, #home-tab-gold, #home-tab-silver) {
+          border-radius: 999px !important;
+        }
         :root[data-theme] body :is(.filter-pill label, .tasks-filter-btn, .chit-owner-pill, .bullion-filter-tab) {
           border-radius: 999px !important;
           background: transparent !important;

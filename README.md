@@ -2,10 +2,6 @@
   Description: Explains application setup, workbook routing, migrations and verification.
   Created By: Aswanth Kumar S
   Created Date: 2026-12-28
-  Modified Version: V2.0
-
-  Version     Date          Modified By        Reason
-  V2.0        2026-12-29                       Document the Finance and Core Vault workbook split.
 -->
 # SA Groups (V2.0) — Automated Operations & Finance System
 
@@ -25,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (119 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (120 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -109,11 +105,17 @@ Allow separate time windows for dependent jobs. The Manager Portal can run eithe
 ## Upgrade after migration
 
 1. Back up Finance, Core Vault and Script Properties privately. Pause edits and scheduled writers. For incomplete migrations use the compatible project at commit d15be37. Never regenerate the existing keys.
-2. Replace only DataEncryption.gs on the migrated backend. Run verifyDataEncryption_ from the editor. Stop on errors or REVIEW. Compare the sheet list and counts with the originals. PASS checks marked ciphertext and migration state across Finance, Core Vault and Script Properties. It cannot establish completeness of plaintext, external backups or previous revisions.
-3. Install the updated permanent files above and temporarily add RenameCoreVaultKey.gs. Run renameCoreVaultKey_ once. It renames appDataAndOtherContributionsSpreadsheetUrl to coreVaultSpreadsheetUrl in Finance App Details. The existing URL and description stay intact. Use unique Key and Value headers. Run verifyDataEncryption_ again.
-4. Redeploy, retire incompatible deployments and test login, balances, tasks, settings, saving and reloading. With writers still paused run cleanupMigrationProperties_ only after confirming recovery backups. It repeats verification and deletes only encryptKey, DATA_MIGRATION_PLAN, DATA_PREVIOUS_PLAN and DATA_SOURCE_PREVIEW. Remove the temporary file and old migration helpers. Resume scheduled work.
+2. Replace only DataEncryption.gs on the migrated backend. Run verifyDataEncryption from the editor. Stop on errors or REVIEW. Compare the sheet list and counts with the originals. PASS checks marked ciphertext and migration state across Finance, Core Vault and Script Properties. It cannot establish completeness of plaintext, external backups or previous revisions.
+3. Install the updated permanent files above and temporarily add RenameCoreVaultKey.gs. Run renameCoreVaultKey once. It renames appDataAndOtherContributionsSpreadsheetUrl to coreVaultSpreadsheetUrl in Finance App Details. The existing URL and description stay intact. Use unique Key and Value headers. Run verifyDataEncryption again.
+4. Redeploy, retire incompatible deployments and test login, balances, tasks, settings, saving and reloading. With writers still paused run cleanupMigrationProperties only after confirming recovery backups. It repeats verification and deletes only encryptKey, DATA_MIGRATION_PLAN, DATA_PREVIOUS_PLAN and DATA_SOURCE_PREVIEW. Remove the temporary file and old migration helpers. Resume scheduled work.
 5. Retain DATA_ENCRYPTION_KEY, DATA_KEY_CHECK, PIN_PEPPER, PIN_KEY_CHECK and active signing secrets. Keep the original keys securely offline for older backups. The bundled MIT-licensed cipher runs within Apps Script.
 
 ## Remember Me
 
 Sign in once with Remember Me selected. The browser stores encrypted email and a non-exportable key in IndexedDB for autofill for up to 30 days. Anyone using the same browser profile can see the filled address. Uncheck Remember Me to forget it. Blocking browser storage may prevent autofill.
+
+## Migration review and optional hidden tab cleanup
+
+If verification reports REVIEW, keep all original properties. Check unfinishedGroups, pendingKey, legacy and invalid, plus the per-sheet counts. A cursor marks a batch to resume on the matching migration version. Stop on invalid ciphertext. Never clear a cursor manually to force a pass.
+
+After migration, with the bound Finance spreadsheet open and writers paused, run deleteHiddenFinanceSheets from RenameCoreVaultKey.gs before removing the temporary file. Review the exact names in the spreadsheet prompt and check formula dependencies. Cancel if uncertain. The function preserves visible and required Finance tabs, requires PASS and creates a recovery copy before deletion. Restrict access to the backup. This is optional and never runs on a timer.

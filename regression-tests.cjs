@@ -2,10 +2,6 @@
  * Description: Runs simulated server tests by default or local Chromium checks with --browser or --session-only.
  * Created By: Aswanth Kumar S
  * Created Date: 2026-12-28
- * Modified Version: V2.0
- *
- * Version     Date          Modified By        Reason
- * V2.0        2026-12-29                       Verify workbook selection and reject missing or duplicate routing keys.
  */
 if (process.argv.includes("--browser") || process.argv.includes("--session-only")) return runBrowserChecks();
 
@@ -539,6 +535,30 @@ run("Remember Me stores no raw email or PIN in localStorage", () => {
     assert(!frontend.includes("Saved account or enter email"));
 });
 
+run("hidden Finance cleanup requires confirmation, clean audit and backup", () => {
+    const {context:c}=makeServer();
+    vm.runInContext(read("RenameCoreVaultKey.gs"),c);
+    const tabs=["App Details","Parties","MonthlyLedger","ChitOverview","NonAuctionChits","Visible","Archive"]
+        .map((name,i)=>({getName:()=>name,getSheetId:()=>i,isSheetHidden:()=>name!=="Visible"}));
+    const removed=[];
+    let answer="",status="REVIEW",backup=null;
+    const book={getSheets:()=>tabs,getSheetByName:name=>tabs.find(s=>s.getName()===name),
+        getId:()=>"finance",getName:()=>"Finance",copy:()=>backup,deleteSheet:s=>removed.push(s.getName())};
+    const ui={Button:{OK:1},ButtonSet:{},prompt:()=>({getResponseText:()=>answer,getSelectedButton:()=>1})};
+    c.SpreadsheetApp={getUi:()=>ui,getActiveSpreadsheet:()=>book};
+    c.backendServices.getSpreadsheet=()=>book;
+    c.verifyDataEncryption=()=>({status});
+    assert.equal(c.deleteHiddenFinanceSheets(),0);
+    answer="DELETE 1";
+    assert.throws(()=>c.deleteHiddenFinanceSheets(),/migration/);
+    status="PASS";
+    assert.throws(()=>c.deleteHiddenFinanceSheets(),/backup/);
+    assert.deepEqual(removed,[]);
+    backup={...book,getId:()=>"copy"};
+    assert.equal(c.deleteHiddenFinanceSheets(),1);
+    assert.deepEqual(removed,["Archive"]);
+});
+
 run("encryption audit checks all marked cells and properties without writing", () => {
     const {context:c,properties,sheetEncode,sheetDecode} = makeServer();
     enableDataKey(c,properties);
@@ -557,7 +577,8 @@ run("encryption audit checks all marked cells and properties without writing", (
     tables.Users.rows[1][1]=shared;
     properties.set("nonauc_chit_meta",sheetEncode("{}"));
     const snapshot = new Map(properties);
-    const result=c.verifyDataEncryption_();
+    c.SpreadsheetApp={getUi:()=>({})};
+    const result=c.verifyDataEncryption();
     assert.equal(result.status,"PASS");
     assert.equal(result.sheets.length,11);
     assert.equal(result.protected,23);
@@ -569,10 +590,12 @@ run("encryption audit checks all marked cells and properties without writing", (
     properties.set("DATA_CURSOR_tasks","unfinished");
     vm.runInContext(read("RenameCoreVaultKey.gs"),c);
     properties.set("encryptKey","old");
-    assert.throws(()=>c.cleanupMigrationProperties_(),/Review encryption/);
+    assert.throws(()=>c.cleanupMigrationProperties(),/Review encryption/);
     assert(properties.has("encryptKey"));
-    const blocked=c.verifyDataEncryption_();
+    const blocked=c.verifyDataEncryption();
     assert.equal(blocked.status,"REVIEW");
+    assert.equal(blocked.unfinishedGroups.join(","),"tasks");
+    assert.equal(blocked.sheets.find(s=>s.sheet==="Finance/Extra").legacy,1);
     assert.equal(blocked.invalid,1);
     assert.equal(blocked.legacy,2);
     assert(blocked.issues.length);
@@ -581,7 +604,7 @@ run("encryption audit checks all marked cells and properties without writing", (
     properties.delete("DATA_CURSOR_tasks");
     properties.delete("nonauc_chit_meta");
     properties.set("unrelated","keep");
-    c.cleanupMigrationProperties_();
+    c.cleanupMigrationProperties();
     assert(!properties.has("encryptKey"));
     assert.equal(properties.get("unrelated"),"keep");
     assert(properties.has("DATA_ENCRYPTION_KEY") && properties.has("DATA_KEY_CHECK"));
@@ -591,17 +614,17 @@ run("encryption audit checks all marked cells and properties without writing", (
     tables["App Details"].getRange=(r,col)=>({
         getFormula:()=>"",getValue:()=>rows[r-1][col-1],setValue:v=>rows[r-1][col-1]=v
     });
-    c.SpreadsheetApp={flush(){},openByUrl:u=>{
+    c.SpreadsheetApp={getUi:()=>({}),flush(){},openByUrl:u=>{
         assert.equal(u,"test-vault");
         return {...book,getId:()=>"vault"};
     }};
-    c.renameCoreVaultKey_();
+    c.renameCoreVaultKey();
     const saved=rows[1][0];
     assert.equal(sheetDecode(saved),"coreVaultSpreadsheetUrl");
-    c.renameCoreVaultKey_();
+    c.renameCoreVaultKey();
     assert.deepEqual(rows[1],[saved,url,"description"]);
     rows.push(["coreVaultSpreadsheetUrl","duplicate"]);
-    assert.throws(()=>c.renameCoreVaultKey_(),/exactly one/);
+    assert.throws(()=>c.renameCoreVaultKey(),/exactly one/);
     assert.throws(()=>sheetDecode("ENC_old"),/Unconverted/);
     assert.throws(()=>sheetEncode("ENC_old"),/Unconverted/);
     properties.delete("DATA_ENCRYPTION_KEY");

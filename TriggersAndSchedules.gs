@@ -2,11 +2,6 @@
  * Description: Runs scheduled jobs, manual triggers, maintenance notices and queued notifications.
  * Created By: Ashok Aswanth
  * Created Date: 2026-12-28
- * Modified Version: V2.0
- *
- * Version     Date          Modified By        Reason
- * V1.0        2026-12-28                       Separated scheduled/manual trigger handlers, async queue worker, cache invalidation, and year-end resetSheets rollover into standalone module.
- * V2.0        2026-12-29                       Use the Core Vault workbook for OTP cleanup and expiry.
  */
 backendServices.getManualTriggerScopeSet = function getManualTriggerScopeSet(session) {
   return session?.email ? backendServices.getManagerTeamEmailsSet(session.email) : new Set();

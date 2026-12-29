@@ -2,11 +2,6 @@
  * Description: Runs the seven editor QA suites with temporary sheets and captured mail.
  * Created By: Ashok Aswanth
  * Created Date: 2026-12-28
- * Modified Version: V2.0
- *
- * Version     Date          Modified By        Reason
- * V1.0        2026-12-28                       Added 7 modular <6-min Apps Script QA suites (Auth, App Details/Maintenance, Finance/Non-Auction, Gold/Events/Tasks, Triggers, Null/Non-Null Matrix, Emails).
- * V2.0        2026-12-29                       Check Finance and contributions routing in the isolated QA workbook.
  */
 
 /**

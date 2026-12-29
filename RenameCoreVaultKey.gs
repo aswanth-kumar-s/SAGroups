@@ -1,13 +1,10 @@
 /**
- * Description: Renames the Core Vault URL setting in Finance App Details once.
+ * Description: Provides temporary editor actions for Core Vault routing, migration cleanup and hidden Finance tabs.
  * Created By: Aswanth Kumar S
  * Created Date: 2026-12-29
- * Modified Version: V2.0
- *
- * Version     Date          Modified By        Reason
- * V2.0        2026-12-29                       Preserve the existing URL when changing the setting name.
  */
-function renameCoreVaultKey_() {
+function renameCoreVaultKey() {
+  SpreadsheetApp.getUi();
   return withScriptLock(() => {
     const b = backendServices;
     const sheet = b.getSpreadsheet().getSheetByName("App Details");
@@ -52,14 +49,52 @@ function renameCoreVaultKey_() {
   });
 }
 
-function cleanupMigrationProperties_() {
+function cleanupMigrationProperties() {
+  SpreadsheetApp.getUi();
   return withScriptLock(() => {
     if (typeof backendServices.getEncryptKey === "function" || typeof backendServices.getCoreVaultSpreadsheetUrl !== "function")
       throw new Error("Install the updated backend first.");
-    if (verifyDataEncryption_().status !== "PASS") throw new Error("Review encryption before cleanup.");
+    if (verifyDataEncryption().status !== "PASS") throw new Error("Review encryption before cleanup.");
     const props = PropertiesService.getScriptProperties();
     const obsolete = ["DATA_SOURCE_PREVIEW","DATA_PREVIOUS_PLAN","DATA_MIGRATION_PLAN","encryptKey"];
     for (const name of obsolete) props.deleteProperty(name);
     console.log("Migration properties cleared. Active credentials preserved.");
+  });
+}
+
+function deleteHiddenFinanceSheets() {
+  const ui = SpreadsheetApp.getUi();
+  const book = SpreadsheetApp.getActiveSpreadsheet();
+  const required = [...Object.values(FIN_TABS), "App Details"];
+  if (!book || book.getId() !== backendServices.getSpreadsheet().getId() || required.some(name => !book.getSheetByName(name))) {
+    throw new Error("Open the bound Finance workbook first.");
+  }
+  const candidates = () => book.getSheets().filter(sheet =>
+    sheet.isSheetHidden() && !required.includes(sheet.getName()));
+  const snapshot = sheets => JSON.stringify(sheets.map(s => [s.getSheetId(),s.getName()]));
+  const hidden = candidates();
+  if (!hidden.length) return 0;
+  const expected = snapshot(hidden);
+  const reply = ui.prompt("Delete hidden tabs from " + book.getName(),
+    hidden.map(s => s.getName()).join("\n") +
+    "\n\nCheck for formula dependencies. A workbook copy will be created first. Type DELETE " + hidden.length + " to continue.",
+    ui.ButtonSet.OK_CANCEL);
+  if (reply.getSelectedButton() !== ui.Button.OK || reply.getResponseText() !== "DELETE " + hidden.length) return 0;
+  return withScriptLock(() => {
+    if (verifyDataEncryption().status !== "PASS") throw new Error("Resolve migration issues first.");
+    if (snapshot(candidates()) !== expected) throw new Error("Hidden tabs changed. Review again.");
+    const backup = book.copy(book.getName() + " before hidden tab cleanup " + new Date().toISOString());
+    if (!backup || backup.getId() === book.getId() || hidden.some(s => !backup.getSheetByName(s.getName()))) {
+      throw new Error("Could not verify backup. No tabs removed.");
+    }
+    console.log("Finance backup created: " + backup.getName());
+    for (const sheet of hidden) {
+      if (!sheet.isSheetHidden() || required.includes(sheet.getName()) ||
+          !JSON.parse(expected).some(([id,name]) => id === sheet.getSheetId() && name === sheet.getName())) {
+        throw new Error("Tab changed. Check the backup before continuing.");
+      }
+      book.deleteSheet(sheet);
+    }
+    return hidden.length;
   });
 }

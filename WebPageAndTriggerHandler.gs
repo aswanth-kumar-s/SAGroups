@@ -2,11 +2,6 @@
  * Description: Handles sign-in, workbook access and the Finance, Gold, Events and Plan My Day services.
  * Created By: Ashok Aswanth
  * Created Date: 2025-01-01
- * Modified Version: V2.0
- *
- * Version     Date          Modified By        Reason
- * V1.0        2026-12-28                       Production-ready release with Manager Portal isolation, Non-Auction validation, App Details Delete/Validation, Finance propagation, and security hardening.
- * V2.0        2026-12-29                       Read settings from Finance and use the Core Vault workbook with the fixed Gold tab.
  */
 // ============================================================================
 // SECTION 0: GLOBAL CONFIGURATION & CONSTANTS

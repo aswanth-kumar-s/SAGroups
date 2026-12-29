@@ -2,10 +2,6 @@
  * Description: Provides AES-GCM encryption and authenticated reads for protected sheet cells.
  * Created By: Aswanth Kumar S
  * Created Date: 2026-12-29
- * Modified Version: V2.0
- *
- * Version     Date          Modified By        Reason
- * V2.0        2026-12-29                       Document the bundled cipher and its permanent runtime role.
  */
 /* @noble/ciphers 1.3.0, bundled with esbuild 0.25.12 from aes and utils.
 The MIT License (MIT)
@@ -49,14 +45,12 @@ var sheetCipher_ = (() => {
   };
   var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-  // entry.js
   var entry_exports = {};
   __export(entry_exports, {
     gcm: () => gcm,
     hexToBytes: () => hexToBytes
   });
 
-  // node_modules/@noble/ciphers/esm/utils.js
   function isBytes(a) {
     return a instanceof Uint8Array || ArrayBuffer.isView(a) && a.constructor.name === "Uint8Array";
   }
@@ -99,7 +93,6 @@ var sheetCipher_ = (() => {
   }
   var isLE = /* @__PURE__ */ (() => new Uint8Array(new Uint32Array([287454020]).buffer)[0] === 68)();
   var hasHexBuiltin = /* @__PURE__ */ (() => (
-    // @ts-ignore
     typeof Uint8Array.from([]).toHex === "function" && typeof Uint8Array.fromHex === "function"
   ))();
   var asciis = { _0: 48, _9: 57, A: 65, F: 70, a: 97, f: 102 };
@@ -240,7 +233,6 @@ var sheetCipher_ = (() => {
     return Uint8Array.from(bytes);
   }
 
-  // node_modules/@noble/ciphers/esm/_polyval.js
   var BLOCK_SIZE = 16;
   var ZEROS16 = /* @__PURE__ */ new Uint8Array(16);
   var ZEROS32 = u32(ZEROS16);
@@ -432,7 +424,6 @@ var sheetCipher_ = (() => {
   var ghash = wrapConstructorWithKey((key, expectedLength) => new GHASH(key, expectedLength));
   var polyval = wrapConstructorWithKey((key, expectedLength) => new Polyval(key, expectedLength));
 
-  // node_modules/@noble/ciphers/esm/aes.js
   var BLOCK_SIZE2 = 16;
   var BLOCK_SIZE32 = 4;
   var EMPTY_BLOCK = /* @__PURE__ */ new Uint8Array(BLOCK_SIZE2);
@@ -689,7 +680,8 @@ function openDataCell_(text) {
 }
 
 // Editor only. Do not log keys, ciphertext, decrypted values or email addresses.
-function verifyDataEncryption_() {
+function verifyDataEncryption() {
+  SpreadsheetApp.getUi();
   return withScriptLock(() => {
     const props = PropertiesService.getScriptProperties().getProperties();
     const b = backendServices;
@@ -706,7 +698,9 @@ function verifyDataEncryption_() {
     };
     const plan = JSON.parse(props.DATA_MIGRATION_PLAN || "null");
     const report = {status:"REVIEW", sheets:[], protected:0, legacy:0, invalid:0, issues:[], examples:[]};
-    if (Object.keys(props).some(k => k.startsWith("DATA_CURSOR_")) || props.PENDING_DATA_KEY) report.issues.push("Unfinished migration");
+    report.unfinishedGroups = Object.keys(groups).filter(name => ("DATA_CURSOR_" + name) in props);
+    report.pendingKey = Boolean(props.PENDING_DATA_KEY);
+    if (Object.keys(props).some(k => k.startsWith("DATA_CURSOR_")) || report.pendingKey) report.issues.push("Unfinished migration");
     for (const [name,sheets] of Object.entries(groups)) {
       if (sheets.some(s => !s)) {
         report.issues.push("Missing sheet in " + name);
@@ -731,14 +725,14 @@ function verifyDataEncryption_() {
       seen.add(book.getId());
       for (const sheet of book.getSheets()) {
         const label = (book === finance ? "Finance/" : "Core Vault/") + sheet.getName();
-        const start = report.protected;
+        const start = report.protected, legacy = report.legacy, invalid = report.invalid;
         const width = sheet.getLastColumn(), rows = sheet.getLastRow();
         const size = Math.max(1,Math.floor(3000/Math.max(width,1)));
         for (let row=1; width && row<=rows; row+=size) {
           const data = sheet.getRange(row,1,Math.min(size,rows-row+1),width).getValues();
           data.forEach((line,i) => line.forEach((v,j) => check(v,label+" R"+(row+i)+"C"+(j+1))));
         }
-        report.sheets.push({sheet:label,rowsBelowHeader:Math.max(0,rows-1),protected:report.protected-start});
+        report.sheets.push({sheet:label,rowsBelowHeader:Math.max(0,rows-1),protected:report.protected-start,legacy:report.legacy-legacy,invalid:report.invalid-invalid});
       }
     }
     if (!report.protected) report.issues.push("No protected cells found");
