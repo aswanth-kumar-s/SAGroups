@@ -1,17 +1,12 @@
 /**
- * Purpose: Modular Apps Script QA self-test suites covering end-to-end backend, security,
- *          UI contract, email routing, scheduled triggers, null/non-null boundary matrix, and
- *          year-end resetSheets rollover against an isolated temporary Google Spreadsheet
- *          (with in-memory MailApp/GmailApp capture so zero Gmail quota is used), and always
- *          trashing the dummy workbook in a finally block.
- *          Each suite runs in ~15–60 seconds (well within Apps Script's 6-minute limit).
- *          Run any `runQaSuite*()` function or `runAllAutomatedSelfTests()` from the Editor.
- * Created: 2026-12-28 | By: Ashok Aswanth
- * Last Modified: 2026-12-28 | By: Ashok Aswanth
- * Version: V1.0
- * Version History:
- *   - V1.0 (2026-12-28, Ashok Aswanth): Added 7 modular <6-min Apps Script QA suites (Auth,
- *     App Details/Maintenance, Finance/Non-Auction, Gold/Events/Tasks, Triggers, Null/Non-Null Matrix, Emails).
+ * Description: Runs the seven editor QA suites with temporary sheets and captured mail.
+ * Created By: Ashok Aswanth
+ * Created Date: 2026-12-28
+ * Modified Version: V2.0
+ *
+ * Version     Date          Modified By        Reason
+ * V1.0        2026-12-28    Ashok Aswanth      Added 7 modular <6-min Apps Script QA suites (Auth, App Details/Maintenance, Finance/Non-Auction, Gold/Events/Tasks, Triggers, Null/Non-Null Matrix, Emails).
+ * V2.0        2026-12-29    Aswanth Kumar S    Check Finance and contributions routing in the isolated QA workbook.
  */
 
 /**
@@ -95,10 +90,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     appDetailsSheet.appendRow(["inactiveDeactivateDays", "30", "Deactivate Days"]);
     appDetailsSheet.appendRow(["principalMilestoneStep", "500000", "Principal Milestone Step"]);
     appDetailsSheet.appendRow(["goldMilestoneStep", "100000", "Gold Milestone Step"]);
-    appDetailsSheet.appendRow(["appDataSpreadsheetUrl", dummyUrl, "App Data"]);
     appDetailsSheet.appendRow(["appDataAndOtherContributionsSpreadsheetUrl", dummyUrl, "App Data 2"]);
-    appDetailsSheet.appendRow(["goldSpreadsheetUrl", dummyUrl, "Gold"]);
-    appDetailsSheet.appendRow(["goldTransactionsSpreadsheetUrl", dummyUrl, "Gold Tx"]);
     appDetailsSheet.appendRow(["financeSpreadsheetUrl", dummyUrl, "Finance"]);
     appDetailsSheet.appendRow(["liveGoldSilverGMPSpreadsheetUrl", dummyUrl, "Live Market"]);
 
@@ -146,7 +138,6 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
 
     const pmdSheet = dummyWb.insertSheet("Plan My Day");
     executionCache.tasksSheet = pmdSheet;
-    executionCache.tasksWorkbook = dummyWb;
     pmdSheet.appendRow(["Task ID", "Assignee", "Description", "Recurrence", "Priority", "Due Date", "Status", "Created By", "Calendar Event ID"]);
 
     const eventsSheet = dummyWb.insertSheet("Events");
@@ -172,11 +163,8 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     financeSheet.appendRow(["January", "1000", "1000", "1", "5000", "", "100000", ""]);
 
     executionCache.spreadsheet = dummyWb;
-    executionCache.usersWorkbook = dummyWb;
     executionCache.workbook = dummyWb;
     executionCache.goldWorkbook = dummyWb;
-    executionCache.goldTxWorkbook = dummyWb;
-    executionCache.appDetailsWorkbook = dummyWb;
     executionCache.baseAppDataWorkbook = dummyWb;
     executionCache.appDetailsSheet = appDetailsSheet;
     executionCache.usersSheet = usersSheet;
@@ -291,7 +279,9 @@ function runQaSuite1_AuthSignupAndUsers() {
     ctx.recordTest("Public App Config hides internal workbook URLs", function () {
       const cfg = getPublicAppConfig();
       ctx.assertTrue(cfg && cfg.appName === "SA Groups QA Dummy", "Expected dummy appName");
-      ctx.assertTrue(!cfg.financeSpreadsheetUrl, "Internal workbook URL must not leak");
+      ctx.assertTrue(!cfg.financeSpreadsheetUrl && !cfg.appDataAndOtherContributionsSpreadsheetUrl, "Internal workbook URL must not leak");
+      ctx.assertTrue(backendServices.getAppDetailsWorkbook() === ctx.wb, "Settings must follow Finance");
+      ctx.assertTrue(backendServices.getTasksWorkbook() === ctx.wb && backendServices.getEventWorkbook() === ctx.wb, "Expected the dummy contributions workbook");
     });
 
     ctx.recordTest("Disposable email blocked on signup OTP", function () {

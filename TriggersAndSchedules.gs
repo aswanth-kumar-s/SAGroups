@@ -1,12 +1,12 @@
 /**
- * SA Groups — Scheduled Clock Triggers, Manual Triggers & Async Queue Worker
- * Purpose: Time-driven jobs, Manager Portal manual triggers, Public Config, and Maintenance helpers.
- * Created: 2026-12-28 | By: Ashok Aswanth
- * Last Modified: 2026-12-28 | By: Ashok Aswanth
- * Version: V1.0
- * Version History:
- *   - V1.0 (2026-12-28, Ashok Aswanth): Separated scheduled/manual trigger handlers, async queue
- *     worker, cache invalidation, and year-end resetSheets rollover into standalone module.
+ * Description: Runs scheduled jobs, manual triggers, maintenance notices and queued notifications.
+ * Created By: Ashok Aswanth
+ * Created Date: 2026-12-28
+ * Modified Version: V2.0
+ *
+ * Version     Date          Modified By        Reason
+ * V1.0        2026-12-28    Ashok Aswanth      Separated scheduled/manual trigger handlers, async queue worker, cache invalidation, and year-end resetSheets rollover into standalone module.
+ * V2.0        2026-12-29    Aswanth Kumar S    Use the contributions workbook for OTP cleanup and expiry.
  */
 backendServices.getManualTriggerScopeSet = function getManualTriggerScopeSet(session) {
   return session?.email ? backendServices.getManagerTeamEmailsSet(session.email) : new Set();
@@ -562,28 +562,7 @@ function cleanExpiredForgotPasswordHistory(event) {
 }
 
 backendServices.cleanExpiredForgotPasswordHistory = function cleanExpiredForgotPasswordHistory(allowedEmails = null) {
-  let sheet = null;
-  try {
-    const cachedLoc = CacheService.getScriptCache().get("otp_sheet_loc") || PropertiesService.getScriptProperties().getProperty("AUTO_DISCOVERED_OTP_SHEET_LOC");
-    if (cachedLoc) {
-      const parsed = JSON.parse(cachedLoc);
-      if (parsed && parsed.url && parsed.sheetName) {
-        const wbC = SpreadsheetApp.openByUrl(parsed.url);
-        sheet = wbC ? wbC.getSheetByName(parsed.sheetName) : null;
-      }
-    }
-  } catch (eCache) {}
-  if (!sheet) {
-    const wb = backendServices.getUsersWorkbook();
-    sheet = wb ? wb.getSheetByName("OTP History") : null;
-    try {
-      if (wb && sheet) {
-        const locJson = JSON.stringify({ url: wb.getUrl(), sheetName: sheet.getName() });
-        CacheService.getScriptCache().put("otp_sheet_loc", locJson, 21600);
-        PropertiesService.getScriptProperties().setProperty("AUTO_DISCOVERED_OTP_SHEET_LOC", locJson);
-      }
-    } catch (ePut) {}
-  }
+  const sheet = backendServices.getUsersWorkbook().getSheetByName("OTP History");
   if (!sheet || sheet.getLastRow() < 2) return 0;
 
   const vals = sheet.getDataRange().getValues();
@@ -1013,28 +992,7 @@ function expirePendingOtps(event) {
 }
 
 backendServices.expirePendingOtps = function expirePendingOtps(allowedEmails = null) {
-  let sheet = null;
-  try {
-    const cachedLoc = CacheService.getScriptCache().get("otp_sheet_loc") || PropertiesService.getScriptProperties().getProperty("AUTO_DISCOVERED_OTP_SHEET_LOC");
-    if (cachedLoc) {
-      const parsed = JSON.parse(cachedLoc);
-      if (parsed && parsed.url && parsed.sheetName) {
-        const wbC = SpreadsheetApp.openByUrl(parsed.url);
-        sheet = wbC ? wbC.getSheetByName(parsed.sheetName) : null;
-      }
-    }
-  } catch (eCache) {}
-  if (!sheet) {
-    const wb = backendServices.getUsersWorkbook();
-    sheet = wb ? wb.getSheetByName("OTP History") : null;
-    try {
-      if (wb && sheet) {
-        const locJson = JSON.stringify({ url: wb.getUrl(), sheetName: sheet.getName() });
-        CacheService.getScriptCache().put("otp_sheet_loc", locJson, 21600);
-        PropertiesService.getScriptProperties().setProperty("AUTO_DISCOVERED_OTP_SHEET_LOC", locJson);
-      }
-    } catch (ePut) {}
-  }
+  const sheet = backendServices.getUsersWorkbook().getSheetByName("OTP History");
   if (!sheet) return 0;
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return 0;

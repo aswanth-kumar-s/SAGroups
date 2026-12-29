@@ -1,3 +1,12 @@
+/**
+ * Description: Provides AES-GCM encryption and authenticated reads for protected sheet cells.
+ * Created By: Aswanth Kumar S
+ * Created Date: 2026-12-29
+ * Modified Version: V2.0
+ *
+ * Version     Date          Modified By        Reason
+ * V2.0        2026-12-29    Aswanth Kumar S    Document the bundled cipher and its permanent runtime role.
+ */
 /* @noble/ciphers 1.3.0, bundled with esbuild 0.25.12 from aes and utils.
 The MIT License (MIT)
 

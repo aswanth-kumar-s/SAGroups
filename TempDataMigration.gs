@@ -1,3 +1,12 @@
+/**
+ * Description: Converts legacy encrypted cells in resumable batches from the Apps Script editor.
+ * Created By: Aswanth Kumar S
+ * Created Date: 2026-12-29
+ * Modified Version: V2.0
+ *
+ * Version     Date          Modified By        Reason
+ * V2.0        2026-12-29    Aswanth Kumar S    Document the temporary data conversion tool.
+ */
 // Temporary editor-only tools. Back up all workbooks and Script Properties first.
 // Run prepareDataEncryption_ before and after adding PENDING_DATA_KEY.
 function prepareDataEncryption_() {

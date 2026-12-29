@@ -1,3 +1,12 @@
+<!--
+  Description: Explains application setup, workbook routing, migrations and verification.
+  Created By: Aswanth Kumar S
+  Created Date: 2026-12-28
+  Modified Version: V2.0
+
+  Version     Date          Modified By        Reason
+  V2.0        2026-12-29    Aswanth Kumar S    Document the Finance and contributions workbook split.
+-->
 # SA Groups (V2.0) — Automated Operations & Finance System
 
 A role-based Google Apps Script Web Application and Google Sheets backend for managing **Chit Funds & Interest Ledgers**, **Gold Holdings**, **Ceremony/Event Contributions**, **Plan My Day Tasks**, and **Automated Email & Billing Workflows**.
@@ -44,10 +53,22 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
    - `EstimatedChitAmountMail.html`
    - `OwnerMonthlyReportMail.html`
    - `UserDataPurgeArchiveMail.html`
-2. Configure the required keys in the **App Details** sheet (or via **Manager Portal → App Details**).
+2. Before deploying, copy the populated **App Details** tab into the Finance workbook. Preserve encrypted values, headers and formulas. Use the same Apps Script project and encryption properties. Verify the source links before retiring the old tab.
 3. Deploy as a **Web App** (`Execute as: Me`).
 
 ---
+
+## Workbook routing
+
+| Data | Source |
+| --- | --- |
+| Finance and App Details | The active Finance workbook resolved by the existing Finance helper |
+| Users, OTP History, Gold transactions, Events, Plan My Day and operational feedback lookups | `appDataAndOtherContributionsSpreadsheetUrl` in Finance → App Details |
+| Live Gold, Silver and GMP | `liveGoldSilverGMPSpreadsheetUrl` in Finance → App Details |
+
+Keep one entry for each routing key. Missing or duplicate routes block access to the affected workbook. Run `inspectDataSources_` from the editor and compare the logged links and counts to the intended sheets. Previous App Details URL properties, old operational workbook names and cached tab locations are ignored. Finance backups now include App Details. Restrict access accordingly.
+
+Finish any ongoing migration before moving tabs. The temporary migration verifies workbook and sheet IDs. Moving a tab changes its identity. If you already completed the migration, keep your keys and copy the encrypted cells unchanged. Moving App Details alone does not require re-encryption.
 
 ## Running Tests
 
@@ -115,4 +136,4 @@ The tool converts marked legacy ENC_ cells, checks authenticated cells and skips
 
 ## Freshness and browser privacy
 
-App Details checks persisted values after saving. Explicit and discovered App Details workbook URLs take priority over an already opened Users workbook. The task screen and home summary fetch fresh rows on opening. Previously saved user identifiers and name-based birthday keys are cleared on load. Remember Me stores an opaque signed identifier for 30 days. A PIN is still required. Type an email to switch accounts or to use Forgot PIN. Uncheck Remember Me to remove the saved identifier.
+App Details checks persisted values after saving. App Details follows the Finance workbook. No App Details URL property is required. The task screen and home summary fetch fresh rows on opening. Previously saved user identifiers and name-based birthday keys are cleared on load. Remember Me stores an opaque signed identifier for 30 days. A PIN is still required. Type an email to switch accounts or to use Forgot PIN. Uncheck Remember Me to remove the saved identifier.

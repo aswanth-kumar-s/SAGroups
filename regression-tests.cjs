@@ -1,3 +1,12 @@
+/**
+ * Description: Tests server functions and application workflows against simulated Apps Script services.
+ * Created By: Aswanth Kumar S
+ * Created Date: 2026-12-28
+ * Modified Version: V2.0
+ *
+ * Version     Date          Modified By        Reason
+ * V2.0        2026-12-29    Aswanth Kumar S    Verify workbook selection and reject missing or duplicate routing keys.
+ */
 const assert = require("assert").strict;
 const crypto = require("crypto");
 const fs = require("fs");
@@ -156,7 +165,8 @@ function makeServer({ projectUserIdentities = false } = {}) {
     const sheetEncode = context.backendServices.encryptValue;
     const sheetDecode = context.backendServices.decryptValue;
     const projectUsers = context.backendServices.decryptUsersMatrix;
-    context.realTasksSheet = context.backendServices.getTasksSheet;
+    const b = context.backendServices;
+    context.realRouting = {getUsersSheet:b.getUsersSheet,getUsersWorkbook:b.getUsersWorkbook,getTasksSheet:b.getTasksSheet};
     context.realConfig = context.backendServices.getAppDetailsConfig;
     context.realInvalidate = context.invalidateSummaryCache_;
     Object.assign(context.backendServices, {
@@ -623,21 +633,53 @@ run("two App Details edits survive reload and a failed write cannot report succe
     assert.deepEqual(values(c.getAppDetailsData(actor)), ["new1","new2"]);
 });
 
-run("configured settings and task sources win over a warmed Users workbook and stale sheet location", () => {
-    const {context:c, properties} = makeServer();
+run("Finance owns App Details, contributions owns operational tabs and live prices stay separate", () => {
+    const {context:c,properties} = makeServer();
     const b = c.backendServices;
-    const settings = fakeSheet([["Key","Value"],["appVersion","live"]]);
-    const preferred = {getSheetByName: n => n === "App Details" ? settings : null};
-    const tasks = fakeSheet([["Task ID"]]);
-    const live = {getSheetByName:n => n === "Plan My Day" ? tasks : null};
-    c.SpreadsheetApp = {openByUrl: u => u === "preferred" ? preferred : u === "tasks" ? live : c.stale};
-    c.stale = {getSheetByName: () => fakeSheet([["Key","Value"],["appVersion","old"]])};
-    vm.runInContext("executionCache.usersWorkbook = stale", c);
-    properties.set("APP_DETAILS_SPREADSHEET_URL","preferred");
-    assert.equal(b.getAppDetailsWorkbook(),preferred);
-    c.CacheService.getScriptCache().put("tasks_sheet_loc_v2",JSON.stringify({url:"stale",sheetName:"Plan My Day"}));
-    b.getDynamicAppDataSpreadsheetUrl = () => "tasks";
-    assert.equal(c.realTasksSheet(false),tasks);
+    Object.assign(b,c.realRouting,{getAppDetailsConfig:c.realConfig});
+    const opsUrl = "https://docs.google.com/spreadsheets/d/ops/edit";
+    const pricesUrl = "https://docs.google.com/spreadsheets/d/prices/edit";
+    const values = [["Key","Value"],["appDataAndOtherContributionsSpreadsheetUrl",opsUrl],
+        ["liveGoldSilverGMPSpreadsheetUrl",pricesUrl],["goldTransactionsSpreadsheetUrl","wrong"]];
+    const book = (url,tabs) => {
+        const wb = {getUrl:()=>url,getName:()=>url,getSheets:()=>Object.values(tabs),getSheetByName:n=>tabs[n] || null};
+        Object.keys(tabs).forEach((name,i)=>Object.assign(tabs[name],{getName:()=>name,getParent:()=>wb,getSheetId:()=>i}));
+        return wb;
+    };
+    const finance = book("finance",{"App Details":fakeSheet(values),"Users":fakeSheet([headers]),"Gold":fakeSheet([["wrong"]])});
+    const ops = book(opsUrl,{"App Details":fakeSheet([["wrong"]]),Users:fakeSheet([headers]),Gold:fakeSheet([["Carat"]]),
+        "Event":fakeSheet([["Date"]]),"Plan My Day":fakeSheet([["Task ID"]]),"OTP History":fakeSheet([["Email"]])});
+    const market = book(pricesUrl,{"Live Gold Price":fakeSheet([["Price"]])});
+    const opened = [];
+    c.SpreadsheetApp = {getActiveSpreadsheet:()=>finance,openByUrl: url=>{
+        opened.push(url);
+        if (url === opsUrl) return ops;
+        if (url === pricesUrl) return market;
+        throw new Error("wrong workbook");
+    }};
+    properties.set("APP_DETAILS_SPREADSHEET_URL","wrong");
+    for (const key of ["tasks_sheet_loc_v2","otp_sheet_loc","gold_sheet_loc"])
+        c.CacheService.getScriptCache().put(key,JSON.stringify({url:"wrong",sheetName:"Users"}));
+    assert.equal(b.getAppDetailsWorkbook(),finance);
+    const result = c.inspectDataSources_();
+    assert.equal(result.appDetails.workbook,"finance");
+    assert.equal(result.liveGoldSilverGMP,pricesUrl);
+    for(const name of ["users","planMyDay","events","goldTransactions","otp"]) assert.equal(result[name].workbook,opsUrl);
+    assert.equal(c.findLiveBullionSheet(false).getParent(),market);
+    assert.equal(b.expirePendingOtps(),0);
+    assert.equal(b.cleanExpiredForgotPasswordHistory(),0);
+    assert.deepEqual(opened,[opsUrl,pricesUrl]);
+    vm.runInContext("executionCache = {}",c);
+    values[1][1]="";
+    assert.throws(()=>b.getTasksWorkbook(),/appDataAndOtherContributionsSpreadsheetUrl/);
+    assert.equal(opened.length,2);
+    vm.runInContext("executionCache = {}",c);
+    values[1][1]=opsUrl;
+    values.push(["appDataAndOtherContributionsSpreadsheetUrl","wrong"]);
+    assert.throws(()=>b.getUsersWorkbook(),/Duplicate/);
+    vm.runInContext("executionCache = {}",c);
+    c.SpreadsheetApp.getActiveSpreadsheet=()=>book("empty",{});
+    assert.throws(()=>b.getAppDetailsSheet(),/Finance/);
 });
 
 run("Plan My Day drops stale tasks and badge counts after the sheet becomes empty", () => {
@@ -1231,13 +1273,13 @@ run("a new sign-in replaces only the previous session for the same account", () 
     assert.equal(context.isCurrentLoginSession(other), true);
     const cache = context.CacheService.getScriptCache();
     context.invalidateSummaryCache_ = context.realInvalidate;
-    cache.put("app_details_config_v4", "cached");
+    cache.put("finance_app_details_config", "cached");
     cache.put("summary_cache_epoch", "old");
     context.logoutUser(old);
-    assert.equal(cache.get("app_details_config_v4"), "cached");
+    assert.equal(cache.get("finance_app_details_config"), "cached");
     assert.equal(context.isCurrentLoginSession(current), true);
     context.logoutUser(current);
-    assert.equal(cache.get("app_details_config_v4"), undefined);
+    assert.equal(cache.get("finance_app_details_config"), undefined);
     assert.notEqual(cache.get("summary_cache_epoch"), "old");
     assert(context.isCurrentLoginSession(other));
     assert.equal(context.isCurrentLoginSession(current), false);
@@ -1777,14 +1819,14 @@ run("login config bypasses stale cache and preserves the displayed version", () 
     const b = c.backendServices;
     b.getAppDetailsConfig = c.realConfig;
     const cache = c.CacheService.getScriptCache();
-    cache.put("app_details_config_v4", JSON.stringify({appName:"QA", appVersion:"pre-prod", allowSignup:"Yes"}));
+    cache.put("finance_app_details_config", JSON.stringify({appName:"QA", appVersion:"pre-prod", allowSignup:"Yes"}));
     assert.equal(b.getAppDetailsConfig().appVersion, "pre-prod");
     b.getAppDetailsSheet = () => ({
         getDataRange: () => ({getValues: () => [["Key","Value"],["App Version",2],["appName","QA"],["allowSignup","Yes"]]}),
         getRange: () => ({getDisplayValue: () => "2.0"})
     });
     assert.equal(b.getAppDetailsConfig(true).appVersion, "2.0");
-    assert.equal(JSON.parse(cache.get("app_details_config_v4")).appVersion, "2.0");
+    assert.equal(JSON.parse(cache.get("finance_app_details_config")).appVersion, "2.0");
     b.getAppDetailsSheet = () => { throw new Error("offline"); };
     assert.equal(b.getAppDetailsConfig(true).appVersion, "2.0");
 });

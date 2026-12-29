@@ -1,3 +1,12 @@
+/**
+ * Description: Runs local Chrome checks for sign-in, session handling and portal views.
+ * Created By: Aswanth Kumar S
+ * Created Date: 2026-12-28
+ * Modified Version: V2.0
+ *
+ * Version     Date          Modified By        Reason
+ * V2.0        2026-12-29    Aswanth Kumar S    Standardize the browser test header.
+ */
 const assert = require("assert").strict;
 const fs = require("fs");
 const path = require("path");

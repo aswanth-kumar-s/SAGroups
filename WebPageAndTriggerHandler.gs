@@ -1,13 +1,12 @@
 /**
- * SA Groups — Core Backend & Web App RPC Handler
- * Purpose: Authentication, encrypted Google Sheets persistence, Finance/Chit/Non-Auction
- *          ledger engine, Gold, Events, Plan My Day tasks, User lifecycle, and Security guards.
- * Created: 2025-01-01 | By: Ashok Aswanth
- * Last Modified: 2026-12-28 | By: Ashok Aswanth
- * Version: V1.0
- * Version History:
- *   - V1.0 (2026-12-28, Ashok Aswanth): Production-ready release with Manager Portal isolation,
- *     Non-Auction validation, App Details Delete/Validation, Finance propagation, and security hardening.
+ * Description: Handles sign-in, workbook access and the Finance, Gold, Events and Plan My Day services.
+ * Created By: Ashok Aswanth
+ * Created Date: 2025-01-01
+ * Modified Version: V2.0
+ *
+ * Version     Date          Modified By        Reason
+ * V1.0        2026-12-28    Ashok Aswanth      Production-ready release with Manager Portal isolation, Non-Auction validation, App Details Delete/Validation, Finance propagation, and security hardening.
+ * V2.0        2026-12-29    Aswanth Kumar S    Read App Details from Finance and use the contributions URL for operational data.
  */
 // ============================================================================
 // SECTION 0: GLOBAL CONFIGURATION & CONSTANTS
@@ -649,39 +648,6 @@ function openWorkbookByNames(candidateNames, requiredSheetName, requirePopulated
   return firstSheetOnly || (requirePopulated ? null : firstOpen);
 }
 
-/**
-* Searches accessible Google Drive spreadsheets for a populated Users sheet when exact names/URLs miss.
-*/
-function discoverPopulatedUsersWorkbookInDrive() {
-  try {
-    const query = "mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false and (title contains 'Users' or title contains 'User' or title contains 'App Data' or title contains 'Contribution' or title contains 'FTH' or title contains 'FM')";
-    const files = DriveApp.searchFiles(query);
-    let checked = 0;
-    const scanStartMs = Date.now();
-    let emptyMatch = null;
-    while (files.hasNext() && checked < 2 && (Date.now() - scanStartMs) <= 2500) {
-      const file = files.next();
-      checked++;
-      try {
-        const wb = SpreadsheetApp.open(file);
-        const sheet = findSheetByNames(wb, USERS_SHEET_CANDIDATES);
-        if (sheet) {
-          if (sheet.getLastRow() > 1) {
-            try {
-              PropertiesService.getScriptProperties().setProperty("AUTO_DISCOVERED_USERS_SPREADSHEET_URL", wb.getUrl());
-            } catch (pErr) {}
-            return wb;
-          }
-          if (!emptyMatch) emptyMatch = wb;
-        }
-      } catch (openErr) {}
-    }
-    return emptyMatch;
-  } catch (e) {
-    return null;
-  }
-}
-
 const APP_DETAILS_SHEET_CANDIDATES = [
   "App Details",
   "AppDetails",
@@ -703,204 +669,23 @@ backendServices.findAppDetailsSheet = function findAppDetailsSheet(workbook) {
     aliases.has(sheet.getName().trim().toLowerCase()) && sheet.getLastRow() > 1) || first;
 };
 
-/**
-* Searches accessible Google Drive spreadsheets for a populated App Details sheet when exact names/URLs miss.
-*/
-function discoverPopulatedAppDetailsWorkbookInDrive() {
-  try {
-    const query = "mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false and (title contains 'App' or title contains 'Users' or title contains 'Config' or title contains 'FTH' or title contains 'FM')";
-    const files = DriveApp.searchFiles(query);
-    let checked = 0;
-    const scanStartMs = Date.now();
-    let emptyMatch = null;
-    while (files.hasNext() && checked < 2 && (Date.now() - scanStartMs) <= 2500) {
-      const file = files.next();
-      checked++;
-      try {
-        const wb = SpreadsheetApp.open(file);
-        const sheet = backendServices.findAppDetailsSheet(wb);
-        if (sheet) {
-          if (sheet.getLastRow() > 1) {
-            try {
-              PropertiesService.getScriptProperties().setProperty("AUTO_DISCOVERED_APP_DETAILS_SPREADSHEET_URL", wb.getUrl());
-            } catch (pErr) {}
-            return wb;
-          }
-          if (!emptyMatch) emptyMatch = wb;
-        }
-      } catch (openErr) {}
-    }
-    return emptyMatch;
-  } catch (e) {
-    return null;
-  }
-}
-
-/**
-* Returns the workbook containing the populated App Details configuration sheet, checking configured locations first.
-*/
 backendServices.getAppDetailsWorkbook = function getAppDetailsWorkbook() {
-  if (executionCache.appDetailsWorkbook) return executionCache.appDetailsWorkbook;
-  let emptyFallbackWb = null;
-  try {
-    const props = PropertiesService.getScriptProperties();
-    const fastKeys = [
-      "APP_DETAILS_SPREADSHEET_URL",
-      "AUTO_DISCOVERED_APP_DETAILS_SPREADSHEET_URL",
-      "AUTO_DISCOVERED_APP_DETAILS_URL"
-    ];
-    for (let i = 0; i < fastKeys.length; i++) {
-      const u = props.getProperty(fastKeys[i]);
-      if (!u || !String(u).trim()) continue;
-      try {
-        const wb = SpreadsheetApp.openByUrl(String(u).trim());
-        const ad = backendServices.findAppDetailsSheet(wb);
-        if (ad && ad.getLastRow() > 1) return (executionCache.appDetailsWorkbook = wb);
-        if (ad && !emptyFallbackWb) emptyFallbackWb = wb;
-      } catch (eFast) {}
-    }
-  } catch (eFastWrap) {}
-  try {
-    const uWb = executionCache.usersWorkbook || (executionCache.usersSheet && executionCache.usersSheet.getParent ? executionCache.usersSheet.getParent() : null);
-    if (uWb) {
-      const uAd = backendServices.findAppDetailsSheet(uWb);
-      if (uAd && uAd.getLastRow() > 1) return (executionCache.appDetailsWorkbook = uWb);
-      if (uAd && !emptyFallbackWb) emptyFallbackWb = uWb;
-    }
-  } catch (uErr) {}
-  try {
-    const active = SpreadsheetApp.getActiveSpreadsheet();
-    if (active) {
-      const ad = backendServices.findAppDetailsSheet(active);
-      if (ad) {
-        if (ad.getLastRow() > 1) return (executionCache.appDetailsWorkbook = active);
-        emptyFallbackWb = active;
-      }
-    }
-  } catch (e) {}
-
-  try {
-    const props = PropertiesService.getScriptProperties();
-    const urlKeys = [
-      "BASE_APP_DATA_SPREADSHEET_URL",
-      "APP_DATA_SPREADSHEET_URL",
-      "USERS_SPREADSHEET_URL"
-    ];
-    for (let i = 0; i < urlKeys.length; i++) {
-      const u = props.getProperty(urlKeys[i]);
-      if (!u || !String(u).trim()) continue;
-      try {
-        const wb = SpreadsheetApp.openByUrl(String(u).trim());
-        const ad = backendServices.findAppDetailsSheet(wb);
-        if (ad) {
-          if (ad.getLastRow() > 1) return (executionCache.appDetailsWorkbook = wb);
-          if (!emptyFallbackWb) emptyFallbackWb = wb;
-        }
-      } catch (eU) {}
-    }
-  } catch (e2) {}
-
-  const baseCandidates = [
-    "FTH - Users",
-    "FM - Users",
-    "FTH - App Data",
-    "App Data",
-    "FTH - App Data and Other Contributions",
-    "FTH - App Data & Other Contributions",
-    "FTH - Finance",
-    "FM - Finance"
-  ];
-  const saveAppDetailsUrl = (wb) => {
-    try {
-      if (wb && wb.getUrl) PropertiesService.getScriptProperties().setProperty("AUTO_DISCOVERED_APP_DETAILS_URL", wb.getUrl());
-    } catch (pErr) {}
-    return wb;
-  };
-  const populated = openWorkbookByNames(baseCandidates, APP_DETAILS_SHEET_CANDIDATES, true);
-  if (populated) return (executionCache.appDetailsWorkbook = saveAppDetailsUrl(populated));
-
-  const discovered = discoverPopulatedAppDetailsWorkbookInDrive();
-  if (discovered) {
-    const dAd = backendServices.findAppDetailsSheet(discovered);
-    if (dAd && dAd.getLastRow() > 1) return (executionCache.appDetailsWorkbook = saveAppDetailsUrl(discovered));
-    if (!emptyFallbackWb) emptyFallbackWb = discovered;
-  }
-
-  const byName = openWorkbookByNames(baseCandidates, APP_DETAILS_SHEET_CANDIDATES, false);
-  if (byName) return (executionCache.appDetailsWorkbook = saveAppDetailsUrl(byName));
-  if (emptyFallbackWb) return (executionCache.appDetailsWorkbook = saveAppDetailsUrl(emptyFallbackWb));
-  return (executionCache.appDetailsWorkbook = backendServices.getBaseAppDataWorkbook());
+  return backendServices.getSpreadsheet();
 };
 
-/**
-* Returns the base application spreadsheet containing Users and App Details.
-*/
-backendServices.getBaseAppDataWorkbook = function getBaseAppDataWorkbook() {
-  if (executionCache.baseAppDataWorkbook) return executionCache.baseAppDataWorkbook;
-  try {
-    const active = SpreadsheetApp.getActiveSpreadsheet();
-    if (active) {
-      const ad = backendServices.findAppDetailsSheet(active);
-      const us = findSheetByNames(active, USERS_SHEET_CANDIDATES);
-      if ((ad && ad.getLastRow() > 1) || (us && us.getLastRow() > 1)) {
-        return (executionCache.baseAppDataWorkbook = active);
-      }
-    }
-  } catch (e) {}
-  try {
-    const props = PropertiesService.getScriptProperties();
-    const propUrl =
-    props.getProperty("AUTO_DISCOVERED_BASE_APP_DATA_URL") ||
-    props.getProperty("AUTO_DISCOVERED_APP_DETAILS_URL") ||
-    props.getProperty("BASE_APP_DATA_SPREADSHEET_URL") ||
-    props.getProperty("APP_DATA_SPREADSHEET_URL") ||
-    props.getProperty("USERS_SPREADSHEET_URL");
-    if (propUrl && String(propUrl).trim()) {
-      return (executionCache.baseAppDataWorkbook = SpreadsheetApp.openByUrl(String(propUrl).trim()));
-    }
-  } catch (e2) {}
-  const saveBaseWbUrl = (wb) => {
-    try {
-      if (wb && wb.getUrl) PropertiesService.getScriptProperties().setProperty("AUTO_DISCOVERED_BASE_APP_DATA_URL", wb.getUrl());
-    } catch (pErr) {}
-    return wb;
-  };
-  const baseCandidates = ["FTH - Users", "FM - Users", "FTH - App Data", "App Data", "FTH - Finance", "FM - Finance"];
-  const populatedAppDetails = openWorkbookByNames(baseCandidates, APP_DETAILS_SHEET_CANDIDATES, true);
-  if (populatedAppDetails) return (executionCache.baseAppDataWorkbook = saveBaseWbUrl(populatedAppDetails));
-  const byAppDetails = openWorkbookByNames(baseCandidates, APP_DETAILS_SHEET_CANDIDATES, false);
-  if (byAppDetails) return (executionCache.baseAppDataWorkbook = saveBaseWbUrl(byAppDetails));
-  const byUsers = openWorkbookByNames(["FTH - Users", "FM - Users", "FTH - App Data", "Users"], USERS_SHEET_CANDIDATES, true);
-  if (byUsers) return (executionCache.baseAppDataWorkbook = saveBaseWbUrl(byUsers));
-  try {
-    const active = SpreadsheetApp.getActiveSpreadsheet();
-    if (active) return (executionCache.baseAppDataWorkbook = active);
-  } catch (e3) {}
-  throw new Error("Unable to access base application spreadsheet. Bind script or set BASE_APP_DATA_SPREADSHEET_URL in Script Properties.");
-};
-
-/**
-* Returns or creates the App Details configuration sheet from the populated App Details workbook.
-*/
 backendServices.getAppDetailsSheet = function getAppDetailsSheet() {
   if (executionCache.appDetailsSheet) return executionCache.appDetailsSheet;
-  const wb = backendServices.getAppDetailsWorkbook();
-  let sheet = backendServices.findAppDetailsSheet(wb);
-  if (!sheet && wb) {
-    sheet = wb.insertSheet("App Details");
-    sheet.getRange(1, 1, 1, 3).setValues([["Key", "Description", "Value"]]);
-    sheet.getRange(1, 1, 1, 3).setFontWeight("bold").setBackground("#f1f5f9");
+  const sheet = backendServices.findAppDetailsSheet(backendServices.getAppDetailsWorkbook());
+  if (!sheet) throw new Error("App Details is missing from the Finance workbook.");
+  return (executionCache.appDetailsSheet = sheet);
+};
+
+backendServices.getBaseAppDataWorkbook = function getBaseAppDataWorkbook() {
+  if (!executionCache.baseAppDataWorkbook) {
+    const url = backendServices.getDynamicAppDataSpreadsheetUrl();
+    executionCache.baseAppDataWorkbook = SpreadsheetApp.openByUrl(url);
   }
-  if (wb) {
-    try {
-      const props = PropertiesService.getScriptProperties();
-      if (!props.getProperty("AUTO_DISCOVERED_APP_DETAILS_URL") && wb.getUrl) {
-        props.setProperty("AUTO_DISCOVERED_APP_DETAILS_URL", wb.getUrl());
-      }
-    } catch (pErr) {}
-  }
-  executionCache.appDetailsSheet = sheet;
-  return sheet;
+  return executionCache.baseAppDataWorkbook;
 };
 
 /**
@@ -933,82 +718,7 @@ backendServices.invalidateFinCache = function invalidateFinCache() {
 * Returns the workbook hosting Users and operational data sheets.
 */
 backendServices.getUsersWorkbook = function getUsersWorkbook() {
-  if (executionCache.usersWorkbook) return executionCache.usersWorkbook;
-  let emptyFallbackWb = null;
-  const urlCandidates = [];
-  try {
-    const cfg = executionCache.appDetailsConfig || backendServices.getCachedAppDetailsConfigOnly();
-    if (cfg) {
-      [cfg.appDataAndOtherContributionsSpreadsheetUrl, cfg.appDataSpreadsheetUrl].forEach((u) => {
-        if (u && String(u).trim() && urlCandidates.indexOf(String(u).trim()) === -1) urlCandidates.push(String(u).trim());
-      });
-    }
-  } catch (e) {}
-  try {
-    const props = PropertiesService.getScriptProperties();
-    ["USERS_SPREADSHEET_URL", "BASE_APP_DATA_SPREADSHEET_URL", "APP_DATA_SPREADSHEET_URL"].forEach((k) => {
-      const u = props.getProperty(k);
-      if (u && String(u).trim() && urlCandidates.indexOf(String(u).trim()) === -1) urlCandidates.push(String(u).trim());
-    });
-  } catch (eProp) {}
-
-  for (let i = 0; i < urlCandidates.length; i++) {
-    try {
-      const wb = SpreadsheetApp.openByUrl(urlCandidates[i]);
-      const sheet = findSheetByNames(wb, USERS_SHEET_CANDIDATES);
-      if (sheet) {
-        if (sheet.getLastRow() > 1) return (executionCache.usersWorkbook = wb);
-        if (!emptyFallbackWb) emptyFallbackWb = wb;
-      }
-    } catch (eUrl) {}
-  }
-
-  try {
-    const active = SpreadsheetApp.getActiveSpreadsheet();
-    const activeUsers = findSheetByNames(active, USERS_SHEET_CANDIDATES);
-    if (activeUsers) {
-      if (activeUsers.getLastRow() > 1) return (executionCache.usersWorkbook = active);
-      if (!emptyFallbackWb) emptyFallbackWb = active;
-    }
-  } catch (eAct) {}
-
-  const nameCandidates = [
-    "FTH - Users",
-    "FM - Users",
-    "FTH - App Data",
-    "App Data",
-    "FTH - App Data and Other Contributions",
-    "FTH - App Data & Other Contributions",
-    "Users",
-    "FTH - Finance",
-    "FM - Finance",
-  ];
-  const driveUsersWb = openWorkbookByNames(nameCandidates, USERS_SHEET_CANDIDATES, true);
-  if (driveUsersWb) return (executionCache.usersWorkbook = driveUsersWb);
-
-  try {
-    const cachedUrl = PropertiesService.getScriptProperties().getProperty("AUTO_DISCOVERED_USERS_SPREADSHEET_URL");
-    if (cachedUrl && String(cachedUrl).trim()) {
-      const cachedWb = SpreadsheetApp.openByUrl(String(cachedUrl).trim());
-      const cachedSheet = findSheetByNames(cachedWb, USERS_SHEET_CANDIDATES);
-      if (cachedSheet && cachedSheet.getLastRow() > 1) return (executionCache.usersWorkbook = cachedWb);
-    }
-  } catch (eCached) {}
-
-  const discoveredWb = discoverPopulatedUsersWorkbookInDrive();
-  if (discoveredWb) {
-    const dSheet = findSheetByNames(discoveredWb, USERS_SHEET_CANDIDATES);
-    if (dSheet && dSheet.getLastRow() > 1) return (executionCache.usersWorkbook = discoveredWb);
-    if (!emptyFallbackWb) emptyFallbackWb = discoveredWb;
-  }
-
-  try {
-    const baseWb = backendServices.getBaseAppDataWorkbook();
-    if (baseWb && findSheetByNames(baseWb, USERS_SHEET_CANDIDATES)) return (executionCache.usersWorkbook = baseWb);
-  } catch (eBase) {}
-
-  if (emptyFallbackWb) return (executionCache.usersWorkbook = emptyFallbackWb);
-  return (executionCache.usersWorkbook = backendServices.getBaseAppDataWorkbook());
+  return backendServices.getBaseAppDataWorkbook();
 };
 
 /**
@@ -1959,7 +1669,7 @@ function getSummaryCacheEpoch() {
 * Returns a cached summary JSON payload or computes and caches a fresh result.
 */
 function getOrComputeSummary_(cacheKey, computeFn, refresh = false) {
-  const rawEpochKey = "v2_" + getSummaryCacheEpoch() + "_" + cacheKey;
+  const rawEpochKey = "financeSettings_" + getSummaryCacheEpoch() + "_" + cacheKey;
   const fullKey = rawEpochKey.length > 220 ? ("h_" + computeSha256Hex(rawEpochKey)) : rawEpochKey;
   if (!refresh && executionCache[fullKey]) {
     return executionCache[fullKey];
@@ -2019,18 +1729,16 @@ function invalidateSummaryCache_() {
       const preserveUsersData = executionCache.usersSheetData;
       const preserveFinWb = executionCache.spreadsheet;
       const preserveGoldWb = executionCache.goldWorkbook;
-      const preserveCerWb = executionCache.ceremonialWorkbook;
-      const preserveTasksWb = executionCache.tasksWorkbook;
-      const preserveUsersWb = executionCache.usersWorkbook;
+      const preserveDataWb = executionCache.baseAppDataWorkbook;
       executionCache = {
         appDetailsConfig: preserveConfig,
         masterSpreadsheet: preserveSpreadsheet,
         usersSheetData: preserveUsersData,
         spreadsheet: preserveFinWb,
         goldWorkbook: preserveGoldWb,
-        ceremonialWorkbook: preserveCerWb,
-        tasksWorkbook: preserveTasksWb,
-        usersWorkbook: preserveUsersWb,
+        baseAppDataWorkbook: preserveDataWb,
+        routingConfig: executionCache.routingConfig,
+        routingCounts: executionCache.routingCounts,
         summaryEpoch: nextEpoch
       };
     }
@@ -2564,19 +2272,7 @@ backendServices.getActiveManagerEmails = function getActiveManagerEmails() {
 */
 backendServices.getUsersSheet = function getUsersSheet() {
   if (executionCache.usersSheet) return executionCache.usersSheet;
-  try {
-    const wb = backendServices.getUsersWorkbook();
-    if (wb) {
-      const sheet = findSheetByNames(wb, USERS_SHEET_CANDIDATES);
-      if (sheet) return (executionCache.usersSheet = sheet);
-    }
-  } catch (e) {}
-  try {
-    const active = SpreadsheetApp.getActiveSpreadsheet();
-    const sheet = findSheetByNames(active, USERS_SHEET_CANDIDATES);
-    if (sheet) return (executionCache.usersSheet = sheet);
-  } catch (e3) {}
-  return null;
+  return (executionCache.usersSheet = findSheetByNames(backendServices.getUsersWorkbook(), USERS_SHEET_CANDIDATES));
 };
 
 /**
@@ -3468,7 +3164,7 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
     return {
       success: false,
       isConfigError: true,
-      message: "Unable to access the Users sheet. Set usersSpreadsheetUrl or appDataAndOtherContributionsSpreadsheetUrl in App Details (or USERS_SPREADSHEET_URL in Script Properties).",
+      message: "Check the Users tab and appDataAndOtherContributionsSpreadsheetUrl in Finance App Details.",
     };
   }
   const allUsersWithHeader = backendServices.decryptUsersMatrix(uSheet.getDataRange().getValues());
@@ -3720,7 +3416,7 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
 
   const userRoleStr = String(userRow[roleCol] || "User").trim();
   const isPrivileged = (userRoleStr === "Manager" || userRoleStr === "Admin");
-  const loginConfig = backendServices.getAppDetailsConfig(true);
+  const loginConfig = executionCache.routingConfig || backendServices.getAppDetailsConfig(true);
   const maintWindow = checkIsUnderMaintenance();
   const isMaintenanceActive = maintWindow.isUnderMaintenance;
 
@@ -7575,7 +7271,6 @@ function getSheetData(sheetName, authToken, refresh = false) {
       let goldValues = goldSheet ? goldSheet.getDataRange().getValues() : [];
       if (!goldValues || goldValues.length <= 1) {
         executionCache.goldSheet = null;
-        executionCache.goldCandidateWorkbooks = null;
         goldSheet = backendServices.getGoldSheet();
         goldValues = goldSheet ? goldSheet.getDataRange().getValues() : [];
       }
@@ -9308,157 +9003,25 @@ function deleteFinanceSheet(sheetName, authToken) {
 
 // --- 1.5 GOLD & CEREMONIAL EVENTS ---
 
-/**
-* Collects candidate spreadsheets that may hold live Gold/Silver prices or Gold Transactions.
-*/
-function getGoldCandidateWorkbooks() {
-  const out = [];
-  const seenIds = {};
-  const addWb = (wb) => {
-    if (!wb) return;
-    try {
-      const id = wb.getId ? wb.getId() : wb.getUrl();
-      if (id && !seenIds[id]) {
-        seenIds[id] = true;
-        out.push(wb);
-      }
-    } catch (e) {}
-  };
-  const tryOpenUrl = (u) => {
-    if (!u || !String(u).trim() || String(u).includes("PASTE_")) return;
-    try { addWb(SpreadsheetApp.openByUrl(String(u).trim())); } catch (e) {}
-  };
-
-  try {
-    tryOpenUrl(backendServices.getDynamicGoldTransactionsSpreadsheetUrl());
-    tryOpenUrl(backendServices.getDynamicGoldSpreadsheetUrl());
-    const props = PropertiesService.getScriptProperties();
-    ["GOLD_TRANSACTIONS_SPREADSHEET_URL", "GOLD_SPREADSHEET_URL", "LIVE_GOLD_SPREADSHEET_URL"].forEach((k) => {
-      tryOpenUrl(props.getProperty(k));
-    });
-  } catch (eCfg) {}
-
-  try { addWb(SpreadsheetApp.getActiveSpreadsheet()); } catch (eAct) {}
-  try { addWb(backendServices.getSpreadsheet()); } catch (eFin) {}
-  try { addWb(backendServices.getUsersWorkbook()); } catch (eUsr) {}
-
-  const driveGoldWb = openWorkbookViaCacheOrDrive(
-  "wb_url_gold",
-  ["FTH - Gold, Silver & GMP", "FTH - Gold & Silver", "FTH - Gold", "FM - Gold & Silver", "FM - Gold", "Gold & Silver", "Gold"],
-  null
-  );
-  addWb(driveGoldWb);
-
-  if (out.length === 0) {
-    try {
-      const files = DriveApp.searchFiles("mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false and (title contains 'Gold' or title contains 'Bullion' or title contains 'Silver')");
-      let checked = 0;
-      while (files.hasNext() && checked < 10) {
-        checked++;
-        try { addWb(SpreadsheetApp.open(files.next())); } catch (eOpen) {}
-      }
-    } catch (eDrive) {}
-  }
-  return out;
-}
-
-/**
-* Returns the Gold, Silver, and GMP tracking spreadsheet.
-*/
 backendServices.getGoldWorkbook = function getGoldWorkbook() {
-  if (executionCache.goldWorkbook) return executionCache.goldWorkbook;
-  try {
-    const goldUrl = backendServices.getDynamicGoldSpreadsheetUrl() || backendServices.getDynamicGoldTransactionsSpreadsheetUrl() || PropertiesService.getScriptProperties().getProperty("GOLD_SPREADSHEET_URL");
-    if (goldUrl && String(goldUrl).trim()) return (executionCache.goldWorkbook = SpreadsheetApp.openByUrl(String(goldUrl).trim()));
-  } catch (e) {}
-  const driveGoldWb = openWorkbookViaCacheOrDrive("wb_url_gold", ["FTH - Gold, Silver & GMP", "FTH - Gold & Silver", "FTH - Gold", "FM - Gold & Silver", "FM - Gold"], null);
-  if (driveGoldWb) return (executionCache.goldWorkbook = driveGoldWb);
-  throw new Error("Unable to open Gold & Silver workbook");
+  if (!executionCache.goldWorkbook) {
+    executionCache.goldWorkbook = SpreadsheetApp.openByUrl(backendServices.getDynamicGoldSpreadsheetUrl());
+  }
+  return executionCache.goldWorkbook;
 };
 
-/**
-* Returns the Gold Transactions sheet prioritizing the App Details / App Data workbook first.
-*/
 backendServices.getGoldSheet = function getGoldSheet() {
   if (executionCache.goldSheet) return executionCache.goldSheet;
-  try {
-    const cachedLoc = CacheService.getScriptCache().get("gold_sheet_loc");
-    if (cachedLoc) {
-      const parsed = JSON.parse(cachedLoc);
-      if (parsed && parsed.url && parsed.sheetName) {
-        const wb = SpreadsheetApp.openByUrl(parsed.url);
-        const sh = wb ? wb.getSheetByName(parsed.sheetName) : null;
-        if (sh && sh.getLastRow() > 1) return (executionCache.goldSheet = sh);
-      }
-    }
-  } catch (eCache) {}
-  const configuredGoldName = getConfiguredAppSheetName("gold", "Gold");
-  const goldCandidates = [configuredGoldName, "Gold", "Transactions"];
-  const workbooks = [];
-  const seenUrls = new Set();
-  const pushWb = (wb) => {
-    if (!wb) return;
-    let u = "";
-    try { u = wb.getUrl() || ""; } catch (e) {}
-    if (u && seenUrls.has(u)) return;
-    if (u) seenUrls.add(u);
-    workbooks.push(wb);
-  };
-  try { pushWb(backendServices.getAppDetailsWorkbook()); } catch (e0) {}
-  try { pushWb(backendServices.getBaseAppDataWorkbook()); } catch (e1) {}
-  try { pushWb(backendServices.getUsersWorkbook()); } catch (e2) {}
-  try { getGoldCandidateWorkbooks().forEach(pushWb); } catch (e3) {}
-  let emptyMatch = null;
-  const cacheGoldLoc = (wb, sh) => {
-    try {
-      if (wb && sh) CacheService.getScriptCache().put("gold_sheet_loc", JSON.stringify({ url: wb.getUrl(), sheetName: sh.getName() }), 3600);
-    } catch (ePut) {}
-  };
-
-  for (let w = 0; w < workbooks.length; w++) {
-    const wb = workbooks[w];
-    const matched = findSheetByNames(wb, goldCandidates);
-    if (matched && isGoldTransactionsCandidateSheet(matched)) {
-      if (matched.getLastRow() > 1) {
-        cacheGoldLoc(wb, matched);
-        return (executionCache.goldSheet = matched);
-      }
-      if (!emptyMatch) emptyMatch = matched;
-    }
-    const sheets = (wb && wb.getSheets) ? (wb.getSheets() || []) : [];
-    for (let s = 0; s < sheets.length; s++) {
-      const sh = sheets[s];
-      const n = String(sh.getName() || "").toLowerCase();
-      if ((n.includes("gold") || n.includes("trans")) && isGoldTransactionsCandidateSheet(sh)) {
-        if (sh.getLastRow() > 1) {
-          cacheGoldLoc(wb, sh);
-          return (executionCache.goldSheet = sh);
-        }
-        if (!emptyMatch) emptyMatch = sh;
-      }
-    }
-  }
-
-  executionCache.goldSheet = emptyMatch;
-  return emptyMatch;
+  const wb = backendServices.getBaseAppDataWorkbook();
+  const names = [getConfiguredAppSheetName("gold", "Gold"), "Gold", "Transactions"];
+  const match = findSheetByNames(wb, names);
+  if (match && isGoldTransactionsCandidateSheet(match)) return (executionCache.goldSheet = match);
+  const candidates = wb.getSheets().filter(sh => /gold|trans/i.test(sh.getName()) && isGoldTransactionsCandidateSheet(sh));
+  return (executionCache.goldSheet = candidates.find(sh => sh.getLastRow() > 1) || candidates[0] || null);
 };
 
-const CEREMONIAL_SHEET_NAME = "Transactions";
-
-/**
-* Returns the workbook hosting encrypted ceremonial contribution records.
-*/
 backendServices.getEventWorkbook = function getEventWorkbook() {
-  if (executionCache.ceremonialWorkbook) return executionCache.ceremonialWorkbook;
-  try {
-    const url = String(backendServices.getDynamicAppDataSpreadsheetUrl() || "").trim();
-    if (url && !url.includes("PASTE_")) {
-      return (executionCache.ceremonialWorkbook = SpreadsheetApp.openByUrl(url));
-    }
-  } catch (e) {}
-  const driveCeremonyWb = openWorkbookViaCacheOrDrive("wb_url_ceremony", ["FTH - Event", "FTH - Events", "FM - Event", "FTH - Ceremony", "FTH - Ceremonial", "FM - Ceremony"], null);
-  if (driveCeremonyWb) return (executionCache.ceremonialWorkbook = driveCeremonyWb);
-  return (executionCache.ceremonialWorkbook = backendServices.getBaseAppDataWorkbook());
+  return backendServices.getBaseAppDataWorkbook();
 };
 
 /**
@@ -10112,7 +9675,7 @@ function updateGoldTransaction(data) {
 * Finds a Live Gold or Live Silver price sheet across candidate Gold workbooks.
 */
 function findLiveBullionSheet(isSilver) {
-  const workbooks = getGoldCandidateWorkbooks();
+  const workbooks = [backendServices.getGoldWorkbook()];
   const candidates = isSilver
   ? ["Live Silver Price", "Live Price - Silver", "Live Silver", "Silver Price", "Live Silver Rates", "Silver"]
   : ["Live Gold Price", "Live Gold", "Live Price", "Gold Price", "Live Gold Rates", "Gold Rate"];
@@ -10159,26 +9722,27 @@ function isGoldTransactionsCandidateSheet(sheet) {
 * TASKS MANAGEMENT SYSTEM. Returns the workbook hosting the Plan My Day Tasks sheet.
 */
 backendServices.getTasksWorkbook = function getTasksWorkbook() {
-  if (executionCache.tasksWorkbook) return executionCache.tasksWorkbook;
-  let url = "";
-  try { url = String(backendServices.getDynamicAppDataSpreadsheetUrl() || "").trim(); } catch (e) {}
-  if (url) return (executionCache.tasksWorkbook = SpreadsheetApp.openByUrl(url));
-  const driveTasksWb = openWorkbookViaCacheOrDrive("wb_url_tasks", ["FTH - Tasks", "FM - Tasks"], null);
-  if (driveTasksWb) return (executionCache.tasksWorkbook = driveTasksWb);
-  return (executionCache.tasksWorkbook = backendServices.getBaseAppDataWorkbook());
+  return backendServices.getBaseAppDataWorkbook();
 };
 
 function inspectDataSources_() {
-  const settings = backendServices.findAppDetailsSheet(backendServices.getAppDetailsWorkbook());
-  if (!settings) throw new Error("App Details sheet not found.");
-  executionCache.appDetailsSheet = settings;
+  const settings = backendServices.getAppDetailsSheet();
+  console.log("Finance App Details " + settings.getParent().getUrl().split("#")[0] + "#gid=" + settings.getSheetId());
   backendServices.getAppDetailsConfig(true);
   const describe = sheet => sheet ? {
     workbook: sheet.getParent().getName(), tab: sheet.getName(),
     link: sheet.getParent().getUrl().split("#")[0] + "#gid=" + sheet.getSheetId(),
     rowsBelowHeader: Math.max(0, sheet.getLastRow() - 1)
   } : null;
-  const result = {appDetails: describe(settings), planMyDay: describe(backendServices.getTasksSheet(false))};
+  const book = backendServices.getBaseAppDataWorkbook();
+  const result = {
+    finance: settings.getParent().getUrl(), appDetails: describe(settings), contributions: book.getUrl(),
+    users: describe(backendServices.getUsersSheet()), otp: describe(book.getSheetByName("OTP History")),
+    goldTransactions: describe(backendServices.getGoldSheet()), events: describe(backendServices.getEventSheet(false)),
+    planMyDay: describe(backendServices.getTasksSheet(false))
+  };
+  try { result.liveGoldSilverGMP = backendServices.getGoldWorkbook().getUrl(); }
+  catch (err) { result.liveGoldSilverGMP = "Check liveGoldSilverGMPSpreadsheetUrl"; }
   console.log(JSON.stringify(result));
   return result;
 }
@@ -11564,7 +11128,6 @@ backendServices.syncAppCoreSheetsOnAppsListChange = function syncAppCoreSheetsOn
   executionCache.tasksSheet = null;
   executionCache.goldSheet = null;
   executionCache.ceremonialSheet = null;
-  try { CacheService.getScriptCache().removeAll(["tasks_sheet_loc_v2", "gold_sheet_loc"]); } catch (e) {}
 };
 
 /**
@@ -11594,7 +11157,7 @@ backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaint
         else sheet.appendRow(["appScheduledMaintanenceDate", maintStr]);
       }
       executionCache.appDetailsConfig = null;
-      try { CacheService.getScriptCache().remove("app_details_config_v4"); } catch (cErr) {}
+      try { CacheService.getScriptCache().remove("finance_app_details_config"); } catch (cErr) {}
     } catch (mErr) {}
 
     const actorDisplay = actorEmail ? (backendServices.getUserNameByEmail(actorEmail) || String(actorEmail).split("@")[0]) : "Unknown / Unauthenticated";
@@ -11639,7 +11202,7 @@ backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaint
 */
 backendServices.getAppDetailsConfig = function getAppDetailsConfig(refresh) {
   if (!refresh && executionCache.appDetailsConfig) return executionCache.appDetailsConfig;
-  const cacheKey = "app_details_config_v4";
+  const cacheKey = "finance_app_details_config";
   try {
     const cached = !refresh && CacheService.getScriptCache().get(cacheKey);
     if (cached) {
@@ -11653,6 +11216,7 @@ backendServices.getAppDetailsConfig = function getAppDetailsConfig(refresh) {
   } catch (e) {}
 
   const config = {};
+  const routingCounts = {};
   let hasSheetEntries = false;
   try {
     const sheet = backendServices.getAppDetailsSheet();
@@ -11666,6 +11230,10 @@ backendServices.getAppDetailsConfig = function getAppDetailsConfig(refresh) {
           const v = String(backendServices.decryptValue(String(rawV)) || rawV).trim();
           if (k) {
             config[k] = v;
+            if (/^(appDataAndOtherContributionsSpreadsheetUrl|liveGoldSilverGMPSpreadsheetUrl)$/i.test(k)) {
+              const id = k.toLowerCase();
+              routingCounts[id] = (routingCounts[id] || 0) + 1;
+            }
             if (/^app[ _-]?version$/i.test(k)) {
               config.appVersion = typeof rawV === "number"
                 ? sheet.getRange(i + 1, cols.valIdx + 1).getDisplayValue().trim() : v;
@@ -11674,6 +11242,10 @@ backendServices.getAppDetailsConfig = function getAppDetailsConfig(refresh) {
           }
         }
       }
+    }
+    if (hasSheetEntries) {
+      executionCache.routingConfig = config;
+      executionCache.routingCounts = routingCounts;
     }
     const maintWindow = parseMaintenanceWindow(config.appScheduledMaintanenceDate);
     config.isUnderMaintenance = Boolean(maintWindow.isUnderMaintenance);
@@ -11702,7 +11274,7 @@ backendServices.getCachedAppDetailsConfigOnly = function getCachedAppDetailsConf
     return executionCache.appDetailsConfig;
   }
   try {
-    const cached = CacheService.getScriptCache().get("app_details_config_v4");
+    const cached = CacheService.getScriptCache().get("finance_app_details_config");
     if (cached) {
       const parsed = JSON.parse(cached);
       if (parsed && typeof parsed === "object" && Object.keys(parsed).length > 2 &&
@@ -11870,7 +11442,10 @@ function buildPublicAppConfig(appDetails) {
 * Reads a required App Details setting (case-insensitive key match) and throws if missing or empty (no fallback).
 */
 backendServices.getRequiredAppDetail = function getRequiredAppDetail(key) {
-  const cfg = backendServices.getAppDetailsConfig();
+  const routing = key === "appDataAndOtherContributionsSpreadsheetUrl" || key === "liveGoldSilverGMPSpreadsheetUrl";
+  if (routing && !executionCache.routingConfig) backendServices.getAppDetailsConfig(true);
+  if (routing && executionCache.routingCounts?.[key.toLowerCase()] > 1) throw new Error("Duplicate App Details setting: " + key);
+  const cfg = routing ? executionCache.routingConfig : backendServices.getAppDetailsConfig();
   let val = "";
   if (cfg && typeof cfg === "object") {
     if (cfg[key] !== undefined && cfg[key] !== null) {
@@ -11979,16 +11554,6 @@ backendServices.getDynamicGoldSpreadsheetUrl = function getDynamicGoldSpreadshee
 };
 
 /**
-* Returns the configured spreadsheet URL for Gold Transactions (checks optional goldSpreadsheetUrl, else requires liveGoldSilverGMPSpreadsheetUrl).
-*/
-backendServices.getDynamicGoldTransactionsSpreadsheetUrl = function getDynamicGoldTransactionsSpreadsheetUrl() {
-  const cfg = backendServices.getAppDetailsConfig();
-  const specific = cfg && (cfg.goldTransactionsSpreadsheetUrl || cfg.goldSpreadsheetUrl);
-  if (specific && String(specific).trim()) return String(specific).trim();
-  return backendServices.getRequiredAppDetail("liveGoldSilverGMPSpreadsheetUrl");
-};
-
-/**
 * Returns the configured maximum number of active Manager accounts allowed (throws if missing or invalid).
 */
 function getDynamicMaxActiveManagers() {
@@ -12010,26 +11575,24 @@ function getDynamicAppTitle() {
 function clearAppDetailsCache_(clearUrlDiscovery = false) {
   try {
     executionCache.appDetailsConfig = null;
+    executionCache.routingConfig = null;
+    executionCache.routingCounts = null;
     executionCache.allUsersSheetData = null;
     executionCache.liveGoldPrice = null;
     executionCache.liveSilverPrice = null;
     if (clearUrlDiscovery) {
-      executionCache.appDetailsWorkbook = null;
+      executionCache.baseAppDataWorkbook = null;
       executionCache.appDetailsSheet = null;
-      executionCache.usersWorkbook = null;
       executionCache.usersSheet = null;
       executionCache.goldWorkbook = null;
       executionCache.goldSheet = null;
-      executionCache.goldCandidateWorkbooks = null;
-      executionCache.liveGoldPrice = null;
-      executionCache.liveSilverPrice = null;
-      try { PropertiesService.getScriptProperties().deleteProperty("AUTO_DISCOVERED_USERS_SPREADSHEET_URL"); } catch (pErr) {}
-      try { PropertiesService.getScriptProperties().deleteProperty("AUTO_DISCOVERED_APP_DETAILS_SPREADSHEET_URL"); } catch (pErr2) {}
+      executionCache.tasksSheet = null;
+      executionCache.ceremonialSheet = null;
     }
     const sc = CacheService.getScriptCache();
-    const keysToRemove = ["app_details_config_v4", "app_details_config_v3", "app_details_config"];
+    const keysToRemove = ["finance_app_details_config", "app_details_config_v4", "app_details_config_v3", "app_details_config"];
     if (clearUrlDiscovery) {
-      keysToRemove.push("wb_url_finance", "wb_url_gold", "wb_url_ceremony", "wb_url_tasks", "wb_url_base", "liveGoldPrice", "liveSilverPrice");
+      keysToRemove.push("liveGoldPrice", "liveSilverPrice");
     }
     sc.removeAll(keysToRemove);
     invalidateSummaryCache_();
@@ -12046,7 +11609,6 @@ function getAppDetailsData(authToken, options) {
     let sheet = backendServices.getAppDetailsSheet();
     let vals = sheet ? sheet.getDataRange().getValues() : [];
     if (!vals || vals.length <= 1) {
-      executionCache.appDetailsWorkbook = null;
       executionCache.appDetailsSheet = null;
       sheet = backendServices.getAppDetailsSheet();
       vals = sheet ? sheet.getDataRange().getValues() : [];

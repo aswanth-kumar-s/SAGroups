@@ -1,3 +1,12 @@
+/**
+ * Description: Previews and upgrades PIN verifiers and PIN history in the Apps Script editor.
+ * Created By: Aswanth Kumar S
+ * Created Date: 2026-12-29
+ * Modified Version: V2.0
+ *
+ * Version     Date          Modified By        Reason
+ * V2.0        2026-12-29    Aswanth Kumar S    Document the temporary PIN conversion tool.
+ */
 // Editor only. Deploy the compatible server first and back up Users before applying.
 function previewPinMigration_() {
   return migratePinRecords_(false);
