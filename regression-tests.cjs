@@ -538,7 +538,7 @@ run("Remember Me stores no raw email or PIN in localStorage", () => {
     assert(!frontend.includes("Saved account or enter email"));
 });
 
-run("copy and verify PIN aliases, milestones and metadata before optional cleanup", () => {
+run("current PIN keys, milestone records and non-auction metadata survive a rename", () => {
     const {context:c,users,properties:p,sheetEncode:enc,sheetDecode:dec}=makeServer();
     enableDataKey(c,p);
     const b=c.backendServices;
@@ -546,34 +546,15 @@ run("copy and verify PIN aliases, milestones and metadata before optional cleanu
     users.push(["Test",enc("user@example.test")]);
     const rows=[["Non Auction Id","Organiser","Chit Value","Term 1"],[enc("A"),enc("One"),enc("1000"),enc("25")]];
     const sheet=fakeSheet(rows);
-    const overview=fakeSheet([["Party Id","Sheet Name","Chit Value"]]);
-    const book={getId:()=>"finance",getSheetByName:n=>n==="ChitOverview"?overview:sheet};
-    c.SpreadsheetApp={getActiveSpreadsheet:()=>book,flush(){}};
-    b.getSpreadsheet=()=>book;
-    vm.runInContext(read("MigrateAppProperties.gs"),c);
-    p.set("PIN_PEPPER_V2","secret");p.set("PIN_KEY_CHECK_V2",c.computeSha256Hex("secret"));
-    p.set("nonauc_chit_meta",enc(JSON.stringify({A:{commissionPercentage:4}})));
-    const level="milestone_level_user@example.test_personal_gold";
-    p.set(level,"500");
-    const before=JSON.stringify([users,rows,[...p]]);
+    c.SpreadsheetApp={flush(){}};
+    b.getSpreadsheet=()=>({getSheetByName:()=>sheet});
     assert.throws(()=>b.pinKey(false),/PIN key unavailable/);
-    assert.equal(c.previewAppProperties().changes,3);
-    assert.equal(JSON.stringify([users,rows,[...p]]),before);
-    assert.throws(()=>c.cleanupAppProperties(),/Copy/);
-    c.migrateAppProperties();
-    assert.equal(c.migrateAppProperties().changes,0);
-    assert.equal(c.setupAppColumns(),"DONE");
-    assert.equal(users[0].filter(h=>h==="Milestone Levels").length,1);
-    assert.equal(rows[0].filter(h=>h==="Chit Metadata").length,1);
-    assert.equal(overview.getLastColumn(),4);
-    assert.equal(b.pinKey(true),"secret");
-    p.set(level,"501");
-    assert.throws(()=>c.cleanupAppProperties(),/Conflicts/);
-    p.set(level,"500");
-    p.set("milestone_level_orphan@example.test_team_gold","5");
-    assert.equal(c.cleanupAppProperties().unmatched,1);
-    assert(p.has("milestone_level_orphan@example.test_team_gold"));
-    assert(!p.has(level)&&!p.has("PIN_PEPPER_V2")&&!p.has("nonauc_chit_meta"));
+    p.set("PIN_PEPPER","secret");
+    p.set("PIN_KEY_CHECK",c.computeSha256Hex("secret"));
+    users[0].push("Milestone Levels");
+    users[1][users[0].length-1]=enc(JSON.stringify({personal_gold:500}));
+    rows[0].push("Chit Metadata");
+    rows[1].push(enc(JSON.stringify({commissionPercentage:4})));
     assert.equal(b.pinKey(true),"secret");
     assert.equal(b.userMilestones("user@example.test").personal_gold,500);
     assert.equal(b.getNonAuctionMetaMap().A.commissionPercentage,4);
@@ -607,14 +588,10 @@ run("profit notices group recipients, survive reordering and block retries after
     const finance={getId:()=>"finance",getSheetByName:n=>n==="NonAuctionChits"?nonAuction:sheet};
     c.SpreadsheetApp.getActiveSpreadsheet=()=>finance;
     b.getSpreadsheet=()=>finance;
-    vm.runInContext(read("MigrateAppProperties.gs"),c);
-    assert.throws(()=>b.sendChitProfitMail(true),/setupAppColumns/);
-    const before=JSON.stringify(rows.slice(1));
-    assert.equal(c.setupAppColumns(),"DONE");
-    assert.equal(c.setupAppColumns(),"DONE");
-    assert.equal(rows[0].length,24);
-    assert.equal(JSON.stringify(rows.slice(1)),before);
+    assert.throws(()=>b.sendChitProfitMail(true),/Profit Mail State/);
     assert.equal(sent.length,0);
+    rows[0].push("Profit Mail State");
+    for (const row of rows.slice(1)) row.push("");
     b.sendChitProfitMail(true,new Set(["a@test.example"]));
     assert.equal(sent.length,1);
     const tab=b.readDecryptedFinTab("ChitOverview",null,true);
@@ -624,26 +601,8 @@ run("profit notices group recipients, survive reordering and block retries after
     b.sendChitProfitMail(true);
     assert.deepEqual(sent,["a@test.example","c@test.example"]);
     assert.equal(JSON.parse(dec(rows[1][23])).status,"review");
-    const recorded=rows[3][23];
-    c.setupAppColumns();
-    assert.equal(rows[3][23],recorded);
     assert.equal(JSON.parse(dec(rows[3][23])).status,"sent");
-    const logs=[];
-    c.console={log:msg=>logs.push(msg)};
-    const book={getId:()=>"finance",getSheetByName:n=>n==="Parties"?fakeSheet([["Party Id"]]):sheet};
-    sheet.getSheetId=()=>5;
-    c.SpreadsheetApp.getActiveSpreadsheet=()=>book;
-    b.getSpreadsheet=()=>book;
-    rows.push(["D","Fourth",2500,...Array(20).fill(100),""]);
-    const migration=read("MigrateAppProperties.gs");
-    vm.runInContext(migration,c);
-    assert.equal(c.reviewPreviousProfitMail(),1);
-    assert.equal(rows[4][23],"");
-    const code=logs[0].split(" ").pop();
-    vm.runInContext(migration.replace("const alreadySent = [];","const alreadySent = ["+JSON.stringify(code)+"];"),c);
-    c.reviewPreviousProfitMail();
-    assert.equal(JSON.parse(dec(rows[4][23])).source,"confirmed history");
-    assert.throws(()=>c.reviewPreviousProfitMail(),/Review the current rows/);
+    rows.push(["D","Fourth",2500,...Array(20).fill(100),enc(JSON.stringify({status:"sent"}))]);
     b.sendChitProfitMail(true);
     assert.equal(sent.length,2);
 });
@@ -679,35 +638,21 @@ run("replayed task assignments and repeated closures do not repeat notifications
     assert.equal(taskRows.length,after[0]+1);
 });
 
-run("hidden Finance cleanup requires confirmation, clean audit and backup", () => {
-    const {context:c}=makeServer();
-    vm.runInContext(read("RenameCoreVaultKey.gs"),c);
-    const tabs=["App Details","Parties","MonthlyLedger","ChitOverview","NonAuctionChits","Visible","Archive"]
-        .map((name,i)=>({getName:()=>name,getSheetId:()=>i,isSheetHidden:()=>name!=="Visible"}));
-    const removed=[];
-    let status="REVIEW",backup=null;
-    const book={getSheets:()=>tabs,getSheetByName:name=>tabs.find(s=>s.getName()===name),
-        getId:()=>"finance",getName:()=>"Finance",copy:()=>backup,deleteSheet:s=>removed.push(s.getName())};
-    const logs=[];
-    c.console={log:line=>logs.push(line)};
-    c.SpreadsheetApp={getActiveSpreadsheet:()=>book};
-    c.backendServices.getSpreadsheet=()=>book;
-    c.verifyDataEncryption=()=>({status});
-    assert.equal(c.deleteHiddenFinanceSheets(),0);
-    const confirmation=logs.find(line=>line.startsWith('const confirmation = "DELETE-'));
-    assert(confirmation && logs.includes("1. Archive"));
-    vm.runInContext(read("RenameCoreVaultKey.gs").replace('const confirmation = "";',confirmation),c);
-    const archive=tabs.pop();
-    tabs.push({...archive,getName:()=>"Other"});
-    assert.equal(c.deleteHiddenFinanceSheets(),0);
-    tabs[tabs.length-1]=archive;
-    assert.throws(()=>c.deleteHiddenFinanceSheets(),/migration/);
-    status="PASS";
-    assert.throws(()=>c.deleteHiddenFinanceSheets(),/backup/);
-    assert.deepEqual(removed,[]);
-    backup={...book,getId:()=>"copy"};
-    assert.equal(c.deleteHiddenFinanceSheets(),1);
-    assert.deepEqual(removed,["Archive"]);
+run("state writes stop on an unexpected identity, formula or changed value", () => {
+    const {context:c}=makeServer(), b=c.backendServices;
+    const header="Profit Mail State", data=[["ID",header],["A",""]];
+    b.encryptValue=v=>v;
+    let id="B",value="",formula="";
+    const sheet={getRange:(row,col)=>({getValue:()=>col===1?id:value,getFormula:()=>formula,setValue:v=>{value=v;}})};
+    const save=()=>b.writeState(sheet,data,1,header,{status:"sent"});
+    assert.throws(save,/Row changed/);
+    id="A";formula="=1";
+    assert.throws(save,/formula/);
+    formula="";value="reserved";
+    assert.throws(save,/State changed/);
+    assert.equal(value,"reserved");
+    value="";save();
+    assert.equal(JSON.parse(value).status,"sent");
 });
 
 run("encryption audit checks all marked cells and properties without writing", () => {
@@ -741,10 +686,6 @@ run("encryption audit checks all marked cells and properties without writing", (
     properties.set("nonauc_chit_meta","ENC_previous");
     tables["Plan My Day"].rows[1][1]="ENC_GCM:bad";
     properties.set("DATA_CURSOR_tasks","unfinished");
-    vm.runInContext(read("RenameCoreVaultKey.gs"),c);
-    properties.set("encryptKey","old");
-    assert.throws(()=>c.cleanupMigrationProperties(),/Review encryption/);
-    assert(properties.has("encryptKey"));
     const blocked=c.verifyDataEncryption();
     assert.equal(blocked.status,"REVIEW");
     assert.equal(blocked.unfinishedGroups.join(","),"tasks");
@@ -756,28 +697,8 @@ run("encryption audit checks all marked cells and properties without writing", (
     tables["Plan My Day"].rows[1][1]="";
     properties.delete("DATA_CURSOR_tasks");
     properties.delete("nonauc_chit_meta");
-    properties.set("unrelated","keep");
-    c.cleanupMigrationProperties();
-    assert(!properties.has("encryptKey"));
-    assert.equal(properties.get("unrelated"),"keep");
+    assert.equal(c.verifyDataEncryption().status,"PASS");
     assert(properties.has("DATA_ENCRYPTION_KEY") && properties.has("DATA_KEY_CHECK"));
-    const rows=tables["App Details"].rows;
-    const url=sheetEncode("test-vault");
-    rows[1]=[sheetEncode("appDataAndOtherContributionsSpreadsheetUrl"),url,"description"];
-    tables["App Details"].getRange=(r,col)=>({
-        getFormula:()=>"",getValue:()=>rows[r-1][col-1],setValue:v=>rows[r-1][col-1]=v
-    });
-    c.SpreadsheetApp={getActiveSpreadsheet:()=>book,flush(){},openByUrl:u=>{
-        assert.equal(u,"test-vault");
-        return {...book,getId:()=>"vault"};
-    }};
-    c.renameCoreVaultKey();
-    const saved=rows[1][0];
-    assert.equal(sheetDecode(saved),"coreVaultSpreadsheetUrl");
-    c.renameCoreVaultKey();
-    assert.deepEqual(rows[1],[saved,url,"description"]);
-    rows.push(["coreVaultSpreadsheetUrl","duplicate"]);
-    assert.throws(()=>c.renameCoreVaultKey(),/exactly one/);
     assert.throws(()=>sheetDecode("ENC_old"),/Unconverted/);
     assert.throws(()=>sheetEncode("ENC_old"),/Unconverted/);
     properties.delete("DATA_ENCRYPTION_KEY");
@@ -4135,7 +4056,8 @@ const runCases = `
                 const brand = portal.querySelector(".brand-logo-container").getBoundingClientRect();
                 const title = portal.getElementById("navbar-brand-title").getBoundingClientRect();
                 const login = lastLogin.getBoundingClientRect();
-                const aligned = lines.length >= 1 && lines.every(line =>
+                const aligned = header.left >= 7 && header.top >= 7 && header.right <= portal.documentElement.clientWidth-7 &&
+                    parseFloat(portal.defaultView.getComputedStyle(portal.querySelector("main")).paddingLeft)>=8 && lines.length >= 1 && lines.every(line =>
                     line.right <= lastLogin.getBoundingClientRect().right + 1 && line.bottom <= header.bottom + 1) &&
                     login.top - title.bottom >= -1 && login.top - title.bottom <= 5 && Math.abs(login.left - title.left) < 2 &&
                     print.width > 0 && print.left >= brand.right - 1 && account.left > print.right &&

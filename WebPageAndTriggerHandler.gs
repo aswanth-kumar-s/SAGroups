@@ -2170,25 +2170,6 @@ backendServices.getRemovedDataApps = function getRemovedDataApps(previous, next)
 };
 
 /**
-* Returns active Administrator email addresses for private admin-only lifecycle notifications.
-*/
-backendServices.getActiveAdminEmails = function getActiveAdminEmails() {
-  try {
-    const allUsers = backendServices.getAllUsersSheetData();
-    if (!allUsers || allUsers.length <= 1) return [];
-    const cols = getUsersColumnIndices((allUsers[0] || []).map((h) => String(h || "").trim().toLowerCase()));
-    return [...new Set(
-      allUsers.slice(1)
-        .filter((r) => String(r[cols.statusCol] || "").trim().toLowerCase() === "active" && String(r[cols.roleCol] || "").trim().toLowerCase() === "admin")
-        .map((r) => extractCleanEmail(r[cols.emailCol] !== undefined ? r[cols.emailCol] : r[1]))
-        .filter(Boolean)
-    )];
-  } catch (e) {
-    return [];
-  }
-};
-
-/**
 * Returns the Users directory sheet from the operational workbook.
 */
 backendServices.getUsersSheet = function getUsersSheet() {
@@ -6212,7 +6193,7 @@ backendServices.writeState = function writeState(sheet,data,row,name,state) {
   const identityCol = name === "Milestone Levels" ? getUsersColumnIndices(data[0]).emailCol : 0;
   const identity = sheet.getRange(row+1,identityCol+1);
   if (identity.getValue && identity.getValue() !== data[row][identityCol]) throw new Error("Row changed. Reload before saving.");
-  if (col === data[0].length) throw new Error("Missing " + name + ". Run setupAppColumns.");
+  if (col === data[0].length) throw new Error("Missing " + name + ". Verify the sheet headers.");
   const cell = sheet.getRange(row+1,col+1);
   if ((cell.getFormula && cell.getFormula()) || (cell.getValue && (cell.getValue() || "") !== (data[row][col] || "")))
     throw new Error("State changed or contains a formula. Reload first.");
@@ -6338,7 +6319,7 @@ backendServices.persistFinRows = function persistFinRows(tabName,plainRows,name,
   if (name) {
     const data = sheet.getDataRange().getValues();
     const col = backendServices.stateColumn(data[0],name);
-    if (patch && col === data[0].length) throw new Error("Run setupAppColumns before editing non-auction records.");
+    if (patch && col === data[0].length) throw new Error("Missing Chit Metadata. Check the NonAuctionChits header.");
     if (col < data[0].length) {
       if (col < data[0].length-1) throw new Error(name + " must be last.");
       const saved = new Map();

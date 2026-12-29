@@ -8061,7 +8061,7 @@
           html[data-theme]::-webkit-scrollbar { width: 0; height: 0; }
           body:has(> .navbar #header-last-login:not([hidden])) {
             --portal-header-height: 82px;
-            padding-top: var(--portal-header-height) !important;
+            padding-top: var(--header-end) !important;
           }
           #header-last-login { font-size: 11.5px !important; }
           .navbar .brand-logo-container { max-width: none; }
@@ -8092,7 +8092,7 @@
         body:has(> .portal-session-banner:not([hidden])) {
           /* Let the banner stick to the document scrollport instead of the padded body. */
           overflow: clip visible !important;
-          padding-top: var(--portal-header-height) !important;
+          padding-top: var(--header-end) !important;
         }
         .portal-session-banner:not([hidden]) {
           position: sticky;
@@ -8962,6 +8962,46 @@
           :root[data-theme] body .auth-card {
             padding-inline: 12px !important;
           }
+        }
+      }
+      @media screen {
+        html[data-theme] body {
+          --page-gap: clamp(8px, 1.2vw, 16px);
+          --page-top: max(var(--page-gap), env(safe-area-inset-top, 0px));
+          --page-side: max(var(--page-gap), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+          --page-bottom: max(var(--page-gap), env(safe-area-inset-bottom, 0px));
+          --header-end: calc(var(--page-top) + var(--portal-header-height));
+          margin: 0;
+          padding-top: var(--header-end) !important;
+          padding-bottom: calc(72px + var(--page-bottom)) !important;
+        }
+        html[data-theme] body.auth-mode { padding-bottom: var(--page-bottom) !important; }
+        html[data-theme] body > header.navbar {
+          inset: var(--page-top) var(--page-side) auto !important;
+          width: auto !important;
+          border-radius: 14px !important;
+          box-sizing: border-box;
+        }
+        body > main {
+          box-sizing: border-box;
+          padding: var(--page-gap) var(--page-side) 0 !important;
+        }
+        @media (max-width: 480px) {
+          html[data-theme] body.auth-mode > main .auth-page-wrapper {
+            padding-inline: 4px !important;
+          }
+        }
+        body.auth-mode > main #tableContainer {
+          min-height: calc(100dvh - var(--header-end) - var(--page-gap) - var(--page-bottom)) !important;
+        }
+        body > .portal-session-banner:not([hidden]) {
+          top: var(--header-end);
+          inline-size: auto;
+          margin-inline: var(--page-side) !important;
+        }
+        html[data-theme] body > nav.footer {
+          bottom: var(--page-bottom) !important;
+          max-width: calc(100% - 2 * var(--page-side)) !important;
         }
       }
     </style>
@@ -10934,10 +10974,6 @@
           return raw.split(",").map(s => s.trim()).filter(Boolean).map((name, idx) => attachTabId({ name, price: 0, free: true, tabId: "" }, idx));
       }
 
-      // Returns configured Accessible Tabs from APP_CONFIG.appsList (no hardcoded fallback).
-      function getConfiguredAppsList() {
-          return getConfiguredAppsMeta().map(a => a.name);
-      }
 
       // Returns configured free app names for Sign Up auto-selection.
       function getFreePortalModules() {
@@ -13249,52 +13285,6 @@
           } catch (e) {}
       }
 
-      let modalLoadingTimeout = null;
-      // Overlays the active modal with a loading spinner and status message.
-      function showModalLoading(initialText = "Saving changes...") {
-          const modalContent = document.querySelector("#modal .modal-content");
-          if (!modalContent) return;
-          modalContent.classList.add("loading");
-
-          let spinner = modalContent.querySelector(".modal-moon-spinner");
-          if (!spinner) {
-              spinner = document.createElement("div");
-              spinner.className = "section-spinner modal-moon-spinner";
-              spinner.setAttribute("aria-hidden", "true");
-              modalContent.appendChild(spinner);
-          }
-          spinner.style.display = "inline-block";
-
-          let loaderText = modalContent.querySelector(".modal-loading-text");
-          if (!loaderText) {
-              loaderText = document.createElement("div");
-              loaderText.className = "modal-loading-text";
-              modalContent.appendChild(loaderText);
-          }
-          loaderText.textContent = initialText;
-          loaderText.style.display = "block";
-
-          if (modalLoadingTimeout) clearTimeout(modalLoadingTimeout);
-          modalLoadingTimeout = setTimeout(() => {
-              if (modalContent.classList.contains("loading") && loaderText) {
-                  loaderText.textContent = "Still processing, please wait a moment...";
-              }
-          }, 3500);
-      }
-
-      // Hides the modal loading overlay once an async action finishes.
-      function hideModalLoading() {
-          const modalContent = document.querySelector("#modal .modal-content");
-          if (modalContent) {
-              modalContent.classList.remove("loading");
-              const spinner = modalContent.querySelector(".modal-moon-spinner");
-              if (spinner) spinner.style.display = "none";
-              const loaderText = modalContent.querySelector(".modal-loading-text");
-              if (loaderText) loaderText.style.display = "none";
-          }
-          if (modalLoadingTimeout) clearTimeout(modalLoadingTimeout);
-      }
-
       (function initGlobalLoadingTextObserver() {
           let bodyTimer = null;
           const obs = new MutationObserver(() => {
@@ -14032,17 +14022,11 @@
       function toggleEventDropdown(e) { return ceremonialToWhomDropdown.toggle(e); }
       // Filters ceremonial recipient suggestions by the typed query.
       function filterEventToWhom(query = "") { return ceremonialToWhomDropdown.filter(query); }
-      // Renders the list of ceremonial recipient options in the dropdown.
-      function renderEventDropdown(list) { return ceremonialToWhomDropdown.render(list); }
-      // Applies the chosen ceremonial recipient name to the form input.
-      function selectEventToWhom(name) { return ceremonialToWhomDropdown.select(name); }
 
       // Fetches saved finance contact names and metadata for autocomplete.
       function fetchFinanceContactSuggestions(callback, force = false) { return financeContactDropdown.fetchOptions(callback, force); }
       // Filters finance contact suggestions by the typed query.
       function filterFinanceNameSuggestions(query = "") { return financeContactDropdown.filter(query); }
-      // Renders the finance contact suggestion dropdown list.
-      function renderFinanceNameDropdown(list) { return financeContactDropdown.render(list); }
       // Applies the selected finance contact and prefills address, phone, and email.
       function selectFinanceName(name) { return financeContactDropdown.select(name); }
       // Displays all available finance contact suggestions.
@@ -14058,10 +14042,6 @@
       function toggleEventNameDropdown(e) { return ceremonyNameDropdown.toggle(e); }
       // Filters ceremony name suggestions by the typed query.
       function filterEventNames(query = "") { return ceremonyNameDropdown.filter(query); }
-      // Renders the ceremony name suggestion list.
-      function renderEventNameDropdown(list) { return ceremonyNameDropdown.render(list); }
-      // Applies the chosen ceremony name to the form input.
-      function selectEventName(name) { return ceremonyNameDropdown.select(name); }
     </script>
     <script>
       document.addEventListener("focusin", function (e) {
@@ -17198,22 +17178,6 @@
 
       }
 
-      // Expands or collapses the admin Manual Trigger Controls panel on the Home view.
-      function toggleManualTriggersSection() {
-          const wrap = document.getElementById("manualTriggersWrapper");
-          const txt = document.getElementById("manual-triggers-toggle-text");
-          const icon = document.getElementById("manual-triggers-toggle-icon");
-          if (!wrap) return;
-          if (wrap.style.display === "none" || !wrap.style.display) {
-              wrap.style.display = "block";
-              if (txt) txt.textContent = "Hide";
-              if (icon) icon.style.transform = "rotate(180deg)";
-          } else {
-              wrap.style.display = "none";
-              if (txt) txt.textContent = "Show";
-              if (icon) icon.style.transform = "rotate(0deg)";
-          }
-      }
 
       // Executes a server-side manual trigger endpoint with confirmation, loading state, and error handling.
       function triggerManualAction(serverFn, confirmMsg, defaultSuccessMsg, errorPrefix, onDone) {
@@ -26967,26 +26931,6 @@
           showCustomAlert("Notice", String(msg));
       };
 
-      // Opens confirmation and approves a pending user account directly from the UI.
-      function directApproveUser(userEmail) {
-          if (!userEmail) return;
-          window.targetApproveUserEmail = userEmail;
-          const targetEl = document.getElementById("approve-user-target-email");
-          if (targetEl) targetEl.textContent = userEmail;
-          openPopup("approveuser", "Approve User", "Yes, Approve", () => {
-              closePopup();
-              document.body.classList.add("loading");
-              google.script.run.withSuccessHandler((res) => {
-                  document.body.classList.remove("loading");
-                  showToast(res);
-                  clearClientCache();
-                  showUsers(true);
-              }).withFailureHandler((err) => {
-                  document.body.classList.remove("loading");
-                  showToast("Error approving user: " + (err.message || err));
-              }).approveUserDirect(userEmail, getAuthToken());
-          });
-      }
 
       // Opens confirmation and rejects a pending user account directly from the UI.
       function directRejectUser(userEmail, isAccessRequest = false) {
