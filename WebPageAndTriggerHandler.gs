@@ -2684,18 +2684,9 @@ backendServices.sendRegistrationWelcome = function sendRegistrationWelcome(statu
 */
 backendServices.pinKey = function(required) {
   const props = PropertiesService.getScriptProperties();
-  let key = props.getProperty("PIN_PEPPER");
-  let check = props.getProperty("PIN_KEY_CHECK");
-  if (!key || !check) {
-    const previousKey = props.getProperty("PIN_PEPPER_V2");
-    const previousCheck = props.getProperty("PIN_KEY_CHECK_V2");
-    if ((key && previousKey && key !== previousKey) || (check && previousCheck && check !== previousCheck)) {
-      throw new Error("Conflicting PIN settings. Verify the original backup.");
-    }
-    key = key || previousKey;
-    check = check || previousCheck;
-  }
-  if (!key && !check && !required) return "";
+  const key = props.getProperty("PIN_PEPPER");
+  const check = props.getProperty("PIN_KEY_CHECK");
+  if (!key && !check && !required && !props.getProperty("DATA_KEY_CHECK")) return "";
   if (!key || !check || computeSha256Hex(key) !== check) throw new Error("PIN key unavailable. Restore the original Script Properties.");
   return key;
 };
@@ -6190,12 +6181,7 @@ backendServices.writeState = function writeState(sheet,data,row,name,state) {
   const identityCol = name === "Milestone Levels" ? getUsersColumnIndices(data[0]).emailCol : 0;
   const identity = sheet.getRange(row+1,identityCol+1);
   if (identity.getValue && identity.getValue() !== data[row][identityCol]) throw new Error("Row changed. Reload before saving.");
-  if (col === data[0].length) {
-    if (sheet.getLastColumn() !== col) throw new Error("Sheet columns changed. Reload first.");
-    if (sheet.getMaxColumns && sheet.getMaxColumns() <= col) sheet.insertColumnAfter(col);
-    sheet.getRange(1,col+1).setValue(name);
-    data[0][col] = name;
-  }
+  if (col === data[0].length) throw new Error("Missing " + name + ". Run setupAppColumns.");
   const cell = sheet.getRange(row+1,col+1);
   if ((cell.getFormula && cell.getFormula()) || (cell.getValue && (cell.getValue() || "") !== (data[row][col] || "")))
     throw new Error("State changed or contains a formula. Reload first.");
@@ -6306,7 +6292,8 @@ backendServices.persistFinRows = function persistFinRows(tabName,plainRows,name,
   if (name) {
     const data = sheet.getDataRange().getValues();
     const col = backendServices.stateColumn(data[0],name);
-    if (col < data[0].length || patch) {
+    if (patch && col === data[0].length) throw new Error("Run setupAppColumns before editing non-auction records.");
+    if (col < data[0].length) {
       if (col < data[0].length-1) throw new Error(name + " must be last.");
       const saved = new Map();
       for (const row of data.slice(1)) {
@@ -6317,8 +6304,7 @@ backendServices.persistFinRows = function persistFinRows(tabName,plainRows,name,
       }
       if (patch) {
         const prior = patch.oldId || patch.id;
-        const original = saved.has(prior) ? backendServices.readState(saved.get(prior)) :
-          backendServices.readState(PropertiesService.getScriptProperties().getProperty("nonauc_chit_meta"))[prior];
+        const original = backendServices.readState(saved.get(prior));
         if (plainRows.filter(r=>r[0]===patch.id).length!==1 || (prior!==patch.id && saved.has(patch.id)))
           throw new Error("Check non-auction ID before updating.");
         saved.set(patch.id,backendServices.encryptValue(JSON.stringify({...original,...patch.fields})));
@@ -6666,7 +6652,7 @@ backendServices.buildChitOverviewMatrix = function buildChitOverviewMatrix() {
 * Executes buildNonAuctionMatrix_.
 */
 backendServices.getNonAuctionMetaMap = function getNonAuctionMetaMap() {
-  const map = backendServices.readState(PropertiesService.getScriptProperties().getProperty("nonauc_chit_meta"));
+  const map = Object.create(null);
   const sheet = backendServices.readDecryptedFinTab(FIN_TABS.NON_AUCTION).sheet;
   if (!sheet) return map;
   const data = sheet.getDataRange().getValues();

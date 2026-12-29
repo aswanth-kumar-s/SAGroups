@@ -1861,7 +1861,7 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
   const data = tab.sheet.getDataRange().getValues();
   const header = "Profit Mail State";
   const stateCol = backendServices.stateColumn(data[0],header);
-  if (stateCol !== data[0].length-1) throw new Error("Run setupProfitMailColumn. Profit Mail State must be last.");
+  if (stateCol !== data[0].length-1) throw new Error("Run setupAppColumns. Profit Mail State must be last.");
   const byId = new Map();
   data.slice(1).forEach((row,i) => {
     const id = backendServices.decryptValue(row[0]);
@@ -2971,13 +2971,6 @@ backendServices.userMilestones = function userMilestones(email, update) {
   const header = "Milestone Levels";
   const col = backendServices.stateColumn(data[0], header);
   const levels = backendServices.readState(data[row][col]);
-  const props = PropertiesService.getScriptProperties();
-  for (const key of ["personal_principal","team_principal","personal_gold","team_gold"]) {
-    if (!(key in levels)) {
-      const value = props.getProperty("milestone_level_" + email + "_" + key);
-      if (value !== null && value !== undefined && Number.isFinite(Number(value))) levels[key] = Number(value);
-    }
-  }
   if (update && update(levels)) {
     backendServices.writeState(sheet,data,row,header,levels);
     if (typeof SpreadsheetApp !== "undefined" && SpreadsheetApp.flush) SpreadsheetApp.flush();

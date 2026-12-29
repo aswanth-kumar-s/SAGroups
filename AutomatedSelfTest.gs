@@ -26,6 +26,8 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
   const origGetDefaultCal = typeof CalendarApp !== "undefined" ? CalendarApp.getDefaultCalendar : null;
   const dummyCacheStore = {};
   const dummyPropsStore = {
+    PIN_PEPPER: "qa-only-pin-secret",
+    PIN_KEY_CHECK: computeSha256Hex("qa-only-pin-secret"),
     DATA_ENCRYPTION_KEY: "a".repeat(64),
     DATA_KEY_CHECK: computeSha256Hex("a".repeat(64)),
     APP_HMAC_SECRET: "qa-dummy-hmac-secret-0123456789abcdef0123456789abcdef"
@@ -94,7 +96,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     usersSheet.appendRow([
       "Name", "Email", "Status", "Role", "Current Access", "Requested Modules",
       "Bill Balance", "Internal Employee", "Last Login", "DOB", "PIN Changed Date",
-      "Managers", "UUID", "PIN", "Old PINs", "Failed Login Attempts"
+      "Managers", "UUID", "PIN", "Old PINs", "Failed Login Attempts", "Milestone Levels"
     ]);
     const mgrUuid = "qa-mgr-uuid-0001";
     const usrUuid = "qa-usr-uuid-0002";

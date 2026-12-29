@@ -13,29 +13,41 @@ function migrateAppProperties() {
   return backendServices.transferAppProperties("copy");
 }
 
-function setupProfitMailColumn() {
+function setupAppColumns() {
   const book = SpreadsheetApp.getActiveSpreadsheet();
-  if (!book || book.getId() !== backendServices.getSpreadsheet().getId() || !book.getSheetByName("App Details"))
-    throw new Error("Run from the Finance editor.");
+  const b = backendServices;
+  if (!book || book.getId() !== b.getSpreadsheet().getId() || !book.getSheetByName("App Details"))
+    throw new Error("Run from the bound Finance editor.");
   return withScriptLock(() => {
-    const sheet = book.getSheetByName(FIN_TABS.CHIT);
-    if (!sheet || sheet.getLastColumn() < 3) throw new Error("Check the ChitOverview header first.");
-    const name = "Profit Mail State";
-    const width = sheet.getLastColumn();
-    const headers = sheet.getRange(1,1,1,width).getValues()[0];
-    const col = backendServices.stateColumn(headers,name);
-    if (col < width-1 || headers.some(h=>h!==name && String(h).trim().toLowerCase()===name.toLowerCase()))
-      throw new Error("Review the existing Profit Mail State header. It must be last.");
-    if (col === width) {
-      if (sheet.getMaxColumns && sheet.getMaxColumns() === width) sheet.insertColumnAfter(width);
-      const cell = sheet.getRange(1,width+1);
-      if (sheet.getLastColumn() !== width || (cell.getFormula && cell.getFormula())) throw new Error("Columns changed. Review first.");
-      cell.setValue(name);
-      SpreadsheetApp.flush();
+    const targets = [
+      [b.getUsersSheet(),"Milestone Levels",false],
+      [book.getSheetByName(FIN_TABS.NON_AUCTION),"Chit Metadata",true],
+      [book.getSheetByName(FIN_TABS.CHIT),"Profit Mail State",true]
+    ].map(([sheet,name,last]) => {
+      if (!sheet || sheet.getLastColumn() < 3) throw new Error("Missing sheet or header for " + name);
+      const width = sheet.getLastColumn();
+      const headers = sheet.getRange(1,1,1,width).getValues()[0];
+      const col = b.stateColumn(headers,name);
+      if ((last && col < width-1) || headers.some(h=>h!==name && String(h).trim().toLowerCase()===name.toLowerCase()))
+        throw new Error("Check column position or spelling for " + name);
+      if (name==="Chit Metadata" && b.nonAucCols([],headers).id!==0) throw new Error("Check Non Auction Id header.");
+      if (name==="Milestone Levels" && !headers.some(h=>/^(email|email id|email address|user email|e mail|mail)$/i.test(String(h).trim())))
+        throw new Error("Check Users email header.");
+      return {sheet,name,width,col};
+    });
+    for (const {sheet,name,width,col} of targets) {
+      if (col === width) {
+        if (sheet.getMaxColumns && sheet.getMaxColumns() === width) sheet.insertColumnAfter(width);
+        const cell = sheet.getRange(1,width+1);
+        if (sheet.getLastColumn() !== width || (cell.getFormula && cell.getFormula())) throw new Error("Columns changed. Review first.");
+        cell.setValue(name);
+        SpreadsheetApp.flush();
+      }
+      if (sheet.getRange(1,1,1,col+1).getValues()[0][col] !== name) throw new Error("Check " + name);
+      console.log(name + " verified in column " + (col+1));
     }
-    if (sheet.getRange(1,1,1,col+1).getValues()[0][col] !== name) throw new Error("Check ChitOverview.");
-    console.log("Profit Mail State verified in column " + (col+1) + ". No mail sent.");
-    return col+1;
+    console.log("DONE - all three columns verified. No records changed or mail sent.");
+    return "DONE";
   });
 }
 
@@ -121,6 +133,8 @@ backendServices.transferAppProperties = function transferAppProperties(mode) {
     if (report.conflicts) throw new Error("Conflicts found. No changes made.");
     if (mode==="cleanup" && report.changes) throw new Error("Copy and verify the missing settings first.");
     if (mode==="copy") {
+      setupAppColumns();
+      for (const table of [u,n]) table.values[0] = table.sheet.getRange(1,1,1,table.sheet.getLastColumn()).getValues()[0];
       if (needPin) props.setProperties({PIN_PEPPER:pin,PIN_KEY_CHECK:check});
       for (const {table,i,state} of changes) b.writeState(table.sheet,table.values,i,table.header,state);
       SpreadsheetApp.flush();
@@ -163,7 +177,7 @@ backendServices.checkProfitHistory = function checkProfitHistory(alreadySent) {
     const data = sheet.getDataRange().getValues();
     const name = "Profit Mail State";
     const col = backendServices.stateColumn(data[0],name);
-    if (col < data[0].length-1 || (alreadySent.length && col === data[0].length)) throw new Error("Run setupProfitMailColumn first.");
+    if (col < data[0].length-1 || (alreadySent.length && col === data[0].length)) throw new Error("Run setupAppColumns first.");
     const candidates = new Map();
     for (let i=1; i<data.length; i++) {
       const row = data[i], terms = row.slice(3,Math.min(23,col));

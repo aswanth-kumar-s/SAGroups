@@ -543,7 +543,8 @@ run("copy and verify PIN aliases, milestones and metadata before optional cleanu
     users.push(["Test",enc("user@example.test")]);
     const rows=[["Non Auction Id","Organiser","Chit Value","Term 1"],[enc("A"),enc("One"),enc("1000"),enc("25")]];
     const sheet=fakeSheet(rows);
-    const book={getId:()=>"finance",getSheetByName:()=>sheet};
+    const overview=fakeSheet([["Party Id","Sheet Name","Chit Value"]]);
+    const book={getId:()=>"finance",getSheetByName:n=>n==="ChitOverview"?overview:sheet};
     c.SpreadsheetApp={getActiveSpreadsheet:()=>book,flush(){}};
     b.getSpreadsheet=()=>book;
     vm.runInContext(read("MigrateAppProperties.gs"),c);
@@ -552,11 +553,16 @@ run("copy and verify PIN aliases, milestones and metadata before optional cleanu
     const level="milestone_level_user@example.test_personal_gold";
     p.set(level,"500");
     const before=JSON.stringify([users,rows,[...p]]);
+    assert.throws(()=>b.pinKey(false),/PIN key unavailable/);
     assert.equal(c.previewAppProperties().changes,3);
     assert.equal(JSON.stringify([users,rows,[...p]]),before);
     assert.throws(()=>c.cleanupAppProperties(),/Copy/);
     c.migrateAppProperties();
     assert.equal(c.migrateAppProperties().changes,0);
+    assert.equal(c.setupAppColumns(),"DONE");
+    assert.equal(users[0].filter(h=>h==="Milestone Levels").length,1);
+    assert.equal(rows[0].filter(h=>h==="Chit Metadata").length,1);
+    assert.equal(overview.getLastColumn(),4);
     assert.equal(b.pinKey(true),"secret");
     p.set(level,"501");
     assert.throws(()=>c.cleanupAppProperties(),/Conflicts/);
@@ -594,14 +600,15 @@ run("profit notices group recipients, survive reordering and block retries after
             for (const r of chitRows) [r[1],2500,0,true,"","",r[0]==="C"?"c@test.example":"a@test.example",...r.slice(3),2000,0,500].forEach((v,i)=>values[i].push(v));
             return {values,chitRows};
         }});
-    const finance={getId:()=>"finance",getSheetByName:()=>sheet};
+    const nonAuction=fakeSheet([["Non Auction Id","Organiser","Chit Value"]]);
+    const finance={getId:()=>"finance",getSheetByName:n=>n==="NonAuctionChits"?nonAuction:sheet};
     c.SpreadsheetApp.getActiveSpreadsheet=()=>finance;
     b.getSpreadsheet=()=>finance;
     vm.runInContext(read("MigrateAppProperties.gs"),c);
-    assert.throws(()=>b.sendChitProfitMail(true),/setupProfitMailColumn/);
+    assert.throws(()=>b.sendChitProfitMail(true),/setupAppColumns/);
     const before=JSON.stringify(rows.slice(1));
-    assert.equal(c.setupProfitMailColumn(),24);
-    assert.equal(c.setupProfitMailColumn(),24);
+    assert.equal(c.setupAppColumns(),"DONE");
+    assert.equal(c.setupAppColumns(),"DONE");
     assert.equal(rows[0].length,24);
     assert.equal(JSON.stringify(rows.slice(1)),before);
     assert.equal(sent.length,0);
@@ -615,7 +622,7 @@ run("profit notices group recipients, survive reordering and block retries after
     assert.deepEqual(sent,["a@test.example","c@test.example"]);
     assert.equal(JSON.parse(dec(rows[1][23])).status,"review");
     const recorded=rows[3][23];
-    c.setupProfitMailColumn();
+    c.setupAppColumns();
     assert.equal(rows[3][23],recorded);
     assert.equal(JSON.parse(dec(rows[3][23])).status,"sent");
     const logs=[];
@@ -1451,6 +1458,12 @@ run("a new sign-in replaces only the previous session for the same account", () 
     assert.notEqual(cache.get("summary_cache_epoch"), "old");
     assert(context.isCurrentLoginSession(other));
     assert.equal(context.isCurrentLoginSession(current), false);
+    const key=context.backendServices.getCurrentSessionIdentity(other).sessionKey;
+    context.PropertiesService.getScriptProperties().deleteProperty(key);
+    assert.equal(context.isCurrentLoginSession(other),false);
+    const replacement=context.backendServices.createAuthSession("other@example.test","User","Other");
+    assert(context.isCurrentLoginSession(replacement));
+    assert.equal(context.isCurrentLoginSession(other),false);
 });
 
 run("current-month calculation respects user, manager, and admin scope and omits closed records", () => {
@@ -3365,6 +3378,7 @@ run("Security, birthday/milestone banners, manager-user isolation & unified logi
     };
     const enc = v => context.backendServices.encryptValue(String(v));
     goldRows.push([enc("g-ms-1"), todayIso, "Buy", "userb@example.invalid", "24K", 2, 15000, "Milestone test"]);
+    users[0].push("Milestone Levels");
     const msRes = JSON.parse(context.checkLoginMilestones(tokUserB));
     assert(Array.isArray(msRes.milestones));
     const goldMs = msRes.milestones.find(m => m.category === "Gold" && m.scope === "Personal");
