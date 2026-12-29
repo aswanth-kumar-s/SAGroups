@@ -1,17 +1,7 @@
 /**
- * Purpose: Modular Apps Script QA self-test suites covering end-to-end backend, security,
- *          UI contract, email routing, scheduled triggers, null/non-null boundary matrix, and
- *          year-end resetSheets rollover against an isolated temporary Google Spreadsheet
- *          (with in-memory MailApp/GmailApp capture so zero Gmail quota is used), and always
- *          trashing the dummy workbook in a finally block.
- *          Each suite runs in ~15–60 seconds (well within Apps Script's 6-minute limit).
- *          Run any `runQaSuite*()` function or `runAllAutomatedSelfTests()` from the Editor.
- * Created: 2026-12-28 | By: Ashok Aswanth
- * Last Modified: 2026-12-28 | By: Ashok Aswanth
- * Version: V1.0
- * Version History:
- *   - V1.0 (2026-12-28, Ashok Aswanth): Added 7 modular <6-min Apps Script QA suites (Auth,
- *     App Details/Maintenance, Finance/Non-Auction, Gold/Events/Tasks, Triggers, Null/Non-Null Matrix, Emails).
+ * Description: Runs the seven editor QA suites with temporary sheets and captured mail.
+ * Created By: Ashok Aswanth
+ * Created Date: 2026-12-28
  */
 
 /**
@@ -36,7 +26,10 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
   const origGetDefaultCal = typeof CalendarApp !== "undefined" ? CalendarApp.getDefaultCalendar : null;
   const dummyCacheStore = {};
   const dummyPropsStore = {
-    encryptKey: "QA-Dummy-Encrypt-Key",
+    PIN_PEPPER: "qa-only-pin-secret",
+    PIN_KEY_CHECK: computeSha256Hex("qa-only-pin-secret"),
+    DATA_ENCRYPTION_KEY: "a".repeat(64),
+    DATA_KEY_CHECK: computeSha256Hex("a".repeat(64)),
     APP_HMAC_SECRET: "qa-dummy-hmac-secret-0123456789abcdef0123456789abcdef"
   };
   const sentEmails = [];
@@ -95,10 +88,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     appDetailsSheet.appendRow(["inactiveDeactivateDays", "30", "Deactivate Days"]);
     appDetailsSheet.appendRow(["principalMilestoneStep", "500000", "Principal Milestone Step"]);
     appDetailsSheet.appendRow(["goldMilestoneStep", "100000", "Gold Milestone Step"]);
-    appDetailsSheet.appendRow(["appDataSpreadsheetUrl", dummyUrl, "App Data"]);
-    appDetailsSheet.appendRow(["appDataAndOtherContributionsSpreadsheetUrl", dummyUrl, "App Data 2"]);
-    appDetailsSheet.appendRow(["goldSpreadsheetUrl", dummyUrl, "Gold"]);
-    appDetailsSheet.appendRow(["goldTransactionsSpreadsheetUrl", dummyUrl, "Gold Tx"]);
+    appDetailsSheet.appendRow(["coreVaultSpreadsheetUrl", dummyUrl, "Core Vault"]);
     appDetailsSheet.appendRow(["financeSpreadsheetUrl", dummyUrl, "Finance"]);
     appDetailsSheet.appendRow(["liveGoldSilverGMPSpreadsheetUrl", dummyUrl, "Live Market"]);
 
@@ -106,7 +96,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     usersSheet.appendRow([
       "Name", "Email", "Status", "Role", "Current Access", "Requested Modules",
       "Bill Balance", "Internal Employee", "Last Login", "DOB", "PIN Changed Date",
-      "Managers", "UUID", "PIN", "Old PINs", "Failed Login Attempts"
+      "Managers", "UUID", "PIN", "Old PINs", "Failed Login Attempts", "Milestone Levels"
     ]);
     const mgrUuid = "qa-mgr-uuid-0001";
     const usrUuid = "qa-usr-uuid-0002";
@@ -145,6 +135,7 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     ]);
 
     const pmdSheet = dummyWb.insertSheet("Plan My Day");
+    executionCache.tasksSheet = pmdSheet;
     pmdSheet.appendRow(["Task ID", "Assignee", "Description", "Recurrence", "Priority", "Due Date", "Status", "Created By", "Calendar Event ID"]);
 
     const eventsSheet = dummyWb.insertSheet("Events");
@@ -152,9 +143,6 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
 
     const goldSheet = dummyWb.insertSheet("Gold");
     goldSheet.appendRow(["ID", "Date", "Description", "Owner", "Carat", "Grams", "Type", "Amount"]);
-
-    const goldTxSheet = dummyWb.insertSheet("Gold Transactions");
-    goldTxSheet.appendRow(["ID", "Date", "Description", "Carat", "Grams", "Type", "Amount", "Owner"]);
 
     const naSheet = dummyWb.insertSheet("Non-Auction");
     naSheet.appendRow(["Chit ID", "Chit Value", "Max Terms", "Schedule JSON", "Owner"]);
@@ -169,12 +157,10 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     financeSheet.appendRow(["Month", "Interest", "Amount Received", "Chit Term", "Chit Amount", "Interest Closure Date", "Balance", "Notes"]);
     financeSheet.appendRow(["January", "1000", "1000", "1", "5000", "", "100000", ""]);
 
+    delete executionCache.dataCipherKey;
     executionCache.spreadsheet = dummyWb;
-    executionCache.usersWorkbook = dummyWb;
     executionCache.workbook = dummyWb;
     executionCache.goldWorkbook = dummyWb;
-    executionCache.goldTxWorkbook = dummyWb;
-    executionCache.appDetailsWorkbook = dummyWb;
     executionCache.baseAppDataWorkbook = dummyWb;
     executionCache.appDetailsSheet = appDetailsSheet;
     executionCache.usersSheet = usersSheet;
@@ -234,7 +220,6 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
       pmdSheet: pmdSheet,
       eventsSheet: eventsSheet,
       goldSheet: goldSheet,
-      goldTxSheet: goldTxSheet,
       naSheet: naSheet,
       financeSheet: financeSheet,
       sentEmails: sentEmails,
@@ -289,7 +274,10 @@ function runQaSuite1_AuthSignupAndUsers() {
     ctx.recordTest("Public App Config hides internal workbook URLs", function () {
       const cfg = getPublicAppConfig();
       ctx.assertTrue(cfg && cfg.appName === "SA Groups QA Dummy", "Expected dummy appName");
-      ctx.assertTrue(!cfg.financeSpreadsheetUrl, "Internal workbook URL must not leak");
+      ctx.assertTrue(!cfg.financeSpreadsheetUrl && !cfg.coreVaultSpreadsheetUrl, "Internal workbook URL must not leak");
+      ctx.assertTrue(backendServices.getGoldSheet().getSheetId() === ctx.goldSheet.getSheetId(), "Use the Gold tab");
+      ctx.assertTrue(backendServices.getAppDetailsWorkbook() === ctx.wb, "Settings must follow Finance");
+      ctx.assertTrue(backendServices.getTasksWorkbook() === ctx.wb && backendServices.getEventWorkbook() === ctx.wb, "Expected the dummy Core Vault workbook");
     });
 
     ctx.recordTest("Disposable email blocked on signup OTP", function () {
@@ -555,6 +543,35 @@ function runQaSuite4_GoldEventsAndTasks() {
       const badStatus = String(updateTaskStatus("non-existent-id", "Closed", ""));
       ctx.assertTrue(badStatus.toLowerCase().indexOf("unauthorized") !== -1 || badStatus.toLowerCase().indexOf("error") !== -1, "Unsigned task status update blocked");
     });
+
+    ctx.recordTest("Plan My Day access removal preserves active delegates and emergency tasks use the shared lock", function () {
+      const originalSheet = backendServices.getTasksSheet;
+      const originalUsers = backendServices.getAllUsersSheetData;
+      const creator = "qa.manager@example.com", delegate = "qa.member@example.com";
+      try {
+        backendServices.getTasksSheet = () => ctx.pmdSheet;
+        backendServices.getAllUsersSheetData = () => ctx.usersSheet.getDataRange().getValues();
+        ctx.pmdSheet.appendRow(["TSK-QA-KEEP", delegate, "Delegated", "Weekly", "High", "2000-01-01", "Open", creator, ""]);
+        ctx.pmdSheet.appendRow(["TSK-QA-SELF", creator, "Personal", "None", "Normal", "", "Open", creator, ""]);
+        backendServices.purgeUserDataAsync(creator, creator, "QA access removal", false, [], ["Plan My Day"]);
+        const remaining = ctx.pmdSheet.getDataRange().getValues();
+        ctx.assertTrue(remaining.some(r => r[0] === "TSK-QA-KEEP"), "Active delegate lost task");
+        ctx.assertTrue(!remaining.some(r => r[0] === "TSK-QA-SELF"), "Personal task was retained");
+        backendServices.getTasksSheet = () => {
+          ctx.assertTrue(scriptLockHeld, "Emergency write is outside the lock");
+          return ctx.pmdSheet;
+        };
+        backendServices.appendSystemTasks([creator], "QA investigation", "2026-12-28", "System", null, true);
+        const repeated = backendServices.appendSystemTasks([creator], "QA investigation", "2026-12-28", "System", null, true);
+        ctx.assertEqual(repeated.length,0,"A retry created another task");
+        const first = ctx.pmdSheet.getDataRange().getValues()[1];
+        ctx.assertEqual(decryptTaskField_(first[7]), "System", "Unexpected investigation creator");
+        ctx.assertEqual(decryptTaskField_(first[6]), "Open", "Unexpected investigation status");
+      } finally {
+        backendServices.getTasksSheet = originalSheet;
+        backendServices.getAllUsersSheetData = originalUsers;
+      }
+    });
   });
 }
 
@@ -572,6 +589,14 @@ function runQaSuite5_TriggersAndYearEndReset() {
       backendServices.sendDailyTaskReminders(scopeSet);
       backendServices.sendMonthlyBills(true, scopeSet);
       ctx.assertTrue(true, "Scheduled checks completed cleanly");
+    });
+
+    ctx.recordTest("Recurrence boundaries and same-name Finance records", function () {
+      const next = backendServices.nextTaskDue;
+      ctx.assertTrue(next("Monthly","2028-01-31","2028-02-01")==="2028-02-29","Leap month end");
+      ctx.assertTrue(next("Every 2 Days until 2026-12-31","2026-12-31","2026-12-31")==="","Stop after end date");
+      const rows = [["1","Same"],["2","Same"]];
+      ctx.assertTrue(backendServices.matchParty(rows,"2","Same")===rows[1],"Exact party ID");
     });
 
     ctx.recordTest("Assign zeros carries January balance to February without replacing manual balances", function () {
@@ -598,6 +623,9 @@ function runQaSuite5_TriggersAndYearEndReset() {
     ctx.recordTest("Login milestones & MaxSafeUsers checks return valid output", function () {
       const res = ctx.parseObj(checkLoginMilestones(usrToken));
       ctx.assertTrue(res && Array.isArray(res.milestones), "Expected milestones array");
+      ctx.assertTrue(acknowledgeLoginMilestone(usrToken,"Personal","Gold",10000),"Milestone write failed");
+      const levels = backendServices.userMilestones("qa.member@example.com");
+      ctx.assertTrue(levels.personal_gold >= 10000,"Milestone missing from Users");
       const countOk = backendServices.checkMaxSafeUsers();
       ctx.assertTrue(countOk !== undefined, "checkMaxSafeUsers completed");
     });

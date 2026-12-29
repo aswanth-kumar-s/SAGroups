@@ -1,12 +1,7 @@
 /**
- * SA Groups — Scheduled Clock Triggers, Manual Triggers & Async Queue Worker
- * Purpose: Time-driven jobs, Manager Portal manual triggers, Public Config, and Maintenance helpers.
- * Created: 2026-12-28 | By: Ashok Aswanth
- * Last Modified: 2026-12-28 | By: Ashok Aswanth
- * Version: V1.0
- * Version History:
- *   - V1.0 (2026-12-28, Ashok Aswanth): Separated scheduled/manual trigger handlers, async queue
- *     worker, cache invalidation, and year-end resetSheets rollover into standalone module.
+ * Description: Runs scheduled jobs, manual triggers, maintenance notices and queued notifications.
+ * Created By: Ashok Aswanth
+ * Created Date: 2026-12-28
  */
 backendServices.getManualTriggerScopeSet = function getManualTriggerScopeSet(session) {
   return session?.email ? backendServices.getManagerTeamEmailsSet(session.email) : new Set();
@@ -476,7 +471,6 @@ backendServices.assignZeros = function assignZeros(allowedEmails = null, runDate
   const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
   const activePartiesMap = new Map();
   partiesRows
-    .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
     .forEach((p) => {
       if (allowedEmails) {
         const pEm = extractCleanEmail(p[2]) || String(p[2] || "").trim().toLowerCase();
@@ -512,21 +506,7 @@ backendServices.assignZeros = function assignZeros(allowedEmails = null, runDate
         const targetVal = Number(r[11]) || 0;
         const pcZero = backendServices.partyCols(party);
         const partyNaId = pcZero.nonAuctionId >= 0 ? String(party[pcZero.nonAuctionId] || "").trim() : "";
-        const naRow = (partyNaId && nonAucRows.find((nr) => {
-          const nc = backendServices.nonAucCols(nr);
-          return nc.id >= 0 && String(nr[nc.id] || "").trim() === partyNaId;
-        })) || (() => {
-          const orgMatches = nonAucRows.filter((nr) => {
-            const nc = backendServices.nonAucCols(nr);
-            return backendServices.normalizeOrganiserName(nr[nc.organiser]) === targetOrg;
-          });
-          return (orgMatches.length > 1 && targetVal > 0)
-            ? (orgMatches.find((nr) => {
-                const nc = backendServices.nonAucCols(nr);
-                return Number(nr[nc.chitValue]) === targetVal;
-              }) || orgMatches[0])
-            : orgMatches[0];
-        })();
+        const naRow = backendServices.linkedChit(nonAucRows,partyNaId,targetOrg,targetVal);
         if (naRow) {
           const nc = backendServices.nonAucCols(naRow);
           const amt = naRow[nc.termOffset + (termNum - 1)];
@@ -562,28 +542,7 @@ function cleanExpiredForgotPasswordHistory(event) {
 }
 
 backendServices.cleanExpiredForgotPasswordHistory = function cleanExpiredForgotPasswordHistory(allowedEmails = null) {
-  let sheet = null;
-  try {
-    const cachedLoc = CacheService.getScriptCache().get("otp_sheet_loc") || PropertiesService.getScriptProperties().getProperty("AUTO_DISCOVERED_OTP_SHEET_LOC");
-    if (cachedLoc) {
-      const parsed = JSON.parse(cachedLoc);
-      if (parsed && parsed.url && parsed.sheetName) {
-        const wbC = SpreadsheetApp.openByUrl(parsed.url);
-        sheet = wbC ? wbC.getSheetByName(parsed.sheetName) : null;
-      }
-    }
-  } catch (eCache) {}
-  if (!sheet) {
-    const wb = backendServices.getUsersWorkbook();
-    sheet = wb ? wb.getSheetByName("OTP History") : null;
-    try {
-      if (wb && sheet) {
-        const locJson = JSON.stringify({ url: wb.getUrl(), sheetName: sheet.getName() });
-        CacheService.getScriptCache().put("otp_sheet_loc", locJson, 21600);
-        PropertiesService.getScriptProperties().setProperty("AUTO_DISCOVERED_OTP_SHEET_LOC", locJson);
-      }
-    } catch (ePut) {}
-  }
+  const sheet = backendServices.getUsersWorkbook().getSheetByName("OTP History");
   if (!sheet || sheet.getLastRow() < 2) return 0;
 
   const vals = sheet.getDataRange().getValues();
@@ -659,49 +618,42 @@ backendServices.cleanupOldClosedTasks = function cleanupOldClosedTasks(daysOverr
     const retentionDays = (daysOverride !== null && daysOverride !== undefined && !isNaN(Number(daysOverride)) && Number(daysOverride) >= 1)
     ? Math.floor(Number(daysOverride))
     : getDynamicIntConfig("closedTasksRetentionDays");
-    const sheet = backendServices.getTasksSheet();
-    const allRows = sheet.getDataRange().getValues();
-    if (allRows.length <= 1) return "No tasks to clean up.";
-
-    const header = allRows[0];
-    const dataRows = allRows.slice(1);
-
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - retentionDays);
-    const cutoffStr = Utilities.formatDate(cutoffDate, "Asia/Kolkata", "yyyy-MM-dd");
-
-    let clearedCount = 0;
-    const retainedRows = [];
-
-    const cols = getTaskSheetColumnIndices(header);
-    dataRows.forEach((r) => {
-      const isCol1Id = String(r[0] || "").startsWith("TSK-");
-      const isRecAtD = isCol1Id && (cols.isHeaderRecAtD || cols.idxRec === 3 || header.length >= 10);
-      const rawStatus = cols.idxStatus !== -1 ? r[cols.idxStatus] : (isCol1Id ? (isRecAtD ? (r[6] !== undefined ? r[6] : r[5]) : r[4]) : r[5]);
-      const status = decryptTaskField_(rawStatus).toLowerCase();
-      const rawDue = cols.idxDueDate !== -1 ? r[cols.idxDueDate] : (isCol1Id ? (isRecAtD ? (r[7] !== undefined ? r[7] : r[6]) : r[5]) : r[4]);
-      const dueDate = decryptTaskField_(rawDue, "yyyy-MM-dd");
-
-      const isClosed = (status === "closed" || status === "completed");
-      const isOlderThanMonth = dueDate && dueDate < cutoffStr;
-
-      const assignee = extractCleanEmail(decryptTaskField_(r[cols.idxAssignee >= 0 ? cols.idxAssignee : (isCol1Id ? 1 : 0)]));
-      if (isClosed && isOlderThanMonth && (!allowedEmails || allowedEmails.has(assignee))) {
-        clearedCount++;
-      } else {
-        retainedRows.push(r);
+    return withScriptLock(() => {
+      const sheet = backendServices.getTasksSheet(false);
+      if (!sheet) return "No tasks to clean up.";
+      const rows = sheet.getDataRange().getValues();
+      if (rows.length <= 1) return "No tasks to clean up.";
+      const cols = getTaskSheetColumnIndices(rows[0]);
+      const statusCols = cols.headers.flatMap((name, i) => /^(task\s*)?status$/.test(name) ? [i] : []);
+      if (statusCols.length !== 1 || cols.idxDueDate < 0 || cols.idxAssignee < 0) {
+        return "Error - Cannot identify task status, due date or assignee. No tasks were removed.";
       }
+      const cutoff = new Date();
+      cutoff.setDate(cutoff.getDate() - retentionDays);
+      const cutoffStr = Utilities.formatDate(cutoff, "Asia/Kolkata", "yyyy-MM-dd");
+      const eligible = row => {
+        const status = decryptTaskField_(row[statusCols[0]]).toLowerCase();
+        if (status !== "closed" && status !== "completed") return false;
+        const due = decryptTaskField_(row[cols.idxDueDate], "yyyy-MM-dd");
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(due) || due >= cutoffStr) return false;
+        const parsed = new Date(due);
+        if (isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== due) return false;
+        return !allowedEmails || allowedEmails.has(extractCleanEmail(decryptTaskField_(row[cols.idxAssignee])));
+      };
+      let clearedCount = 0;
+      try {
+        for (let i = rows.length - 1; i >= 1;) {
+          if (!eligible(rows[i])) { i--; continue; }
+          const end = i;
+          do { i--; } while (i >= 1 && eligible(rows[i]));
+          sheet.deleteRows(i + 2, end - i);
+          clearedCount += end - i;
+        }
+      } finally {
+        if (clearedCount) invalidateSummaryCache_();
+      }
+      return "Success - Cleared " + clearedCount + " closed tasks older than " + retentionDays + " days.";
     });
-
-    if (clearedCount > 0) {
-      sheet.clearContents();
-      sheet.getRange(1, 1, 1, header.length).setValues([header]);
-      if (retainedRows.length > 0) {
-        sheet.getRange(2, 1, retainedRows.length, header.length).setValues(retainedRows);
-      }
-    }
-
-    return "Success - Cleared " + clearedCount + " closed tasks older than " + retentionDays + " days.";
   } catch (e) {
     return "Error - Failed to clean up tasks: " + (e.message || e);
   }
@@ -821,7 +773,8 @@ function estimatedChitAmount(event) {
 }
 
 backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "current", allowedEmails = null) {
-  const data = backendServices.buildChitOverviewMatrix().values;
+  const overview = backendServices.buildChitOverviewMatrix();
+  const data = overview.values;
   const organiserRow = data[0];
   const usersSheetValues = backendServices.getAllUserNameEmailPairs();
   const ownersRow = data[6].map((value) => {
@@ -847,7 +800,7 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
   };
 
   backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows
-  .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
+  .filter((p) => !backendServices.isClosedFinanceParty(p))
   .forEach((p) => {
     if (allowedEmails) {
       const pEm = extractCleanEmail(p[2]) || String(p[2] || "").trim().toLowerCase();
@@ -858,7 +811,7 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     const rowIndex = grid.findIndex((r, i) => i >= 2 && i < 14 && String(r[0] || "").trim().toLowerCase() === currentMonthLower);
     if (rowIndex < 0) return;
     const row = grid[rowIndex];
-    chitSheetData.set(sheetName, { row, previousAmount: rowIndex > 2 ? grid[rowIndex - 1]?.[9] : "" });
+    chitSheetData.set(overview.chitRows && p[0] ? p[0] : sheetName, { row, nonAuctionId:p[backendServices.partyCols(p).nonAuctionId], history: grid.slice(2, rowIndex).map(month => month[9]) });
 
     const ownerName = resolveOwnerNameFromEmail(p[2]);
     if (!ownerName) return;
@@ -911,12 +864,12 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     }
 
     const organiser = fullOrganiser.toLowerCase().split("-")[0].trim();
-    const sheet = chitSheetData.get(fullOrganiser);
+    const sheet = chitSheetData.get(overview.chitRows?.[col-1]?.[0] || fullOrganiser);
     if (!sheet) continue;
     const currChitRow = sheet.row;
 
     const chitTerm = currChitRow[7];
-    const { lastChitAmount, currChitAmount } = backendServices.estimateChitTerm(data, col, chitTerm, currChitRow[8], sheet.previousAmount);
+    const { lastChitAmount, currChitAmount } = backendServices.estimateChitTerm(data, col, chitTerm, currChitRow[8], sheet.history, sheet.nonAuctionId);
 
     const ownChitInterest = Number(currChitRow[4]) || 0;
     let interestParts = ownChitInterest > 0 ? [{ sheetName: fullOrganiser, amount: ownChitInterest }] : [];
@@ -1020,28 +973,7 @@ function expirePendingOtps(event) {
 }
 
 backendServices.expirePendingOtps = function expirePendingOtps(allowedEmails = null) {
-  let sheet = null;
-  try {
-    const cachedLoc = CacheService.getScriptCache().get("otp_sheet_loc") || PropertiesService.getScriptProperties().getProperty("AUTO_DISCOVERED_OTP_SHEET_LOC");
-    if (cachedLoc) {
-      const parsed = JSON.parse(cachedLoc);
-      if (parsed && parsed.url && parsed.sheetName) {
-        const wbC = SpreadsheetApp.openByUrl(parsed.url);
-        sheet = wbC ? wbC.getSheetByName(parsed.sheetName) : null;
-      }
-    }
-  } catch (eCache) {}
-  if (!sheet) {
-    const wb = backendServices.getUsersWorkbook();
-    sheet = wb ? wb.getSheetByName("OTP History") : null;
-    try {
-      if (wb && sheet) {
-        const locJson = JSON.stringify({ url: wb.getUrl(), sheetName: sheet.getName() });
-        CacheService.getScriptCache().put("otp_sheet_loc", locJson, 21600);
-        PropertiesService.getScriptProperties().setProperty("AUTO_DISCOVERED_OTP_SHEET_LOC", locJson);
-      }
-    } catch (ePut) {}
-  }
+  const sheet = backendServices.getUsersWorkbook().getSheetByName("OTP History");
   if (!sheet) return 0;
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return 0;
@@ -1121,6 +1053,8 @@ function flushAsyncNotificationQueue(event) {
       const jobStarted = Date.now();
       let jobType = "unknown";
       let failed = false;
+      const deliveryKey = key + "_mail";
+      let needsReview = false;
       try {
         const task = JSON.parse(chunks.map(chunk => saved[chunk]).join(""));
         jobType = task.type || "unknown";
@@ -1130,19 +1064,27 @@ function flushAsyncNotificationQueue(event) {
           props.deleteProperty(key);
           chunks.forEach(chunk => props.deleteProperty(chunk));
           props.deleteProperty(key + "_retry");
+          props.deleteProperty(deliveryKey);
           continue;
         }
-        failed = backendServices.processSingleAsyncNotificationTask(task) === false;
+        queueDelivery = {key,states:JSON.parse(saved[deliveryKey] || "{}"),save() {
+          props.setProperty(deliveryKey, JSON.stringify(this.states));
+        }};
+        if (Object.values(queueDelivery.states).includes("pending")) failed = true;
+        else failed = backendServices.processSingleAsyncNotificationTask(task) === false;
       } catch (err) {
         failed = true;
         console.error("Background job failed: " + jobType);
       } finally {
+        needsReview = !!queueDelivery && Object.values(queueDelivery.states).includes("pending");
+        queueDelivery = null;
         const elapsed = Date.now() - jobStarted;
         if (elapsed >= 1000) console.info("Background job " + jobType + " took " + elapsed + " ms");
       }
       const retryKey = key + "_retry";
       const attempts = Number(saved[retryKey] || 0);
-      if (failed && (jobType === "scheduleMaintenance" || jobType === "cancelMaintenance" || jobType === "maxSafeUsersCheck" || jobType === "registrationWelcome" || jobType === "registrationReview" || jobType === "emailChangeRequested" || jobType === "purgeUserData" || jobType === "accountUpdated" || jobType === "pinTemporarilyBlocked" || jobType === "userDirectoryReport" || jobType === "sendMail")) {
+      if (needsReview) console.error("Automatic resend blocked. Verify Sent mail for " + jobType + " job " + key);
+      if (failed && !needsReview && (jobType === "scheduleMaintenance" || jobType === "cancelMaintenance" || jobType === "maxSafeUsersCheck" || jobType === "registrationWelcome" || jobType === "registrationReview" || jobType === "emailChangeRequested" || jobType === "purgeUserData" || jobType === "accountUpdated" || jobType === "pinTemporarilyBlocked" || jobType === "userDirectoryReport" || jobType === "sendMail")) {
         if (attempts < 2) {
           props.setProperty(retryKey, String(attempts + 1));
           continue;
@@ -1152,6 +1094,7 @@ function flushAsyncNotificationQueue(event) {
       props.deleteProperty(key);
       chunks.forEach(chunk => props.deleteProperty(chunk));
       if (attempts) props.deleteProperty(retryKey);
+      if (!needsReview) props.deleteProperty(deliveryKey);
     }
   } finally {
     notificationWorkerRunning = false;
@@ -1206,7 +1149,7 @@ backendServices.prepareOwnerMonthlyReport = function prepareOwnerMonthlyReport(b
   const reportByOwnerEmail = {};
 
   backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows
-  .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
+  .filter((p) => !backendServices.isClosedFinanceParty(p))
   .forEach((p) => {
     const b1Email = String(p[2] || "").trim().toLowerCase();
     if (!b1Email || !emailToOwnerName[b1Email]) return;
@@ -1560,7 +1503,7 @@ backendServices.processSingleAsyncNotificationTask = function processSingleAsync
         attachment = [Utilities.newBlob(calendar, "text/calendar; charset=utf-8; method=PUBLISH", task.icsSpec.filename || "task.ics")];
       }
       if (task.threadedBilling) {
-        backendServices.sendThreadedBillingEmail(task.subject, task.toEmail, task.bodyHtml, task.ccEmail || null, attachment, task.replyToEmail || null);
+        return backendServices.sendThreadedBillingEmail(task.subject, task.toEmail, task.bodyHtml, task.ccEmail || null, attachment, task.replyToEmail || null);
       } else {
         return backendServices.sendMail(task.subject, task.toEmail, task.bodyHtml, attachment, task.ccEmail || null, task.bccEmail !== undefined ? task.bccEmail : false, task.replyToEmail || null, task.options || undefined);
       }
@@ -1619,13 +1562,8 @@ backendServices.refreshChitOverview = function refreshChitOverview(allowedEmails
     backendServices.invalidateFinCache();
     return;
   }
-  const backupTermsByName = new Map();
-  existingChitRows.forEach((cr) => {
-    if (cr[1]) backupTermsByName.set(String(cr[1]).toLowerCase(), cr.slice(3));
-  });
-
   const newChitRows = chitSheetDetails.map((c) => {
-    const existingTerms = backupTermsByName.get(c.name.toLowerCase()) || new Array(20).fill("");
+    const existingTerms = backendServices.matchParty(existingChitRows,c.partyId,c.name)?.slice(3) || new Array(20).fill("");
     while (existingTerms.length < 20) existingTerms.push("");
     return [
       c.partyId || "",
@@ -1656,7 +1594,7 @@ backendServices.reminderForAssigningZero = function reminderForAssigningZero(all
   const currMonthIdx = date.getMonth();
 
   backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows
-  .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
+  .filter((p) => !backendServices.isClosedFinanceParty(p))
   .forEach((p) => {
     if (allowedEmails) {
       const pEm = extractCleanEmail(p[2]) || String(p[2] || "").trim().toLowerCase();
@@ -1780,118 +1718,178 @@ function resetSheets(event) {
 backendServices.resetSheets = function resetSheets(date = new Date()) {
   if (formatDateIST(date, "yyyy-MM-dd").slice(5) !== "12-31") return;
 
-  const originalSpreadsheet = backendServices.getSpreadsheet();
-  const origName = String(originalSpreadsheet.getName() || "").trim();
-  const currYear = date.getFullYear();
-  const nextYear = currYear + 1;
-  const baseNameNoYear = origName.replace(/\b\d{4}\b/g, "").replace(/\s{2,}/g, " ").trim();
-  const backupName = (origName.includes(String(currYear)) ? origName : (baseNameNoYear + " " + currYear)) + " Backup";
-  const nextYearWbName = origName.includes(String(currYear))
-  ? origName.replace(new RegExp(String(currYear), "g"), String(nextYear))
-  : (baseNameNoYear + " " + nextYear);
-
-  const clonedWorkbook = DriveApp.getFileById(
-  originalSpreadsheet.getId(),
-  ).makeCopy(backupName);
-
-  let totalActualInterestAmount = 0,
-  totalAmountReceived = 0,
-  totalChitAmount = 0,
-  totalCurrentBalance = 0;
-
-  let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${date.getFullYear()}.<br><br><div style="width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; margin:8px 0;"><table border='1' style='width: 100%; border-collapse: collapse; font-size: 12.5px;'><thead><tr><th style='font-weight: bold; padding: 8px;'>Name</th><th style='font-weight: bold; padding: 8px;'>Total Actual Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Chit Amount</th><th style='font-weight: bold; padding: 8px;'>Balance</th></tr></thead><tbody>`;
-
-    const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.map((r) => r.slice());
-    const allLedgerRows = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows.map((r) => r.slice());
-
-    partiesRows
-    .filter((p) => !backendServices.isClosedFinanceParty(p))
-    .forEach((p) => {
-const { grid } = backendServices.buildVirtualPartyGrid(p);
-const totalRow = grid.find((r) => String(r[0] || "").trim().toLowerCase() === "total") || grid[14] || [];
-const actualInterestAmount = Number(totalRow[4]) || 0;
-const amountReceived = Number(totalRow[6]) || 0;
-const chitAmount = Number(totalRow[9]) || 0;
-const currentBalance = Number(totalRow[10]) || 0;
-
-htmlBody += `<tr><td style='padding: 8px;'>${escapeHtml(p[1])}</td><td style='padding: 8px;'>${actualInterestAmount}</td><td style='padding: 8px;'>${amountReceived}</td><td style='padding: 8px;'>${chitAmount}</td><td style='padding: 8px;'>${currentBalance}</td></tr>`;
-
-totalActualInterestAmount += actualInterestAmount;
-totalAmountReceived += amountReceived;
-totalChitAmount += chitAmount;
-totalCurrentBalance += currentBalance;
-    });
-
-    htmlBody += `<tr><th style='font-weight: bold; padding: 8px;'>Total</th><th style='font-weight: bold; padding: 8px;'>${totalActualInterestAmount}</th><th style='font-weight: bold; padding: 8px;'>${totalAmountReceived}</th><th style='font-weight: bold; padding: 8px;'>${totalChitAmount}</th><th style='font-weight: bold; padding: 8px;'>${totalCurrentBalance}</th></tr></tbody></table></div><br><b>${date.getFullYear()} Backup Sheet Url:</b> ${SpreadsheetApp.openById(clonedWorkbook.getId()).getUrl()}`;
-    htmlBody += `<br><br><b><center>✨ Advance Happy New Year ${date.getFullYear() + 1}!!! ✨</center></b><br><br><span>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</span>`;
-
-    let attachment = null;
-    try {
-      attachment = [Utilities.newBlob(backendServices.redactEmailAddresses(htmlBody, true), "text/html", "Yearly Report.html")
-        .getAs(MimeType.PDF).setName(date.getFullYear() + " - Yearly Report.pdf")];
-    } catch (err) {
-      console.error("Could not generate the yearly report PDF");
+  return withScriptLock(() => {
+    const originalSpreadsheet = backendServices.getSpreadsheet();
+    const b = backendServices;
+    const id = originalSpreadsheet.getId();
+    const store = PropertiesService.getScriptProperties();
+    const key = "annual_rollover_" + id;
+    const year = Number(formatDateIST(date,"yyyy-MM-dd").slice(0,4));
+    const previous = JSON.parse(store.getProperty(key) || "null");
+    if (previous && previous.year === year && previous.stage === "complete") return "Already completed";
+    if (previous && (previous.year > year || (previous.year < year && previous.stage !== "complete")))
+      throw new Error("Review the previous annual rollover before proceeding.");
+    const record = previous && previous.year === year ? previous :
+      {year,original:originalSpreadsheet.getName().trim()};
+    if (["sending","review"].includes(record.stage)) throw new Error("Check Sent mail and the annual rollover checkpoint. Automatic resend blocked.");
+    const checkpoint = stage => {
+      record.stage = stage;
+      store.setProperty(key,JSON.stringify(record));
+    };
+    const origName = record.original;
+    const currYear = year;
+    const nextYear = year + 1;
+    const base = origName.replace(/\b\d{4}\b/g,"").replace(/\s{2,}/g," ").trim();
+    const nextYearWbName = origName.includes(String(year)) ? origName.split(String(year)).join(String(nextYear)) : base+" "+nextYear;
+    const readLive = tab => b.readDecryptedFinTab(tab,null,true).rows;
+    const digest = rows => computeSha256Hex(JSON.stringify(rows.map(row => row.map(v => String(v ?? "").trim()))));
+    const liveParties = readLive(FIN_TABS.PARTIES);
+    const liveLedger = readLive(FIN_TABS.LEDGER);
+    if (!liveParties.length || !liveLedger.length) throw new Error("Empty Finance data. Annual reset stopped.");
+    if (!record.backup) {
+      if (record.stage === "copying") throw new Error("Check Drive for an interrupted backup before retrying.");
+      if (liveLedger.some(r=>Number(r[1])>=nextYear)) throw new Error("Next-year entries already exist. No reset performed.");
+      record.parties = digest(liveParties);
+      record.before = digest(liveLedger);
+      checkpoint("copying");
+      const copy = DriveApp.getFileById(id).makeCopy((origName.includes(String(year)) ? origName : base+" "+year)+" Backup");
+      record.backup = copy.getId();
+      if (!record.backup || record.backup===id) throw new Error("Backup creation failed.");
+      checkpoint("backedUp");
     }
+    const backup = SpreadsheetApp.openById(record.backup);
+    const readBackup = tab => backup.getSheetByName(tab).getDataRange().getValues().slice(1)
+      .map(row=>row.map(cell=>b.decryptValue(cell)));
+    const partiesRows = readBackup(FIN_TABS.PARTIES);
+    const allLedgerRows = readBackup(FIN_TABS.LEDGER);
+    if (digest(partiesRows)!==record.parties || digest(liveParties)!==record.parties || digest(allLedgerRows)!==record.before)
+      throw new Error("Finance and backup differ. No automatic overwrite.");
+    const active = new Set(), knownIds = new Set();
+    for (const row of partiesRows) {
+      const partyId = String(row[0] ?? "").trim();
+      if (!partyId || knownIds.has(partyId)) throw new Error("Check missing or duplicate party IDs.");
+      knownIds.add(partyId);
+      if (!b.isClosedFinanceParty(row)) active.add(row[0]);
+    }
+    const ledgers = new Map();
+    for (const row of allLedgerRows) {
+      if (!active.has(row[0]) || Number(row[1])!==year) continue;
+      const month = monthNames.findIndex(m=>m.toLowerCase()===String(row[2]).trim().toLowerCase());
+      if (!ledgers.has(row[0])) ledgers.set(row[0],new Map());
+      if (month<0 || ledgers.get(row[0]).has(month)) throw new Error("Check duplicate or invalid Finance months.");
+      ledgers.get(row[0]).set(month,row);
+    }
+    const monthsFor = p => {
+      const rows = ledgers.get(p[0]);
+      if (!rows || !rows.has(11)) throw new Error("Missing December ledger for an active party.");
+      return monthNames.map((month,i)=>rows.get(i) || [p[0],String(year),month,...Array(11).fill("")]);
+    };
+    let totalActualInterestAmount = 0,
+    totalAmountReceived = 0,
+    totalChitAmount = 0,
+    totalCurrentBalance = 0;
 
-    const mgrTarget = backendServices.getAllActiveManagerEmails().join(",");
-    if (mgrTarget) backendServices.sendMail("Yearly Finance Report", mgrTarget, htmlBody, attachment);
-
-    const nextLedgerRows = allLedgerRows.filter((lr) => {
-const p = partiesRows.find((pr) => String(pr[0]) === String(lr[0]));
-return p && backendServices.isClosedFinanceParty(p);
-    });
+    let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${year}.<br><br><div style="width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; margin:8px 0;"><table border='1' style='width: 100%; border-collapse: collapse; font-size: 12.5px;'><thead><tr><th style='font-weight: bold; padding: 8px;'>Name</th><th style='font-weight: bold; padding: 8px;'>Total Actual Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Chit Amount</th><th style='font-weight: bold; padding: 8px;'>Balance</th></tr></thead><tbody>`;
 
     partiesRows
     .filter((p) => !backendServices.isClosedFinanceParty(p))
     .forEach((p) => {
-const mRows = backendServices.getPartyLedgerRows(p[0]);
-const { calcRows } = backendServices.buildVirtualPartyGrid(p, mRows);
-const dec = calcRows.find((r) => String(r[2] || "").trim().toLowerCase() === "december") || calcRows[11] || calcRows[calcRows.length - 1] || [];
-const txDate = dec[3] || "";
-const principle = dec[4] !== undefined ? dec[4] : "";
-const interest = dec[5] !== undefined ? dec[5] : "";
-const janPrevBal = dec[13] !== "" && dec[13] !== undefined ? dec[13] : 0;
+      const { grid } = backendServices.buildVirtualPartyGrid(p,monthsFor(p));
+      const totalRow = grid.find((r) => String(r[0] || "").trim().toLowerCase() === "total") || grid[14] || [];
+      const actualInterestAmount = Number(totalRow[4]) || 0;
+      const amountReceived = Number(totalRow[6]) || 0;
+      const chitAmount = Number(totalRow[9]) || 0;
+      const currentBalance = Number(totalRow[10]) || 0;
 
-let isThisChitSheet = dec[10] !== "" && dec[10] !== undefined;
-let chitTerm = isThisChitSheet ? Number(dec[10]) : 0;
-const chitType = isThisChitSheet ? (dec[11] || "") : "";
-const pc = backendServices.partyCols(p);
-const totalTerms = Math.max(1, Number(pc.totalChitTerms >= 0 ? p[pc.totalChitTerms] : 20) || 20);
+      htmlBody += `<tr><td style='padding: 8px;'>${escapeHtml(p[1])}</td><td style='padding: 8px;'>${actualInterestAmount}</td><td style='padding: 8px;'>${amountReceived}</td><td style='padding: 8px;'>${chitAmount}</td><td style='padding: 8px;'>${currentBalance}</td></tr>`;
 
-const yearRows = [];
-for (let i = 0; i < 12; i++) {
-  let currentChitTerm = "";
-  let currentChitType = "";
-  if (isThisChitSheet) {
-    if (chitTerm >= totalTerms) chitTerm = 0;
-    currentChitTerm = ++chitTerm;
-    currentChitType = chitType;
-  }
-  yearRows.push([
-    p[0],
-    String(nextYear),
-    monthNames[i],
-    txDate,
-    principle,
-    interest,
-    "",
-    i === 0 ? janPrevBal : "",
-    "FALSE",
-    "",
-    currentChitTerm,
-    currentChitType,
-    "",
-    ""
-  ]);
-}
-nextLedgerRows.push(...backendServices.recalcPartyLedger(p, yearRows).rows);
+      totalActualInterestAmount += actualInterestAmount;
+      totalAmountReceived += amountReceived;
+      totalChitAmount += chitAmount;
+      totalCurrentBalance += currentBalance;
     });
 
-    backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
-    backendServices.writeFinTabRows(FIN_TABS.LEDGER, nextLedgerRows);
-    DriveApp.getFileById(originalSpreadsheet.getId()).setName(nextYearWbName);
-    backendServices.invalidateFinCache();
-  };
+    htmlBody += `<tr><th style='font-weight: bold; padding: 8px;'>Total</th><th style='font-weight: bold; padding: 8px;'>${totalActualInterestAmount}</th><th style='font-weight: bold; padding: 8px;'>${totalAmountReceived}</th><th style='font-weight: bold; padding: 8px;'>${totalChitAmount}</th><th style='font-weight: bold; padding: 8px;'>${totalCurrentBalance}</th></tr></tbody></table></div><br><b>${year} Backup Sheet Url:</b> ${backup.getUrl()}`;
+    htmlBody += `<br><br><b><center>✨ Advance Happy New Year ${year + 1}!!! ✨</center></b><br><br><span>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</span>`;
+
+    const attachment = Utilities.newBlob(b.redactEmailAddresses(htmlBody,true),"text/html","Yearly Report.html")
+      .getAs(MimeType.PDF).setName(year+" - Yearly Report.pdf");
+    if (!attachment || !attachment.getBytes().length) throw new Error("Empty annual PDF. Ledger unchanged.");
+    const mgrTarget = b.getAllActiveManagerEmails().join(",");
+    if (!mgrTarget) throw new Error("No active managers for annual report.");
+    const nextLedgerRows = allLedgerRows.filter(r=>!active.has(r[0]) || Number(r[1])!==year);
+
+    partiesRows
+    .filter((p) => !backendServices.isClosedFinanceParty(p))
+    .forEach((p) => {
+      const mRows = monthsFor(p);
+      const { calcRows } = backendServices.buildVirtualPartyGrid(p, mRows);
+      const dec = calcRows.find((r) => String(r[2] || "").trim().toLowerCase() === "december") || calcRows[11] || calcRows[calcRows.length - 1] || [];
+      const txDate = dec[3] || "";
+      const principle = dec[4] !== undefined ? dec[4] : "";
+      const interest = dec[5] !== undefined ? dec[5] : "";
+      const janPrevBal = dec[13] !== "" && dec[13] !== undefined ? dec[13] : 0;
+
+      let isThisChitSheet = dec[10] !== "" && dec[10] !== undefined;
+      let chitTerm = isThisChitSheet ? Number(dec[10]) : 0;
+      const chitType = isThisChitSheet ? (dec[11] || "") : "";
+      const pc = backendServices.partyCols(p);
+      const totalTerms = Math.max(1, Number(pc.totalChitTerms >= 0 ? p[pc.totalChitTerms] : 20) || 20);
+
+      const yearRows = [];
+      for (let i = 0; i < 12; i++) {
+        let currentChitTerm = "";
+        let currentChitType = "";
+        if (isThisChitSheet) {
+          if (chitTerm >= totalTerms) chitTerm = 0;
+          currentChitTerm = ++chitTerm;
+          currentChitType = chitType;
+        }
+        yearRows.push([
+          p[0],
+          String(nextYear),
+          monthNames[i],
+          txDate,
+          principle,
+          interest,
+          "",
+          i === 0 ? janPrevBal : "",
+          "FALSE",
+          "",
+          currentChitTerm,
+          currentChitType,
+          "",
+          ""
+        ]);
+      }
+      nextLedgerRows.push(...backendServices.recalcPartyLedger(p, yearRows).rows);
+    });
+
+    const expected = digest(nextLedgerRows);
+    const actual = digest(readLive(FIN_TABS.LEDGER));
+    if (record.after && record.after !== expected) throw new Error("Rollover calculation changed. Review required.");
+    if (digest(readLive(FIN_TABS.PARTIES)) !== record.parties) throw new Error("Parties changed during rollover.");
+    if (actual !== expected) {
+      if (record.stage === "written" || actual !== record.before)
+        throw new Error("Ledger changed during rollover. No automatic overwrite.");
+      record.after = expected;
+      checkpoint("writing");
+      b.writeFinTabRows(FIN_TABS.LEDGER,nextLedgerRows);
+      SpreadsheetApp.flush();
+      if (digest(readLive(FIN_TABS.LEDGER))!==expected) throw new Error("Annual ledger verification failed.");
+    }
+    checkpoint("written");
+    if (originalSpreadsheet.getName() !== nextYearWbName) DriveApp.getFileById(id).setName(nextYearWbName);
+    b.invalidateFinCache();
+    checkpoint("sending");
+    if (!b.sendMail("Yearly Finance Report",mgrTarget,htmlBody,[attachment])) {
+      checkpoint("review");
+      throw new Error("Annual delivery uncertain. Check Sent mail before retrying.");
+    }
+    checkpoint("complete");
+    return "Annual reset complete";
+  });
+};
 
 /**
 * Calculates and emails profit summaries for chits reaching their final term.
@@ -1903,9 +1901,27 @@ function sendChitProfitMail(event) {
 backendServices.sendChitProfitMail = function sendChitProfitMail(bypassDateCondition = false, allowedEmails = null) {
   if (bypassDateCondition !== true && !backendServices.isLastDayOfMonth(date)) return "Skipped - Not end of month";
 
+  return withScriptLock(() => backendServices.deliverChitProfit(allowedEmails));
+};
+
+backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
+  const tab = backendServices.readDecryptedFinTab(FIN_TABS.CHIT,null,true);
   const ov = backendServices.buildChitOverviewMatrix();
   const values = ov.values;
   if (!values || !values[0] || values[0].length <= 1) return "No chits found in overview sheet";
+  const buckets = new Map();
+  const data = tab.sheet.getDataRange().getValues();
+  const header = "Profit Mail State";
+  const stateCol = backendServices.stateColumn(data[0],header);
+  if (stateCol !== data[0].length-1) throw new Error("Profit Mail State must be last. Check the ChitOverview header.");
+  const byId = new Map();
+  data.slice(1).forEach((row,i) => {
+    const id = backendServices.decryptValue(row[0]);
+    if (id) byId.set(id,byId.has(id) ? -1 : i+1);
+  });
+  const rowNumbers = new Map();
+  const receipts = backendServices.profitReceipts(tab.sheet);
+  let review = 0;
 
   const endingChitsCols = [];
   for (let col = 1; col < values[0].length; col++) {
@@ -1914,15 +1930,32 @@ backendServices.sendChitProfitMail = function sendChitProfitMail(bypassDateCondi
       const colOwnerEm = extractCleanEmail(values[6][col]) || String(values[6][col] || "").trim().toLowerCase();
       if (!allowedEmails.has(colOwnerEm)) continue;
     }
+    const count = ov.termCounts?.[col-1] || 20;
+    if (count > values.length-10 || ov.synthetic?.[col-1]) continue;
     let allTermsFilled = true;
-    for (let r = 7; r <= 26; r++) {
+    for (let r = 7; r < 7 + count; r++) {
       const v = values[r] ? values[r][col] : "";
       if (v === "" || v === null || v === undefined) {
         allTermsFilled = false;
         break;
       }
     }
+    if (allTermsFilled && Number(values[values.length-1][col])>0 && !values.slice(7,7+count).some(row=>Number(row[col])>0)) {
+      review++;
+      continue;
+    }
     if (allTermsFilled) {
+      const id = ov.chitRows[col-1][0];
+      const row = byId.get(id);
+      if (!(row > 0)) throw new Error("Check missing or duplicate party ID before sending profit mail.");
+      const prior = backendServices.readState(data[row][stateCol]);
+      if (prior.status === "sent") {
+        receipts.remember(id);
+        continue;
+      }
+      if (receipts.has(id)) continue;
+      if (data[row][stateCol]) { review++; continue; }
+      rowNumbers.set(col,row);
       endingChitsCols.push(col);
     }
   }
@@ -1936,12 +1969,13 @@ backendServices.sendChitProfitMail = function sendChitProfitMail(bypassDateCondi
       const organiser = chitName.split("-")[0].trim();
       const type = values[3][col] === true ? "Auction" : "Non-Auction";
       const paidChitAmt = [];
-      for (let r = 7; r <= 26; r++) paidChitAmt.push(Number(values[r][col]) || 0);
-      const totalPaidAmt = Number(values[27][col] || 0).toFixed(2);
-      const profitAmt = Number(values[29][col] || 0);
+      const count = ov.termCounts?.[col-1] || 20;
+      for (let r = 7; r < 7 + count; r++) paidChitAmt.push(Number(values[r][col]) || 0);
+      const totalPaidAmt = Number(values[values.length-3][col] || 0).toFixed(2);
+      const profitAmt = Number(values[values.length-1][col] || 0);
       const chitValNum = Number(values[1][col] || 0);
       const commPctNum = Number(values[2][col] || 0);
-      const commAmtNum = Number(values[28][col] || 0);
+      const commAmtNum = Number(values[values.length-2][col] || 0);
       const ownerEmail = String(values[6][col] || "");
 
       const interestForChitAmt_008Per = paidChitAmt.map((v, i) =>
@@ -1992,7 +2026,8 @@ backendServices.sendChitProfitMail = function sendChitProfitMail(bypassDateCondi
 
         let clow = 0,
         chigh = 0.01;
-        while (totalCompound(chigh) < profitAmt) chigh *= 2;
+        for (let step=0;step<64 && totalCompound(chigh)<profitAmt;step++) chigh *= 2;
+        if (!(totalCompound(chigh)>=profitAmt)) throw new Error("Check chit amounts before reporting interest.");
         for (let i = 0; i < 200; i++) {
           const mid = (clow + chigh) / 2;
           totalCompound(mid) > profitAmt ? (chigh = mid) : (clow = mid);
@@ -2028,33 +2063,30 @@ backendServices.sendChitProfitMail = function sendChitProfitMail(bypassDateCondi
       }
 
       sectionHtml += `<tr style='background-color:#f1f5f9; color:#0f172a; font-weight:bold;'><td style='padding:8px; border:1px solid #cbd5e1;'>Total</td><td style='padding:8px; border:1px solid #cbd5e1;'>${totalPaidAmt}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
-      if (!globalThis.chitProfitConsentBuckets) {
-        globalThis.chitProfitConsentBuckets = {};
-      }
       const recip = backendServices.resolveProfitMailRecipients(ownerEmail);
-      const bucketKey = `${recip.to}|${recip.cc || ""}`;
-      if (!globalThis.chitProfitConsentBuckets[bucketKey]) {
-        globalThis.chitProfitConsentBuckets[bucketKey] = {
-          to: recip.to,
-          cc: recip.cc,
-          replyTo: recip.replyTo,
-          consentTarget: ownerEmail,
-          html: ""
-        };
-      }
-      globalThis.chitProfitConsentBuckets[bucketKey].html += sectionHtml;
+      const bucketKey = JSON.stringify([recip.to,recip.cc || ""]);
+      if (!buckets.has(bucketKey)) buckets.set(bucketKey,{...recip,consentTarget:ownerEmail,html:"",rows:[]});
+      const bucket = buckets.get(bucketKey);
+      bucket.html += sectionHtml;
+      bucket.rows.push(rowNumbers.get(col));
     });
-
-    const buckets = globalThis.chitProfitConsentBuckets || {};
-    delete globalThis.chitProfitConsentBuckets;
     const footerStr = "<br><b>Thanks,<br>Team " + getDynamicAppName() + "</b>";
-    Object.values(buckets).forEach((bucket) => {
-      if (!bucket || !bucket.html) return;
-      backendServices.sendMail("Chit Earnings Report", bucket.to, htmlBody + bucket.html + footerStr, null, bucket.cc, false, null, { explicitRecipients: true, replyToAccount: bucket.consentTarget });
-    });
-    return "Success - Chit profit emails sent (" + endingChitsCols.length + " ending chits processed)";
+    for (const bucket of buckets.values()) {
+      const mark = status => {
+        for (const row of bucket.rows) {
+          backendServices.writeState(tab.sheet,data,row,header,{status,at:new Date().toISOString()});
+        }
+        SpreadsheetApp.flush();
+      };
+      mark("pending");
+      const sent = backendServices.sendMail("Chit Earnings Report", bucket.to, htmlBody + bucket.html + footerStr, null, bucket.cc, false, null, { explicitRecipients: true, replyToAccount: bucket.consentTarget });
+      if (sent === true) for (const row of bucket.rows) receipts.remember(backendServices.decryptValue(data[row][0]));
+      mark(sent === true ? "sent" : "review");
+      if (sent !== true) review += bucket.rows.length;
+    }
   }
-  return "Notice - No chits ending in current cycle";
+  if (review) return "Error - Check Profit Mail State for " + review + " chits before retrying.";
+  return endingChitsCols.length ? "Success - Chit profit emails sent (" + endingChitsCols.length + " ending chits processed)" : "Notice - No unsent chits ending in current cycle";
 };
 
 /**
@@ -2995,34 +3027,23 @@ backendServices.updateChitOverviewAmount = function updateChitOverviewAmount(cac
   backendServices.writeFinTabRows(FIN_TABS.CHIT, chitRows);
 };
 
-/**
-* Returns a short deterministic hash key for a maintenance schedule string.
-*/
-backendServices.getMaintenanceKeyHash = function getMaintenanceKeyHash(scheduleVal) {
-  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, String(scheduleVal || "").trim());
-  return bytes.map((b) => ("0" + ((b + 256) % 256).toString(16)).slice(-2)).join("").slice(0, 12);
+backendServices.userMilestones = function userMilestones(email, update) {
+  const sheet = backendServices.getUsersSheet();
+  const data = sheet.getDataRange().getValues();
+  const cols = getUsersColumnIndices(data[0]);
+  const matches = data.map((row,i) => i && backendServices.readUserIdentityEmail(row,cols) === email ? i : -1).filter(i=>i>0);
+  if (matches.length !== 1) return null;
+  const row = matches[0];
+  const header = "Milestone Levels";
+  const col = backendServices.stateColumn(data[0], header);
+  const levels = backendServices.readState(data[row][col]);
+  if (update && update(levels)) {
+    backendServices.writeState(sheet,data,row,header,levels);
+    if (typeof SpreadsheetApp !== "undefined" && SpreadsheetApp.flush) SpreadsheetApp.flush();
+    executionCache.allUsersSheetData = null;
+  }
+  return levels;
 };
-
-/**
-* Persists dismissal of the scheduled maintenance banner for the authenticated user so it stays hidden on next login.
-*/
-function dismissMaintenanceBanner(scheduleVal, authToken) {
-  const session = requireAuthSession(authToken);
-  if (!session || !scheduleVal) return false;
-  const propKey = "maint_dismissed_" + session.email + "_" + backendServices.getMaintenanceKeyHash(scheduleVal);
-  PropertiesService.getScriptProperties().setProperty(propKey, "1");
-  return true;
-}
-
-/**
-* Checks whether the authenticated user has already dismissed the given scheduled maintenance banner.
-*/
-function isMaintenanceBannerDismissed(scheduleVal, authToken) {
-  const session = requireAuthSession(authToken);
-  if (!session || !scheduleVal) return false;
-  const propKey = "maint_dismissed_" + session.email + "_" + backendServices.getMaintenanceKeyHash(scheduleVal);
-  return PropertiesService.getScriptProperties().getProperty(propKey) === "1";
-}
 
 /**
 * Checks Principal and Gold milestones (personal and team) and returns newly reached milestones once per threshold.
@@ -3031,7 +3052,6 @@ function checkLoginMilestones(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ milestones: [] });
 
-  const props = PropertiesService.getScriptProperties();
   const principalStep = getDynamicIntConfig("principalMilestoneStep");
   const goldStep = getDynamicIntConfig("goldMilestoneStep");
   const isPrivileged = session.roleLower === "manager" || session.roleLower === "admin";
@@ -3044,7 +3064,7 @@ function checkLoginMilestones(authToken) {
     teamPrincipal = Number(dash.totalPrincipal) || 0;
     const partiesRows = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter((p) => !backendServices.isClosedFinanceParty(p));
     partiesRows
-      .filter((p) => String(p[9] || "").toLowerCase() !== "closed")
+      .filter((p) => !backendServices.isClosedFinanceParty(p))
       .forEach((p) => {
         const ownerEm = extractCleanEmail(p[2]) || String(p[2] || "").trim().toLowerCase();
         if (ownerEm === session.email) {
@@ -3085,12 +3105,15 @@ function checkLoginMilestones(authToken) {
     }
   } catch (gErr) {}
 
+  const levels = backendServices.userMilestones(session.email);
+  if (!levels) return JSON.stringify({ milestones: [] });
+  const drops = {};
   const milestones = [];
   const checkMilestone = (scope, category, actualAmount, step) => {
     if (!step || step <= 0) return;
     const lvl = actualAmount >= step ? Math.floor(actualAmount / step) * step : 0;
-    const levelKey = `milestone_level_${session.email}_${scope.toLowerCase()}_${category.toLowerCase()}`;
-    const prevLvl = Number(props.getProperty(levelKey) || 0) || 0;
+    const levelKey = scope.toLowerCase() + "_" + category.toLowerCase();
+    const prevLvl = Number(levels[levelKey] || 0) || 0;
     if (lvl > prevLvl) {
       const label = category === "Principal"
         ? (scope === "Personal" ? "personal Total Principal" : "combined Personal & Team Principal")
@@ -3104,7 +3127,7 @@ function checkLoginMilestones(authToken) {
         message: `Congratulations! Your ${label} has crossed ₹${lvl.toLocaleString("en-IN")}!`
       });
     } else if (lvl < prevLvl) {
-      props.setProperty(levelKey, String(lvl));
+      drops[levelKey] = lvl;
     }
   };
 
@@ -3117,6 +3140,10 @@ function checkLoginMilestones(authToken) {
     checkMilestone("Team", "Gold", teamGold, goldStep);
   }
 
+  if (Object.keys(drops).length) withScriptLock(() => backendServices.userMilestones(session.email, current => {
+    for (const key of Object.keys(drops)) if (current[key] === levels[key]) current[key] = drops[key];
+    return true;
+  }));
   return JSON.stringify({ milestones });
 }
 
@@ -3132,13 +3159,13 @@ function acknowledgeLoginMilestone(authToken, scope, category, milestoneAmount) 
   if (!["personal", "team"].includes(cleanScope) || !["principal", "gold"].includes(cleanCat) || lvl <= 0) {
     return false;
   }
-  const props = PropertiesService.getScriptProperties();
-  const levelKey = `milestone_level_${session.email}_${cleanScope}_${cleanCat}`;
-  const prevLvl = Number(props.getProperty(levelKey) || 0) || 0;
-  if (lvl > prevLvl) {
-    props.setProperty(levelKey, String(lvl));
-  }
-  return true;
+  if (!Number.isFinite(lvl)) return false;
+  const key = cleanScope + "_" + cleanCat;
+  return withScriptLock(() => !!backendServices.userMilestones(session.email, levels => {
+    if (lvl <= Number(levels[key] || 0)) return false;
+    levels[key] = lvl;
+    return true;
+  }));
 }
 
 /**
@@ -3197,7 +3224,7 @@ backendServices.syncChitSummaryFromNonAuction = function syncChitSummaryFromNonA
       const currTerm = currTermByParty.get(pid) || 0;
       const visSet = visibleTermsByParty.get(pid) || new Set();
       const termAmtMap = ledgerAmtByPartyTerm.get(pid) || new Map();
-      const cRow = chitRows.find((r) => String(r[0] || "") === pid || String(r[1] || "").trim().toLowerCase() === String(pName || "").trim().toLowerCase());
+      const cRow = backendServices.matchParty(chitRows,pid,pName);
       if (!cRow) return;
       const maxNeeded = Math.max(23, 3 + (task.hasTotalTerms ? Number(task.nextTotalTerms || 0) : 0));
       while (cRow.length < maxNeeded) cRow.push("");
@@ -3328,7 +3355,7 @@ backendServices.syncNonAuctionIdReferences = function syncNonAuctionIdReferences
       }
     });
 
-    if (naChanged) backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows);
+    if (naChanged) backendServices.writeFinTabRows(FIN_TABS.NON_AUCTION, nonAucRows, {id:resolvedNewId,oldId,fields:{}});
     if (partiesChanged) backendServices.writeFinTabRows(FIN_TABS.PARTIES, partiesRows);
   });
 };

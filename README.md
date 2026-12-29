@@ -1,3 +1,8 @@
+<!--
+  Description: Explains application setup, workbook routing, recovery and verification.
+  Created By: Aswanth Kumar S
+  Created Date: 2026-12-28
+-->
 # SA Groups (V2.0) — Automated Operations & Finance System
 
 A role-based Google Apps Script Web Application and Google Sheets backend for managing **Chit Funds & Interest Ledgers**, **Gold Holdings**, **Ceremony/Event Contributions**, **Plan My Day Tasks**, and **Automated Email & Billing Workflows**.
@@ -9,14 +14,14 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | File | Purpose |
 | --- | --- |
 | `WebPageAndTriggerHandler.gs` | Core backend RPCs, authentication/session security, encryption helpers, Finance/Non-Auction, Gold, Events, Plan My Day, and Manager Portal handlers |
+| `DataEncryption.gs` | Permanent AES-GCM library and encrypted cell helpers |
 | `TriggersAndSchedules.gs` | Time-driven scheduled jobs, Manager Portal manual trigger handlers, async queue worker, public config, maintenance checks, and year-end `resetSheets` rollover |
 | `AutomatedSelfTest.gs` | 7 modular Apps Script QA self-test suites (`runQaSuite1`–`runQaSuite7` and `runAllAutomatedSelfTests`) using an isolated dummy workbook with in-memory mail capture |
 | `WebPage.html` | Unified single-page frontend (Login, Sign Up, Forgot PIN, Home Dashboard, Finance, Gold, Events, Plan My Day, and Manager Portal: Users, App Details, Triggers) |
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (97 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
-| `browser-regression-tests.cjs` | Browser end-to-end verification script |
+| `regression-tests.cjs` | Local Node.js regression suite (128 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -35,6 +40,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 ## Setup & Deployment (Google Apps Script)
 
 1. Open your Google Apps Script project and add/update:
+   - `DataEncryption.gs` (permanent)
    - `WebPageAndTriggerHandler.gs`
    - `TriggersAndSchedules.gs`
    - `AutomatedSelfTest.gs`
@@ -42,16 +48,30 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
    - `EstimatedChitAmountMail.html`
    - `OwnerMonthlyReportMail.html`
    - `UserDataPurgeArchiveMail.html`
-2. Configure the required keys in the **App Details** sheet (or via **Manager Portal → App Details**).
+2. Before deploying, copy the populated **App Details** tab into the Finance workbook. Preserve encrypted values, headers and formulas. Use the same Apps Script project and encryption properties. Verify the source links before retiring the old tab.
 3. Deploy as a **Web App** (`Execute as: Me`).
 
 ---
+
+## Workbook routing
+
+| Data | Source |
+| --- | --- |
+| Finance and App Details | The active Finance workbook resolved by the existing Finance helper |
+| Users, OTP History, `Gold` (transactions), Events, Plan My Day and operational feedback lookups | `coreVaultSpreadsheetUrl` in Finance → App Details |
+| Live Gold, Silver and GMP | `liveGoldSilverGMPSpreadsheetUrl` in Finance → App Details |
+
+Keep one entry for each routing key. Missing or duplicate routes block access to the affected workbook. Verify the Finance and Core Vault workbooks before deployment. Previous App Details URL properties, old operational workbook names and cached tab locations are ignored. Finance backups now include App Details. Restrict access accordingly.
+
+Use the current verified workbook layout. Keep the same encryption and signing keys. Never share backups or Script Properties in a public repository.
 
 ## Running Tests
 
 ### Local Node Regression Suite
 ```bash
 node regression-tests.cjs
+node regression-tests.cjs --session-only
+node regression-tests.cjs --browser
 ```
 
 ### Apps Script Automated QA Self-Tests
@@ -81,3 +101,33 @@ Use Asia/Kolkata for the project and timers. Install one trigger per handler. Re
 For January through November, assignZeros recalculates changed parties and saves the closing balance as the next existing month's opening balance when automatic carry-forward applies. Manual balances are preserved. On December 28 it fills missing entries only. On December 31 resetSheets carries December's balance into January.
 
 Allow separate time windows for dependent jobs. The Manager Portal can run either alert check on demand. Annual reset is scheduled only.
+
+## Annual reset and retry recovery
+
+Keep one daily resetSheets trigger after the month-end work in India time. On December 31 the script locks the reset, checks the backup against Parties and MonthlyLedger, prepares a nonempty PDF and verifies the next ledger before mailing managers. Current active rows roll into January. Closed parties and other years are retained. A completed run skips repeats. Leave annual_rollover_<workbook ID> in Script Properties. It holds one rolling checkpoint per Finance workbook.
+
+If a run stops, pause edits and inspect Executions, Drive, the checkpoint and Sent mail. Check the backup ID and the December rows before any recovery. A repeat December 31 run can resume a verified backup or ledger write. An interrupted copy, conflicting data, an unfinished previous year or uncertain delivery needs manual reconciliation. Never clear the checkpoint to force another run. After December 31 the daily trigger does not catch up automatically.
+
+Within a queued job each message is reserved before sending. Confirmed messages are skipped on retry. For uncertain results the worker logs the job ID, keeps its _mail receipt and stops the job. Review all recipients and any remaining work before sending anything manually. Separate jobs and provider retries cannot guarantee exactly-once delivery. Profit reports also use hashed party IDs in ChitOverview sheet metadata. Keep IDs unique and stable. A restored row does not start a new reporting cycle.
+
+Use Task IDs for replay protection. Recurring tasks have one successor per parent and respect the inclusive end date. Verify previously sent reports before enabling the profit trigger. No new columns are required after the three state headers have been verified.
+
+## Current deployment
+
+Copy the four permanent Apps Script files and four HTML files listed above into the bound project. The retired migration and hidden-sheet deletion scripts are no longer part of this release. Do not rerun setup. Existing workbooks need Milestone Levels in Users, Chit Metadata in NonAuctionChits and Profit Mail State in ChitOverview, each as the last column.
+
+Keep DATA_ENCRYPTION_KEY, DATA_KEY_CHECK, PIN_PEPPER, PIN_KEY_CHECK, APP_HMAC_SECRET, active sessions, rollover checkpoints and queue state. Run verifyDataEncryption from the editor for a read-only audit. Stop on REVIEW and preserve the original keys and backups. Verification covers marked data and cannot prove that every expected record exists.
+
+Review project editors, workbook access, deployment audience, backup sharing and email recipients before release. Decrypted summaries can be cached on the server. Cache-backed request counters permit requests on cache errors. Avoid shared browser profiles for financial operations.
+
+### Repeated operations and delivery
+
+ChitOverview stores encrypted Profit Mail State per retained party ID. Manual and scheduled runs share one lock and recipient grouping. A pending reservation is flushed before sending. Sent rows are skipped. For pending or review rows, check Sent mail before retrying. Keep state cells and sheet metadata intact. A restored row may still have a delivery receipt. Reconcile delivery before any manual action.
+
+A new or cloned task form generates one request ID. Resubmitting that request reuses its task on sheets with a Task ID column. Intentional new forms remain distinct. Repeating a closing action does not create a second recurring task. Duplicate open system tasks and identical pending email payloads are suppressed. Separate events, provider retries and interrupted external calls do not carry a universal exactly-once guarantee.
+
+Maintenance notices follow the configured window. The app removes retired maintenance keys on load and no longer writes email-based dismissal keys. Feedback timestamps and theme remain local preferences.
+
+## Remember Me
+
+Sign in once with Remember Me selected. The browser stores encrypted email and a non-exportable key in IndexedDB for autofill for up to 30 days. Anyone using the same browser profile can see the filled address. Uncheck Remember Me to forget it. Blocking browser storage may prevent autofill.

@@ -1,11 +1,7 @@
 <!--
-  Purpose: Primary single-page web application UI, client-side state/cache management, and portal views (User & Manager).
-  Created: 2025-01-01 | By: Ashok Aswanth
-  Last Modified: 2026-12-28 | By: Ashok Aswanth
-  Version: V1.0
-  Version History:
-    - V1.0 (2026-12-28, Ashok Aswanth): Unified Login, Manager/User Portal banners & scoping,
-      24K-1K Gold carats, 12h IST Maintenance banner, 140px Action column, and consistent 8px layout gutters.
+  Description: Displays the sign-in screen, dashboards and User and Manager portals.
+  Created By: Ashok Aswanth
+  Created Date: 2025-01-01
 -->
 <!doctype html>
 <html lang="en" data-theme="dark">
@@ -8065,7 +8061,7 @@
           html[data-theme]::-webkit-scrollbar { width: 0; height: 0; }
           body:has(> .navbar #header-last-login:not([hidden])) {
             --portal-header-height: 82px;
-            padding-top: var(--portal-header-height) !important;
+            padding-top: var(--header-end) !important;
           }
           #header-last-login { font-size: 11.5px !important; }
           .navbar .brand-logo-container { max-width: none; }
@@ -8096,7 +8092,7 @@
         body:has(> .portal-session-banner:not([hidden])) {
           /* Let the banner stick to the document scrollport instead of the padded body. */
           overflow: clip visible !important;
-          padding-top: var(--portal-header-height) !important;
+          padding-top: var(--header-end) !important;
         }
         .portal-session-banner:not([hidden]) {
           position: sticky;
@@ -8593,6 +8589,9 @@
           text-decoration: none !important;
         }
 
+        :root[data-theme] body :is(button.action-btn.chit-owner-pill, #home-tab-gold, #home-tab-silver) {
+          border-radius: 999px !important;
+        }
         :root[data-theme] body :is(.filter-pill label, .tasks-filter-btn, .chit-owner-pill, .bullion-filter-tab) {
           border-radius: 999px !important;
           background: transparent !important;
@@ -8963,6 +8962,46 @@
           :root[data-theme] body .auth-card {
             padding-inline: 12px !important;
           }
+        }
+      }
+      @media screen {
+        html[data-theme] body {
+          --page-gap: clamp(8px, 1.2vw, 16px);
+          --page-top: max(var(--page-gap), env(safe-area-inset-top, 0px));
+          --page-side: max(var(--page-gap), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+          --page-bottom: max(var(--page-gap), env(safe-area-inset-bottom, 0px));
+          --header-end: calc(var(--page-top) + var(--portal-header-height));
+          margin: 0;
+          padding-top: var(--header-end) !important;
+          padding-bottom: calc(72px + var(--page-bottom)) !important;
+        }
+        html[data-theme] body.auth-mode { padding-bottom: var(--page-bottom) !important; }
+        html[data-theme] body > header.navbar {
+          inset: var(--page-top) var(--page-side) auto !important;
+          width: auto !important;
+          border-radius: 14px !important;
+          box-sizing: border-box;
+        }
+        body > main {
+          box-sizing: border-box;
+          padding: var(--page-gap) var(--page-side) 0 !important;
+        }
+        @media (max-width: 480px) {
+          html[data-theme] body.auth-mode > main .auth-page-wrapper {
+            padding-inline: 4px !important;
+          }
+        }
+        body.auth-mode > main #tableContainer {
+          min-height: calc(100dvh - var(--header-end) - var(--page-gap) - var(--page-bottom)) !important;
+        }
+        body > .portal-session-banner:not([hidden]) {
+          top: var(--header-end);
+          inline-size: auto;
+          margin-inline: var(--page-side) !important;
+        }
+        html[data-theme] body > nav.footer {
+          bottom: var(--page-bottom) !important;
+          max-width: calc(100% - 2 * var(--page-side)) !important;
         }
       }
     </style>
@@ -10540,21 +10579,6 @@
           if (typeof updateMaintenanceScheduleBanner === "function") updateMaintenanceScheduleBanner();
       }
 
-      // Computes a short deterministic key for local/server maintenance banner dismissal.
-      function getMaintDismissStorageKey(scheduleVal) {
-          let userEmail = "";
-          try {
-              userEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? String(APP_USER_DATA[1]).trim().toLowerCase() : "";
-          } catch (e) {}
-          const raw = String(scheduleVal || "").trim();
-          let hash = 0;
-          for (let i = 0; i < raw.length; i++) {
-              hash = ((hash << 5) - hash) + raw.charCodeAt(i);
-              hash |= 0;
-          }
-          return "maint_dismissed_" + (userEmail || "anon") + "_" + Math.abs(hash);
-      }
-
       // Shows the non-dismissible maintenance banner below the header until the maintenance window ends.
       function updateMaintenanceScheduleBanner() {
           const banner = document.getElementById("maintenance-schedule-banner");
@@ -10591,19 +10615,6 @@
               : rawSched.replace(/\s*GMT\s*[+-]\d{1,2}:?\d{2}/gi, "").trim() + " (IST)";
           textEl.textContent = `Scheduled Maintenance Notice: System maintenance is active/scheduled for ${windowText}.`;
           setPortalNoticeAvailable(banner, true, !banner.hasAttribute("data-available"));
-      }
-
-      // Dismisses the scheduled maintenance banner immediately and persists it for the user's future logins.
-      function dismissMaintenanceScheduleBanner() {
-          const banner = document.getElementById("maintenance-schedule-banner");
-          if (banner) setPortalNoticeAvailable(banner, false);
-          const rawSched = (APP_CONFIG && APP_CONFIG.appScheduledMaintanenceDate) ? String(APP_CONFIG.appScheduledMaintanenceDate).trim() : "";
-          if (!rawSched) return;
-          try { localStorage.setItem(getMaintDismissStorageKey(rawSched), "1"); } catch (e) {}
-          const token = typeof getAuthToken === "function" ? getAuthToken() : "";
-          if (token && typeof google !== "undefined" && google.script && google.script.run) {
-              google.script.run.dismissMaintenanceBanner(rawSched, token);
-          }
       }
 
       // Uses the embedded Drive logo or a supported Google-hosted image from App Details.
@@ -10963,10 +10974,6 @@
           return raw.split(",").map(s => s.trim()).filter(Boolean).map((name, idx) => attachTabId({ name, price: 0, free: true, tabId: "" }, idx));
       }
 
-      // Returns configured Accessible Tabs from APP_CONFIG.appsList (no hardcoded fallback).
-      function getConfiguredAppsList() {
-          return getConfiguredAppsMeta().map(a => a.name);
-      }
 
       // Returns configured free app names for Sign Up auto-selection.
       function getFreePortalModules() {
@@ -11707,11 +11714,6 @@
               setVal('card-ceremony-paid', fmt(d.totalCeremonyPaid || 0));
               cacheTile("ceremonyPaid", { totalCeremonyPaid: Number(d.totalCeremonyPaid) || 0 });
           }
-          if (d.openTaskCount !== undefined) {
-              const openTasksVal = Number(d.openTaskCount) || 0;
-              setVal('card-my-tasks', String(openTasksVal), openTasksVal > 0 ? '#06b6d4' : 'var(--text-heading)');
-              cacheTile("openTasks", { openTaskCount: openTasksVal });
-          }
       }
 
       // Syncs User 2's cache when another user modifies shared data on the server.
@@ -11733,7 +11735,7 @@
                       else if (window.currentActiveTabId === "interestandchit" && typeof loadSheetData === "function") loadSheetData();
                       else if (window.currentActiveTabId === "gold" && typeof showGoldTransactions === "function") showGoldTransactions(true);
                       else if (window.currentActiveTabId === "ceremonial" && typeof showEventContributions === "function") showEventContributions(true);
-                      else if (window.currentActiveTabId === "tasks" && typeof showTasks === "function") showTasks(true);
+                      else if (window.currentActiveTabId === "tasks" && typeof showTasks === "function") showTasks(undefined, true);
                   } else {
                       window.lastKnownSummaryEpoch = String(epoch);
                   }
@@ -11843,7 +11845,7 @@
           } catch (e) {}
           try {
               for (const key of Object.keys(localStorage)) {
-                  if (key === "active_session_email" || key === "remember_me_checked" || key.startsWith("maint_dismissed_")) {
+                  if (key === "remembered_device" || key === "remembered_user" || (key.startsWith("birthday_poppers_") && !/^birthday_poppers_\d{4}_[a-f0-9]{32}$/.test(key)) || key === "active_session_email" || key === "remember_me_checked" || key.startsWith("maint_dismissed_")) {
                       localStorage.removeItem(key);
                   }
               }
@@ -11920,17 +11922,6 @@
       function isUserBirthdayToday(dobVal) {
           if (!dobVal) return false;
           try {
-              if (typeof dobVal === "string" && dobVal.startsWith("ENC_")) {
-                  try {
-                      const key = "Finance Management Encryption";
-                      const b64 = atob(dobVal.substring(4));
-                      let dec = "";
-                      for (let i = 0; i < b64.length; i++) {
-                          dec += String.fromCharCode(b64.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-                      }
-                      dobVal = dec;
-                  } catch (e) {}
-              }
               const today = new Date();
               const curM = today.getMonth();
               const curD = today.getDate();
@@ -12696,7 +12687,7 @@
                     ${nameGroupHtml}
                     <div class="form-group" style="margin-bottom: 0;">
                         <label for="logged-user-identifier" style="font-weight: 600;">Email <span style="color: var(--danger-text)">*</span></label>
-                        <input type="email" id="logged-user-identifier" placeholder="e.g., test@example.com" value="${escapeHtml(emailVal)}" required style="text-align: center;" autocomplete="email" ${CURRENT_AUTH_STATE === "Login" ? 'oninput="renderLoginAttemptHint(null)"' : ""} />
+                        <input type="email" id="logged-user-identifier" placeholder="Enter email" value="${escapeHtml(emailVal)}" required style="text-align: center;" autocomplete="email" ${CURRENT_AUTH_STATE === "Login" ? 'oninput="renderLoginAttemptHint(null)"' : ""} />
                     </div>
                     ${otpGroupHtml}
                     <div class="form-group" style="margin-bottom: 0;">
@@ -12723,6 +12714,64 @@
             `;
       }
 
+      // Keep only encrypted autofill data and a non-exportable browser key on this device.
+      let emailStorageQueue = Promise.resolve();
+      function rememberedEmail(action, email) {
+          const run = async () => {
+              const db = await new Promise((resolve, reject) => {
+                  const request = indexedDB.open("sa-groups-login", 1);
+                  request.onupgradeneeded = () => request.result.createObjectStore("email");
+                  request.onerror = () => reject(request.error);
+                  request.onsuccess = () => resolve(request.result);
+              });
+              try {
+                  const transact = operation => new Promise((resolve, reject) => {
+                      const tx = db.transaction("email", "readwrite");
+                      const request = operation(tx.objectStore("email"));
+                      tx.oncomplete = () => resolve(request.result);
+                      tx.onabort = () => reject(tx.error);
+                  });
+                  if (action === "save") {
+                      const key = await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+                      const iv = crypto.getRandomValues(new Uint8Array(12));
+                      const data = await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(email));
+                      await transact(store => store.put({key,iv,data,expires:Date.now()+30*86400000},"login"));
+                      return "";
+                  }
+                  if (action === "read") {
+                      const item = await transact(store => store.get("login"));
+                      if (!item) return "";
+                      if (item.expires > Date.now()) {
+                          const bytes = await crypto.subtle.decrypt({name:"AES-GCM",iv:item.iv},item.key,item.data);
+                          return new TextDecoder().decode(bytes);
+                      }
+                  }
+                  await transact(store => store.delete("login"));
+                  return "";
+              } finally { db.close(); }
+          };
+          emailStorageQueue = emailStorageQueue.then(run).catch(() => {
+              if (action !== "read") showToast("Browser storage is unavailable. Check Remember Me on this device.", true);
+              return "";
+          });
+          return emailStorageQueue;
+      }
+
+      function restoreRememberedEmail(field, checkbox) {
+          let touched = false;
+          field.addEventListener("input", () => { touched = true; });
+          checkbox.addEventListener("change", () => {
+              touched = true;
+              if (!checkbox.checked) rememberedEmail("remove");
+          });
+          return rememberedEmail("read").then(email => {
+              if (!email || touched || !field.isConnected || field.value || CURRENT_AUTH_STATE !== "Login" || IS_LOGGED_IN) return;
+              field.value = email;
+              checkbox.checked = true;
+              if (document.activeElement === field) document.getElementById("logged-user-pin")?.focus();
+          });
+      }
+
       // Binds submit, Enter-key navigation, focus, and remembered-user state to embedded auth controls.
       function bindEmbeddedAuthEvents(focusInputs) {
           syncSignupAvailability();
@@ -12743,13 +12792,7 @@
           const idEl = document.getElementById("logged-user-identifier");
           const remCb = document.getElementById("remember-me");
           if (idEl) {
-              try {
-                  const savedUser = localStorage.getItem("remembered_user");
-                  if (savedUser) {
-                      idEl.value = savedUser;
-                      if (remCb) remCb.checked = true;
-                  }
-              } catch (e) {}
+              if (CURRENT_AUTH_STATE === "Login" && remCb) restoreRememberedEmail(idEl, remCb);
               idEl.addEventListener("keypress", function(e) {
                   if (e.key === "Enter") {
                       e.preventDefault();
@@ -13240,52 +13283,6 @@
                   input.setSelectionRange(valLen, valLen);
               }
           } catch (e) {}
-      }
-
-      let modalLoadingTimeout = null;
-      // Overlays the active modal with a loading spinner and status message.
-      function showModalLoading(initialText = "Saving changes...") {
-          const modalContent = document.querySelector("#modal .modal-content");
-          if (!modalContent) return;
-          modalContent.classList.add("loading");
-
-          let spinner = modalContent.querySelector(".modal-moon-spinner");
-          if (!spinner) {
-              spinner = document.createElement("div");
-              spinner.className = "section-spinner modal-moon-spinner";
-              spinner.setAttribute("aria-hidden", "true");
-              modalContent.appendChild(spinner);
-          }
-          spinner.style.display = "inline-block";
-
-          let loaderText = modalContent.querySelector(".modal-loading-text");
-          if (!loaderText) {
-              loaderText = document.createElement("div");
-              loaderText.className = "modal-loading-text";
-              modalContent.appendChild(loaderText);
-          }
-          loaderText.textContent = initialText;
-          loaderText.style.display = "block";
-
-          if (modalLoadingTimeout) clearTimeout(modalLoadingTimeout);
-          modalLoadingTimeout = setTimeout(() => {
-              if (modalContent.classList.contains("loading") && loaderText) {
-                  loaderText.textContent = "Still processing, please wait a moment...";
-              }
-          }, 3500);
-      }
-
-      // Hides the modal loading overlay once an async action finishes.
-      function hideModalLoading() {
-          const modalContent = document.querySelector("#modal .modal-content");
-          if (modalContent) {
-              modalContent.classList.remove("loading");
-              const spinner = modalContent.querySelector(".modal-moon-spinner");
-              if (spinner) spinner.style.display = "none";
-              const loaderText = modalContent.querySelector(".modal-loading-text");
-              if (loaderText) loaderText.style.display = "none";
-          }
-          if (modalLoadingTimeout) clearTimeout(modalLoadingTimeout);
       }
 
       (function initGlobalLoadingTextObserver() {
@@ -14025,17 +14022,11 @@
       function toggleEventDropdown(e) { return ceremonialToWhomDropdown.toggle(e); }
       // Filters ceremonial recipient suggestions by the typed query.
       function filterEventToWhom(query = "") { return ceremonialToWhomDropdown.filter(query); }
-      // Renders the list of ceremonial recipient options in the dropdown.
-      function renderEventDropdown(list) { return ceremonialToWhomDropdown.render(list); }
-      // Applies the chosen ceremonial recipient name to the form input.
-      function selectEventToWhom(name) { return ceremonialToWhomDropdown.select(name); }
 
       // Fetches saved finance contact names and metadata for autocomplete.
       function fetchFinanceContactSuggestions(callback, force = false) { return financeContactDropdown.fetchOptions(callback, force); }
       // Filters finance contact suggestions by the typed query.
       function filterFinanceNameSuggestions(query = "") { return financeContactDropdown.filter(query); }
-      // Renders the finance contact suggestion dropdown list.
-      function renderFinanceNameDropdown(list) { return financeContactDropdown.render(list); }
       // Applies the selected finance contact and prefills address, phone, and email.
       function selectFinanceName(name) { return financeContactDropdown.select(name); }
       // Displays all available finance contact suggestions.
@@ -14051,10 +14042,6 @@
       function toggleEventNameDropdown(e) { return ceremonyNameDropdown.toggle(e); }
       // Filters ceremony name suggestions by the typed query.
       function filterEventNames(query = "") { return ceremonyNameDropdown.filter(query); }
-      // Renders the ceremony name suggestion list.
-      function renderEventNameDropdown(list) { return ceremonyNameDropdown.render(list); }
-      // Applies the chosen ceremony name to the form input.
-      function selectEventName(name) { return ceremonyNameDropdown.select(name); }
     </script>
     <script>
       document.addEventListener("focusin", function (e) {
@@ -15382,14 +15369,12 @@
 
       function getBirthdayCelebrationStorageKey(firstName) {
           const year = new Date().getFullYear();
-          const accountKey = String((typeof APP_USER_DATA !== "undefined" && APP_USER_DATA && (APP_USER_DATA[1] || APP_USER_DATA[0])) || "user").trim().toLowerCase();
-          const nameKey = String(firstName || "").trim().toLowerCase();
-          return "birthday_poppers_" + year + "_" + accountKey + "_" + nameKey;
+          return "birthday_poppers_" + year + "_" + window.birthdayTag;
       }
 
       function hasCelebratedBirthdayThisYear(firstName) {
           try {
-              return Boolean(firstName && localStorage.getItem(getBirthdayCelebrationStorageKey(firstName)) === "1");
+              return Boolean(firstName && window.birthdayTag && localStorage.getItem(getBirthdayCelebrationStorageKey(firstName)) === "1");
           } catch (e) {
               return false;
           }
@@ -15397,7 +15382,7 @@
 
       function markBirthdayCelebratedThisYear(firstName) {
           try {
-              if (firstName) localStorage.setItem(getBirthdayCelebrationStorageKey(firstName), "1");
+              if (firstName && window.birthdayTag) localStorage.setItem(getBirthdayCelebrationStorageKey(firstName), "1");
           } catch (e) {}
       }
 
@@ -15853,6 +15838,11 @@
                   pinInput.focus();
               }
               if (resObj && (resObj.success || (typeof resObj.message === "string" && resObj.message.toLowerCase().includes("success")))) {
+                  if (resObj.publicConfig) {
+                      Object.assign(APP_CONFIG, resObj.publicConfig);
+                      publicAppConfigReady = true;
+                      applyAppConfigToUI(resObj.publicConfig);
+                  }
                   window.appAuthEpoch = (window.appAuthEpoch || 1) + 1;
                   AUTH_SESSION_TOKEN = resObj.sessionToken || "";
                   const warnInBackground = document.hidden || backgroundEpoch !== window.portalBackgroundEpoch;
@@ -15867,15 +15857,8 @@
                       APP_USER_NAMES = resObj.userNames;
                   }
 
-                  if (remCb && remCb.checked) {
-                      try {
-                          localStorage.setItem("remembered_user", identifierVal);
-                      } catch (e) {}
-                  } else {
-                      try {
-                          localStorage.removeItem("remembered_user");
-                      } catch (e) {}
-                  }
+                  window.birthdayTag = resObj.birthdayTag || "";
+                  rememberedEmail(remCb?.checked ? "save" : "remove", identifierVal);
 
                   const isMaint = isMaintenanceActiveNow(resObj);
                   if (isMaint) {
@@ -16323,7 +16306,7 @@
               if (/^Success\b/i.test(result)) {
                   clearClientCache();
                   if (identity === normalizeEmailAddress(APP_USER_DATA[1])) {
-                      try { localStorage.removeItem("remembered_user"); } catch (error) {}
+                      rememberedEmail("remove");
                       logoutApp();
                   } else {
                       closePopup();
@@ -17007,7 +16990,7 @@
           switchHomeBullionTab("gold");
           try {
               if (allowTasks && typeof updateTasksBadgeAndCards === "function") {
-                  updateTasksBadgeAndCards();
+                  updateTasksBadgeAndCards(true);
               }
               if (typeof endLoad === "function") endLoad();
               document.body.classList.remove("loading");
@@ -17193,37 +17176,8 @@
               }, ['card-ceremony-paid']);
           }
 
-          if (allowTasks) {
-              loadHomeTileAsync("openTasks", "getHomeOpenTasksTile", (d) => {
-                  const openTasksVal = d.openTaskCount !== undefined ? d.openTaskCount : 0;
-                  setVal('card-my-tasks', String(openTasksVal), openTasksVal > 0 ? '#06b6d4' : 'var(--text-heading)');
-                  if (typeof updateTasksBadgeAndCards === "function") updateTasksBadgeAndCards();
-              }, ['card-my-tasks']);
-
-              loadHomeTileAsync("overdueTasks", "getHomeOverdueTasksTile", (d) => {
-                  const overdueTasksVal = d.overdueTaskCount !== undefined ? d.overdueTaskCount : 0;
-                  setVal('card-overdue-tasks', String(overdueTasksVal), overdueTasksVal > 0 ? '#ff0055' : 'var(--text-heading)');
-                  if (typeof updateTasksBadgeAndCards === "function") updateTasksBadgeAndCards();
-              }, ['card-overdue-tasks']);
-          }
       }
 
-      // Expands or collapses the admin Manual Trigger Controls panel on the Home view.
-      function toggleManualTriggersSection() {
-          const wrap = document.getElementById("manualTriggersWrapper");
-          const txt = document.getElementById("manual-triggers-toggle-text");
-          const icon = document.getElementById("manual-triggers-toggle-icon");
-          if (!wrap) return;
-          if (wrap.style.display === "none" || !wrap.style.display) {
-              wrap.style.display = "block";
-              if (txt) txt.textContent = "Hide";
-              if (icon) icon.style.transform = "rotate(180deg)";
-          } else {
-              wrap.style.display = "none";
-              if (txt) txt.textContent = "Show";
-              if (icon) icon.style.transform = "rotate(0deg)";
-          }
-      }
 
       // Executes a server-side manual trigger endpoint with confirmation, loading state, and error handling.
       function triggerManualAction(serverFn, confirmMsg, defaultSuccessMsg, errorPrefix, onDone) {
@@ -17582,7 +17536,7 @@
       // Manually archives or deletes tasks closed over configured retention days ago (defaults to 15 days).
       function triggerManualCleanupClosedTasks() {
           const days = getDynamicTriggerConfigInt("closedTasksRetentionDays", 15);
-          triggerManualAction("executeManualCleanupClosedTasks", `Are you sure you want to clean up tasks closed more than ${days} days ago?`, `Closed tasks older than ${days} days cleaned up successfully.`, "Error cleaning closed tasks", () => {
+          triggerManualAction("executeManualCleanupClosedTasks", `Delete closed or completed tasks with due dates more than ${days} days ago?`, `Closed tasks older than ${days} days cleaned up successfully.`, "Error cleaning closed tasks", () => {
               try { if (typeof updateTasksBadgeAndCards === "function") updateTasksBadgeAndCards(); } catch (e) {}
           });
       }
@@ -19234,7 +19188,7 @@
                           <td style="font-weight:700; color:var(--accent-text); font-family:var(--font-main); white-space:nowrap;">${escapeHtml(item.sheetName || "")}${phoneLink}</td>
                           <td style="font-family:var(--font-main);">${chitTypeLabel}</td>
                           <td style="text-align:center; font-family:var(--font-main);">${item.chitTerm || ""}</td>
-                          <td>${amount == null || amount === "" ? "&mdash;" : chitVal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</td>
+                          <td>${amount == null || amount === "" ? "" : chitVal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</td>
                       `;
                       table.appendChild(tr);
                   });
@@ -19255,8 +19209,9 @@
 
               const summaryFooter = document.createElement("div");
               summaryFooter.style.cssText = "padding: 10px 0; background: transparent; border: none; display: flex; justify-content: space-between; align-items: center; margin-top: 10px;";
+              if (!paid) summaryFooter.style.display = "block";
               summaryFooter.innerHTML = `
-                  <span style="font-weight:700; color:var(--text-muted); --component-font-size:13.5px;">${paid ? "Total " + label : "Grand Total (Expected Chit Amount)"} (${chitList.length} ${chitList.length === 1 ? 'Party' : 'Parties'})</span>
+                  <span style="font-weight:700; color:var(--text-muted); --component-font-size:13.5px;">${paid ? "Total " + label : "Grand Total (Expected Chit Amount)"} (${chitList.length} ${chitList.length === 1 ? 'Party' : 'Parties'})${paid ? "" : ":"}</span>
                   <strong>${grandChitTotal.toLocaleString("en-IN", { style: "currency", currency: "INR" })}</strong>
               `;
               modalBody.appendChild(summaryFooter);
@@ -19848,6 +19803,7 @@
               })
               .updateChitSummary(JSON.stringify({
                   sheetCol: sheetCol,
+                  partyId: currentCell.partyId,
                   cellUpdates: [{ row: sheetRow, value: newVal }],
                   sessionToken: getAuthToken()
               }));
@@ -20218,6 +20174,7 @@
           const popup = document.getElementById("editchitsummarypopup");
           if (!popup) return;
 
+          popup.dataset.partyId = rawData[0]?.[columnIndex]?.partyId || "";
           document.getElementById("editchit-sheet-col").value = sheetCol;
           document.getElementById("editchit-col-index").value = columnIndex;
           popup.setAttribute("data-chit-value", chitValue);
@@ -20421,6 +20378,7 @@
           })
           .updateChitSummary(JSON.stringify({
               sheetCol: sheetCol,
+              partyId: popup.dataset.partyId,
               cellUpdates: updates,
               sessionToken: getAuthToken()
           }));
@@ -21428,17 +21386,6 @@
                           td.textContent = mgrEmails.length > 0 ? mgrEmails.map((em) => getUserDisplayName(em)).join(", ") : "";
                       } else if (rowIndex !== 0 && (col === colMap.dobIdx || col === colMap.pinDateIdx) && row[col]) {
                           let dateVal = row[col];
-                          if (typeof dateVal === "string" && dateVal.startsWith("ENC_")) {
-                              try {
-                                  const key = "Finance Management Encryption";
-                                  const b64 = atob(dateVal.substring(4));
-                                  let dec = "";
-                                  for (let i = 0; i < b64.length; i++) {
-                                      dec += String.fromCharCode(b64.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-                                  }
-                                  dateVal = dec;
-                              } catch (e) {}
-                          }
                           td.textContent = formatDateDDMMYYYY(dateVal);
                       } else if (rowIndex !== 0 && col === colMap.lastLoginIdx && row[col]) {
                           td.textContent = formatLastLoggedInDate(row[col]);
@@ -23257,17 +23204,6 @@
       // Normalizes arbitrary date values into YYYY-MM-DD strings for HTML date inputs.
       function formatIsoDateForInput(val) {
           if (!val) return "";
-          if (typeof val === "string" && val.startsWith("ENC_")) {
-              try {
-                  const key = "Finance Management Encryption";
-                  const b64 = atob(val.substring(4));
-                  let dec = "";
-                  for (let i = 0; i < b64.length; i++) {
-                      dec += String.fromCharCode(b64.charCodeAt(i) ^ key.charCodeAt(i % key.length));
-                  }
-                  val = dec;
-              } catch (e) {}
-          }
           if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
               return val.trim();
           }
@@ -24882,14 +24818,6 @@
           window.appDetailsPage = Math.max(1, Number(window.appDetailsPage) || 1);
           const adPage = window.appDetailsPage;
           const adPageSize = 10;
-          const adCacheKey = `appDetailsData_v2_p${adPage}`;
-          const cachedPayload = !force ? APP_CLIENT_CACHE.get(adCacheKey, 120000) : null;
-          if (cachedPayload && Array.isArray(cachedPayload.rows) && !cachedPayload.rows.some(r => String(r && r.key || "").startsWith("ENC_"))) {
-              endLoad();
-              buildAppDetailsUI(cachedPayload.rows, cachedPayload);
-              return;
-          }
-
           tc.innerHTML = "";
           const loadToken = beginLoad();
           const authEpoch = window.appAuthEpoch;
@@ -24908,9 +24836,6 @@
                       if (data?.success === false) {
                           handleLoadError("Failed to load App Details", new Error(data.message), tc, "Tab: App Details (getAppDetailsData)");
                       } else if (data && !Array.isArray(data) && Array.isArray(data.rows)) {
-                      if (data.rows.length > 0 && !data.rows.some(r => String(r && r.key || "").startsWith("ENC_"))) {
-                          APP_CLIENT_CACHE.set(adCacheKey, data);
-                      }
                       buildAppDetailsUI(data.rows, data);
                   } else {
                       const rows = Array.isArray(data) ? data : [];
@@ -24924,7 +24849,7 @@
                   }
                   handleLoadError("Failed to load App Details", err, tc, "Tab: App Details (getAppDetailsData)");
               })
-              .getAppDetailsData(getAuthToken(), { page: adPage, pageSize: adPageSize, refresh: force });
+              .getAppDetailsData(getAuthToken(), { page: adPage, pageSize: adPageSize, refresh: true });
           } else {
               endLoad();
               handleLoadError("Failed to load App Details", new Error("The App Details service is unavailable."), tc, "Tab: App Details (getAppDetailsData)");
@@ -26217,7 +26142,6 @@
               window.appDetailsPage = page;
               const startIdx = (page - 1) * pageSize;
               const payload = { rows: sorted.slice(startIdx, startIdx + pageSize), page, pageSize, totalCount, totalPages };
-              APP_CLIENT_CACHE.set(`appDetailsData_v2_p${page}`, payload);
               buildAppDetailsUI(payload.rows, payload);
           } else {
               renderAppDetailsManagement(true);
@@ -26618,7 +26542,7 @@
           const authEpochAtStart = window.appAuthEpoch;
           google.script.run
               .withSuccessHandler((cfg) => {
-                  if (!cfg || typeof cfg !== "object") return;
+                  if (!cfg || typeof cfg !== "object" || authEpochAtStart !== window.appAuthEpoch || IS_LOGGED_IN) return;
                   const wasUnderMaintenance = Boolean(APP_CONFIG.isUnderMaintenance || window.maintenanceActive);
                   Object.assign(APP_CONFIG, cfg);
                   publicAppConfigReady = true;
@@ -27007,26 +26931,6 @@
           showCustomAlert("Notice", String(msg));
       };
 
-      // Opens confirmation and approves a pending user account directly from the UI.
-      function directApproveUser(userEmail) {
-          if (!userEmail) return;
-          window.targetApproveUserEmail = userEmail;
-          const targetEl = document.getElementById("approve-user-target-email");
-          if (targetEl) targetEl.textContent = userEmail;
-          openPopup("approveuser", "Approve User", "Yes, Approve", () => {
-              closePopup();
-              document.body.classList.add("loading");
-              google.script.run.withSuccessHandler((res) => {
-                  document.body.classList.remove("loading");
-                  showToast(res);
-                  clearClientCache();
-                  showUsers(true);
-              }).withFailureHandler((err) => {
-                  document.body.classList.remove("loading");
-                  showToast("Error approving user: " + (err.message || err));
-              }).approveUserDirect(userEmail, getAuthToken());
-          });
-      }
 
       // Opens confirmation and rejects a pending user account directly from the UI.
       function directRejectUser(userEmail, isAccessRequest = false) {
@@ -27067,9 +26971,7 @@
                   return;
               }
               closePopup();
-              try {
-                  localStorage.removeItem("remembered_user");
-              } catch (e) {}
+              rememberedEmail("remove");
               logoutApp();
               showToast(res);
           })
@@ -27082,6 +26984,7 @@
       }
 
       // Fetches tasks summary from server and updates bottom bar badge and dashboard cards.
+      let taskSummaryRequest = 0;
       function updateTasksBadgeAndCards(force = false) {
           if (!IS_LOGGED_IN || document.body.classList.contains("auth-mode")) return;
           const badgeInit = document.getElementById("tasks-nav-badge");
@@ -27120,14 +27023,22 @@
               }
           };
 
+          if (force) APP_CLIENT_CACHE.remove("tasksSummary");
           const cachedSum = !force ? APP_CLIENT_CACHE.get("tasksSummary", 120000) : null;
           if (cachedSum) {
               applyTasksSummary(cachedSum);
               return;
           }
           if (typeof google === "undefined" || !google.script || !google.script.run) return;
-          google.script.run.withSuccessHandler((result) => {
-              if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || document.body.classList.contains("auth-mode")) return;
+          const request = ++taskSummaryRequest;
+          google.script.run.withFailureHandler(() => {
+              if (request !== taskSummaryRequest || authEpoch !== window.appAuthEpoch) return;
+              for (const id of ["tasks-nav-badge", "card-my-tasks", "card-overdue-tasks"]) {
+                  const field = document.getElementById(id);
+                  if (field) field.textContent = "Unavailable";
+              }
+          }).withSuccessHandler((result) => {
+              if (request !== taskSummaryRequest || authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || document.body.classList.contains("auth-mode")) return;
               APP_CLIENT_CACHE.set("tasksSummary", result);
               applyTasksSummary(result);
           }).getTasksSummary(getAuthToken());
@@ -27185,6 +27096,10 @@
       }
 
       // Resets the task modal and populates assignees to create a new task.
+      function newTaskRequestId() {
+          return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,"0")).join("");
+      }
+
       function openNewTaskPopup(task = null) {
           const form = document.getElementById("taskspopup");
           if (!form) return;
@@ -27227,6 +27142,7 @@
               dueDateInput.value = "";
           }
 
+          form.dataset.requestId = newTaskRequestId();
           openPopup("tasks", "Assign New Task", "Assign Task", submitNewTask);
       }
 
@@ -27326,6 +27242,7 @@
       function openCloneTaskPopup(task) {
           if (!task) return;
 
+          document.getElementById("taskspopup").dataset.requestId = newTaskRequestId();
           openPopup("tasks", "Clone Task", "Create Cloned Task", submitNewTask);
 
           const editIdEl = document.getElementById("task-edit-id");
@@ -27453,6 +27370,7 @@
           const existingCalId = formEl ? formEl.getAttribute("data-calendar-event-id") : "";
 
           const payload = {
+              requestId: isEditing ? "" : formEl?.dataset.requestId,
               assignee: assigneeVal,
               description: descEl.value.trim(),
               priority: (priorityEl && priorityEl.value === "High") ? "High" : "Normal",
@@ -27619,7 +27537,7 @@
 
           const userEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim() : "";
           const myClean = extractCleanEmailClient(userEmail);
-          const taskCacheKey = "tasksDir_" + (isAdminUser() ? "admin" : myClean);
+          CURRENT_TASKS_DATA = [];
 
           const renderTasksFromResult = (result) => {
               let data = [];
@@ -27657,7 +27575,7 @@
                   pill.className = "tasks-filter-btn" + (isActive ? " is-active" : "");
                   pill.style.cssText = `padding: 6px 14px; --component-font-size: 12px; font-weight: ${isActive ? '700' : '600'}; border-radius: 30px; cursor: pointer; transition: all 0.2s;`;
                   pill.textContent = f.label;
-                  pill.onclick = () => showTasks(f.id);
+                  pill.onclick = () => { CURRENT_TASKS_FILTER = f.id; renderTasksFromResult(CURRENT_TASKS_DATA); };
                   pillsWrap.appendChild(pill);
               });
 
@@ -27727,7 +27645,7 @@
               } else if (CURRENT_TASKS_FILTER === "OVERDUE") {
                   filtered = filtered.filter(t => isOpenTask(t) && t.dueDate && t.dueDate < todayStr);
               } else if (CURRENT_TASKS_FILTER === "CLOSED") {
-                  filtered = filtered.filter(t => String(t.status || "").toLowerCase() === "closed");
+                  filtered = filtered.filter(t => ["closed", "completed"].includes(String(t.status || "").trim().toLowerCase()));
               }
 
               filtered = filtered.filter(task => matchesTaskDelegation(task, myEmail, CURRENT_TASKS_DELEGATION));
@@ -27748,7 +27666,7 @@
                   autoDeleteNotice.style.cssText = "display: flex; align-items: center; gap: 8px; margin: 0 0 14px; padding: 9px 14px; background: rgba(99, 102, 241, 0.08); border: 1px solid rgba(99, 102, 241, 0.25); border-radius: 12px; --component-font-size: 12px; color: var(--text-muted); line-height: 1.4;";
                   autoDeleteNotice.innerHTML = `
                   <i class="material-icons" style="--component-font-size: 16px; color: var(--accent-text); flex-shrink: 0;">info</i>
-                  <span>Closed tasks older than 30 days will be automatically deleted.</span>
+                  <span>Only closed or completed tasks with due dates more than ${getDynamicTriggerConfigInt("closedTasksRetentionDays", 15)} days ago are automatically deleted.</span>
               `;
                   container.appendChild(autoDeleteNotice);
               }
@@ -27919,15 +27837,8 @@
                   });
               });
 
-              updateTasksBadgeAndCards();
+              updateTasksBadgeAndCards(true);
           };
-
-          const cachedTasks = !force ? APP_CLIENT_CACHE.get(taskCacheKey, 120000) : null;
-          if (cachedTasks) {
-              endLoad();
-              renderTasksFromResult(cachedTasks);
-              return;
-          }
 
           const token = beginLoad();
           const authEpoch = window.appAuthEpoch;
@@ -27935,7 +27846,6 @@
           .withSuccessHandler((result) => {
               endLoad();
               if (isLoadStale(token, 'tasks', authEpoch)) return;
-              APP_CLIENT_CACHE.set(taskCacheKey, result);
               renderTasksFromResult(result);
           }).withFailureHandler((err) => {
               endLoad();
@@ -28258,6 +28168,9 @@
           window.pendingReopenToken = "";
           window.financeChanged = false;
           clearClientCache();
+          window.birthdayTag = "";
+          CURRENT_TASKS_DATA = [];
+          window.allCeremonyData = null;
           clearRetiredBrowserStorage();
           APP_USER_DATA = [];
           APP_USER_NAMES = [];
