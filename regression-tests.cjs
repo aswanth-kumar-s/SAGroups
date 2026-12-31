@@ -1357,6 +1357,9 @@ run("current-month overview makes one request and offers retry after the deadlin
     requests[1].success('{"data":[]}');
     assert.equal(container.currentMonthReady, true);
     assert.match(container.innerHTML, /No transactions for this month/);
+    browser.showCurrentMonthOverview(null,"tableContainer",true,{data:[]});
+    assert.equal(requests.length,2);
+    assert.equal(container.currentMonthReady,true);
     assert.equal(timers.size, 0);
 });
 
@@ -1594,6 +1597,39 @@ run("ceremony writes reject negative amounts before opening Sheets", () => {
     }
 });
 
+run("a complete ledger save updates just the changed months and keeps other ciphertext intact", () => {
+    const {context:c}=makeServer(), b=c.backendServices;
+    const months="January February March April May June July August September October November December".split(" ");
+    const rows=months.map(m=>["P","2026",m,...Array(11).fill("")]);
+    const headers=Array(14).fill("header"), raw=[headers,["Other"],...rows.map(row=>row.slice()),["Other2"]];
+    const stats={writes:0}, sheet=fakeSheet(raw,stats);
+    let encrypted=0;
+    b.encryptValue=v=>{encrypted++;return "sealed:"+v;};
+    const changes=rows.map(r=>r.slice());
+    changes[6][9]=0;
+    changes[6][12]=300;
+    changes[7][7]=125;
+    b.saveLedgerMonths({headers,sheet,rows:[["Other"],...rows,["Other2"]]},"P","2026",changes);
+    assert.equal(stats.writes,1);
+    assert.equal(encrypted,3);
+    assert.equal(raw[8][9],"sealed:0");
+    assert.equal(raw[8][12],"sealed:300");
+    assert.equal(raw[9][7],"sealed:125");
+    assert.deepEqual(raw[1],["Other"]);
+    assert.deepEqual(raw[14],["Other2"]);
+    assert.deepEqual(raw[7],rows[5]);
+    assert.deepEqual(raw[10],rows[8]);
+});
+
+run("queued finance refresh keeps different owner scopes separate", () => {
+    const {context:c,triggers}=makeServer(),b=c.backendServices,seen=[];
+    b.refreshChitOverview=scope=>seen.push([...scope].join(","));
+    for(const owner of ["a@example.test","a@example.test","b@example.test"])
+        assert(b.enqueueAsyncAppDetailNotification({type:"refreshChitOverview",owner}));
+    c.flushAsyncNotificationQueue({triggerUid:triggers[0].getUniqueId(),authMode:clockAuth});
+    assert.deepEqual(seen.sort(),["a@example.test","b@example.test"]);
+});
+
 run("a ledger edit checks and writes the displayed year and rejects a stale overview snapshot", () => {
     const {context} = makeServer();
     const svc = context.backendServices;
@@ -1620,6 +1656,11 @@ run("a ledger edit checks and writes the displayed year and rejects a stale over
     const stale = save();
     assert.equal(stale.conflict, true);
     assert.equal(JSON.parse(stale.sheetData).find(row => row[0] === month)[6], 123);
+    snap[6]=123;
+    const fromHome=JSON.parse(context.saveEditedData("Ledger",JSON.stringify(edit),"token",JSON.stringify(snap),true));
+    assert.match(fromHome.message,/^Success/);
+    assert.equal(fromHome.overview.data[1][6],234);
+    assert.equal(fromHome.sheetData,undefined);
 });
 
 run("editing an empty earlier ledger month preserves a later entry when empty and propagates when interest data is entered", () => {
@@ -2766,7 +2807,7 @@ run("full-lifecycle end-to-end: signup, OTP, login, forgot PIN, finance, gold, e
     assert.match(context.deleteEventContribution(evId, userToken), /Success/i);
 
     // 5. Tasks: create -> list -> complete -> delete
-    const taskRes = context.createTask(JSON.stringify({ sessionToken: userToken, assignee: userEmail, description: "Verify E2E", dueDate: "2026-12-30", priority: "High" }));
+    const taskRes = context.createTask(JSON.stringify({ sessionToken: userToken, assignee: userEmail, description: "Verify E2E", dueDate: context.formatDateIST(new Date(Date.now()+86400000)), priority: "High" }));
     assert.match(String(taskRes), /Success/i);
     const tasksList = JSON.parse(context.getTasks(userToken));
     assert(tasksList.length >= 1);
@@ -3020,7 +3061,7 @@ run("collected interest adds signed receipts to chit amounts only on combined ac
     services.readDecryptedFinTab = () => ({rows: cases.map((_,i) => [String(i), "Party " + i, email])});
     services.buildVirtualPartyGrid = party => {
         const [received, chit, principal = 10000] = cases[Number(party[0])];
-        const row = ["", "2026-01-01", principal, 2, 200, 0, received, chit ? (party[0] === "4" ? 1 : 2) : "", chit ? 50000 : "", chit, 0];
+        const row = ["", "2026-01-01", principal, 2, 200, 0, received, party[0] !== "3" ? (party[0] === "4" ? 1 : 2) : "", party[0] !== "3" ? 50000 : "", chit, 0];
         const grid = [["Owner", email], [], ...Array.from({length:12}, () => [])];
         const index = new Date().getMonth() + 2;
         grid[index] = row;
@@ -3029,12 +3070,20 @@ run("collected interest adds signed receipts to chit amounts only on combined ac
     };
     const summary = JSON.parse(services.computeDashboardSummary(email));
     assert.deepEqual(summary.interestCollectedSheets.map(item => item.interestAmount), [1300, 700, 0, 300]);
-    assert.deepEqual(summary.chitDueSheets.map(row => row.expectedChitAmount), [1000, 400, ""]);
-    assert.equal(summary.totalChitDueAmount, 1400);
+    assert.equal(summary.chitDueSheets.length,0);
+    assert.equal(summary.totalChitDueAmount,0);
     assert.equal(summary.totalChitPaidAmount, 4000);
     assert.equal(summary.chitPaidSheets.length, 5);
     assert.equal(summary.totalInterestCollected, 2300);
     assert.equal(summary.byOwner.Owner.interestCollected, 2300);
+    for (const i of [0,2,4]) cases[i][1]="";
+    const due=JSON.parse(services.computeDashboardSummary(email));
+    assert.deepEqual(due.chitDueSheets.map(row=>row.expectedChitAmount),[1000,400,""]);
+    assert.equal(due.totalChitDueAmount,1400);
+    cases[2][1]=0;
+    const zero=JSON.parse(services.computeDashboardSummary(email));
+    assert.equal(zero.chitDueCount,2);
+    assert(zero.chitPaidSheets.some(r=>r.sheetName==="Party 2" && r.amount===0));
 });
 
 run("QA captures direct and queued mail before transport and excludes test recipients from live mail", () => {
@@ -4170,6 +4219,15 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                         ["8 g", "₹1,279.20", "₹1,280.00"], ["10 g", "₹1,599.00", "", "-1"],
                         ["100 g", "₹15,990.00", "", "₹10 ▼"], ["1 kg", "₹1,59,900.00", "", "-100"]
                     ]));
+                    else if (method === "saveEditedData") {
+                        window.saveCalls = (window.saveCalls || 0)+1;
+                        window.finishSave = () => success?.(JSON.stringify({message:"Success - Data saved successfully",
+                            overview:{data:[["Organiser","Date","Principal","Interest","Actual","Previous","Received","Term","Type","Chit","Balance","Action"],
+                                ["Updated ledger(Owner)","","","","","","-50",1,10000,50,0,"Edit"]]}}));
+                    }
+                    else if (method === "getAllActiveChitsDetails") {
+                        window.finishChits = result => success?.(result);
+                    }
                     else if (method === "getCurrentMonthData") {
                         success?.(JSON.stringify({ data: [
                             ["Organiser", "Date", "Principal", "Rate", "Interest", "Previous balance", "Received", "Term", "Type", "Chit amount", "Balance", "Action"],
@@ -4484,6 +4542,31 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 monthOverview.querySelector("tbody td")?.textContent === "Example ledger" &&
                 monthOverview.querySelector("tbody td:nth-child(3)")?.textContent === "0" &&
                 monthOverview.querySelector(".action-col")?.textContent === "Edit";
+            APP_CLIENT_CACHE.set("allActiveChitsDetails","[]");
+            showChitsEndingThisYearModal();
+            await Promise.resolve();
+            const chitDialog = document.querySelector("#modal .modal-body");
+            const waitedForChits = chitDialog.querySelector(".modal-loader-inline")?.getBoundingClientRect().height > 0;
+            window.finishChits(JSON.stringify([{chitName:"Sample chit",endsSooner:true,currentTerm:19,owner:"Owner"}]));
+            const chitsReady = chitDialog.textContent.includes("Sample chit");
+            closePopup();
+            APP_CLIENT_CACHE.set("allActiveChitsDetails",JSON.stringify([{chitName:"Cached chit",endsSooner:true,currentTerm:19,owner:"Owner"}]));
+            showChitsEndingThisYearModal();
+            await Promise.resolve();
+            const cachedChitsReady = chitDialog.textContent.includes("Cached chit");
+            window.finishChits("[]");
+            const emptyChitsReady = chitDialog.textContent.includes("No active chits");
+            closePopup();
+            openEditMonthRecordModal({rowValues:["Example ledger","","","","","","",1,10000,50],sheetName:"Example ledger",isOverviewTable:true});
+            document.getElementById("modal-edit-fill-amount").click();
+            saveMonthRecordFromModal();
+            saveMonthRecordFromModal();
+            await Promise.resolve();
+            const savingDialog = document.querySelector("#modal .modal-content");
+            const savingVisible = window.saveCalls===1 && savingDialog.classList.contains("loading") && document.body.classList.contains("loading");
+            window.finishSave();
+            const savedVisible = !document.body.classList.contains("loading") && !savingDialog.classList.contains("loading") &&
+                monthOverview.textContent.includes("Updated ledger") && !monthOverview.currentMonthPending;
             const homeGold = document.querySelector("#home-gold-rates-container .welcome-rate-grid");
             const homeSilver = document.querySelector("#home-silver-rates-container .welcome-rate-grid");
             const sharedGold = homeGold?.innerHTML === quoteCards.innerHTML &&
@@ -4598,6 +4681,26 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             });
             stopBirthdayCelebration();
             openEditMonthRecordModal({ rowValues: ["March", "", 500, 5, 25, 70], prevMonthCurBal: 45 });
+            const fill = document.getElementById("modal-edit-fill-amount");
+            const received = document.getElementById("modal-edit-actual-interest");
+            const chitAmount = document.getElementById("modal-edit-chit-amount");
+            const termField = document.getElementById("modal-edit-chit-term");
+            fill.click();
+            const interestFilled = received.value==="25";
+            termField.value="3";
+            fill.click();
+            const missingChit = received.value==="25" && !!chitAmount.closest(".form-group").querySelector(".field-error-msg");
+            chitAmount.value="42.5";
+            fill.click();
+            const netFilled = received.value==="-17.5";
+            chitAmount.value="0";
+            fill.click();
+            const acceptsZero = received.value==="25";
+            document.getElementById("modal-edit-principal").value="";
+            document.getElementById("modal-edit-interest").value="";
+            chitAmount.value="42.5";
+            fill.click();
+            const chitOnly = received.value==="-42.5";
             const modalBounds = document.querySelector("#modal > .modal-content").getBoundingClientRect();
             const desktopDialogFits = modalBounds.width <= 760 && modalBounds.width <= innerWidth - 54;
             const buttonRadii = [document.querySelector("#modal-submit-btn"),
@@ -4838,6 +4941,9 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 ["Filters share the pill radius and modal buttons share the save radius" + (filterRadiusMatches && buttonRadiusMatches ? "" :
                     " (" + [filterRadii, buttonRadii].join("; ") + ")"), filterRadiusMatches && buttonRadiusMatches],
                 ["The Previous Month Balance formula and edit icons share the same dimensions", balanceIconsMatch],
+                ["Ending chits waits for fresh data and handles cached JSON and empty lists",waitedForChits && chitsReady && cachedChitsReady && emptyChitsReady],
+                ["Finance save stays busy until the returned overview replaces the old rows", savingVisible && savedVisible],
+                ["Finance amount shortcut handles interest, chit, net, missing and zero",interestFilled && missingChit && netFilled && acceptsZero && chitOnly],
                 ["Previous Month Balance uses the shared formula color and restores the balance" + (formulaRestored ? "" :
                     " (" + [initialFormula, manualSelection, balanceInput.disabled, balanceInput.value, inactiveFormulaColor, headingColor].join(", ") + ")"), formulaRestored],
                 ["Home task summary shows assigned work without filters", taskMineOnly],

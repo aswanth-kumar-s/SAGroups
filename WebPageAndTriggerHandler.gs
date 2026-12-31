@@ -1711,7 +1711,7 @@ function invalidateSummaryCache_() {
       keys.push("ceremonialToWhom_" + userEmail);
       keys.push("ceremonyNames_" + userEmail);
       keys.push("dashboardSummary_" + userEmail);
-      keys.push("dashboardSummary_v7_" + userEmail);
+      keys.push("dashboardSummary_current_" + userEmail);
       keys.push("interestSummary_" + userEmail);
       keys.push("currentMonthData_" + userEmail);
       keys.push("chitSummary_" + userEmail);
@@ -5134,7 +5134,7 @@ function getDashboardSummary(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({});
   const targetEmail = session.email;
-  const cacheKey = `dashboardSummary_v7_${targetEmail}`;
+  const cacheKey = `dashboardSummary_current_${targetEmail}`;
   return getOrComputeSummary_(cacheKey, () => {
     const summary = backendServices.computeDashboardSummary(targetEmail);
     try {
@@ -5156,7 +5156,7 @@ function getDashboardSummary(authToken) {
 * Helper for independent Finance/Chits tile endpoints using cached dashboard summary.
 */
 backendServices.getDashboardFinanceChitsCached = function getDashboardFinanceChitsCached(targetEmail) {
-  const cacheKey = `dashboardSummary_v7_${targetEmail}`;
+  const cacheKey = `dashboardSummary_current_${targetEmail}`;
   const raw = getOrComputeSummary_(cacheKey, () => backendServices.computeDashboardSummary(targetEmail));
   return typeof raw === "string" ? JSON.parse(raw) : (raw || {});
 };
@@ -5473,7 +5473,8 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
     const col7Num = cleanNum(col7Raw);
 
     const paid = targetRowValues[9];
-    if (paid != null && String(paid).trim() !== "") {
+    const hasChitAmount = paid != null && String(paid).trim() !== "";
+    if (hasChitAmount) {
       const amount = cleanNum(paid);
       totalChitPaidAmount += amount;
       chitPaidSheets.push({
@@ -5482,7 +5483,7 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
       });
     }
 
-    if (chitTermThisMonth > 0 && col7Num >= 0) {
+    if (chitTermThisMonth > 0 && !hasChitAmount && col7Num >= 0) {
       const chitVal = cleanNum(targetRowValues[8]);
       const chitDueAmt = cleanNum(targetRowValues[9]);
       if (!dueMatrix) {
@@ -6220,7 +6221,7 @@ backendServices.financeStateName = function financeStateName(tab) {
   return tab === FIN_TABS.NON_AUCTION ? "Chit Metadata" : tab === FIN_TABS.CHIT ? "Profit Mail State" : "";
 };
 
-backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledgerScope, refresh = false) {
+backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledgerScope, refresh = false, cacheResult = true) {
   if (!executionCache.finTabs) executionCache.finTabs = {};
   if (!refresh && executionCache.finTabs[tabName]) return executionCache.finTabs[tabName];
 
@@ -6284,7 +6285,7 @@ backendServices.readDecryptedFinTab = function readDecryptedFinTab(tabName, ledg
   const res = { sheet: sheet, headers: headers, rows: rows };
   if (ledgerScope) return res;
   executionCache.finTabs[tabName] = res;
-  backendServices.putScriptCacheJson(cacheKey, { headers: headers, rows: rows }, 21600);
+  if (cacheResult) backendServices.putScriptCacheJson(cacheKey, { headers: headers, rows: rows }, 21600);
   return res;
 };
 
@@ -7405,11 +7406,37 @@ backendServices.editLedgerMonth = function editLedgerMonth(label) {
 };
 
 /**
-* Applies monthly interest and chit row edits in MonthlyLedger and recalculates balances.
+* Writes changed months in place for a complete, ordered ledger block.
 */
+backendServices.saveLedgerMonths = function saveLedgerMonths(tab, partyId, year, months) {
+  const indices = [];
+  tab.rows.forEach((row,i)=>{
+    if (String(row[0])===partyId && String(row[1])===year) indices.push(i);
+  });
+  const aligned = months.length===12 && tab.sheet && tab.headers?.length===14 && indices.length===months.length &&
+    indices.every((index,i)=> index===indices[0]+i && tab.rows[index].length===14 &&
+      String(tab.rows[index][2]).trim().toLowerCase()===String(months[i][2]).trim().toLowerCase());
+  if (!aligned) {
+    const others = tab.rows.filter(r=>String(r[0])!==partyId || String(r[1])!==year);
+    backendServices.writeFinTabRows(FIN_TABS.LEDGER,[...others,...months]);
+    return;
+  }
+  const changed = indices.map((index,i)=>months[i].some((v,col)=>String(v ?? "")!==String(tab.rows[index][col] ?? "")));
+  const first = changed.indexOf(true);
+  if (first<0) return;
+  const last = changed.lastIndexOf(true);
+  const rows = months.slice(first,last+1).map(row=>row.slice(3,14).map(value=>
+    value==null || value==="" ? "" : backendServices.encryptValue(String(value))));
+  tab.sheet.getRange(indices[first]+2,4,rows.length,11).setValues(rows);
+  backendServices.invalidateFinCache();
+  const updated = tab.rows.slice();
+  indices.forEach((index,i)=>{updated[index]=months[i].slice();});
+  executionCache.finTabs = {[FIN_TABS.LEDGER]:{sheet:tab.sheet,headers:tab.headers,rows:updated}};
+};
+
 backendServices.applySheetRowEdit = function applySheetRowEdit(partyRow, data) {
   const partyId = String(partyRow[0]);
-  const allLedger = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER).rows.map((r) => r.slice());
+  const ledgerTab = backendServices.readDecryptedFinTab(FIN_TABS.LEDGER);
   const partyMonths = backendServices.getPartyLedgerRows(partyId);
   if (!partyMonths.length) throw new Error("No ledger found for this record.");
   const yearStr = String(partyMonths[0][1]);
@@ -7494,8 +7521,7 @@ backendServices.applySheetRowEdit = function applySheetRowEdit(partyRow, data) {
   }
 
   const { rows: recalculated } = backendServices.recalcPartyLedger(partyRow, partyMonths);
-  const otherRows = allLedger.filter((r) => !(String(r[0]) === partyId && String(r[1]) === yearStr));
-  backendServices.writeFinTabRows(FIN_TABS.LEDGER, [...otherRows, ...recalculated]);
+  backendServices.saveLedgerMonths(ledgerTab,partyId,yearStr,recalculated);
 
   const hasAnyChit = recalculated.some((r) =>
     (r[10] !== "" && r[10] !== null && r[10] !== undefined) ||
@@ -7534,7 +7560,7 @@ backendServices.applySheetRowEdit = function applySheetRowEdit(partyRow, data) {
 /**
 * Saves edited monthly interest/chit data on an authorized finance party under script lock.
 */
-function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null) {
+function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null, includeOverview = false) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ message: "Error - Unauthorized: Valid session required." });
 
@@ -7560,7 +7586,7 @@ function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null) 
         return JSON.stringify({ message: "Error - Closed records cannot be edited." });
       }
       const prev = typeof expectedSnapshot === "string" ? JSON.parse(expectedSnapshot) : expectedSnapshot;
-      backendServices.readDecryptedFinTab(FIN_TABS.LEDGER, null, true);
+      backendServices.readDecryptedFinTab(FIN_TABS.LEDGER, null, true, false);
       if (Array.isArray(prev) && prev.length >= 10) {
         const targetMonth = backendServices.editLedgerMonth(data[0]);
         const liveRow = backendServices.getPartyLedgerRows(party[0])[monthNames.indexOf(targetMonth)];
@@ -7661,13 +7687,22 @@ function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null) 
 
       const ownerClean = extractCleanEmail(party[2]) || String(party[2] || "").trim().toLowerCase();
       if (editedTerm >= 1 || partiesDirty || (Array.isArray(prev) && Number(prev[7]) >= 1)) {
-        backendServices.refreshChitOverview(ownerClean ? new Set([ownerClean]) : null);
+        const queued = backendServices.enqueueAsyncAppDetailNotification({type:"refreshChitOverview",owner:ownerClean});
+        if (!queued) backendServices.refreshChitOverview(ownerClean ? new Set([ownerClean]) : null);
       }
 
-      return JSON.stringify({
-        message: "Success - Data saved successfully",
-        sheetData: getSheetData(cleanSheetName, authToken, true),
-      });
+      const result = {message:"Success - Data saved successfully"};
+      try {
+        if (includeOverview === true) {
+          const month = Utilities.formatDate(new Date(),"Asia/Kolkata","yyyyMM");
+          result.overview = backendServices.computeCurrentMonthData(session.email,session.roleLower,month);
+        } else {
+          result.sheetData = getSheetData(cleanSheetName, authToken, true);
+        }
+      } catch (err) {
+        console.warn("Finance saved. Reload the view to display the updated record.");
+      }
+      return JSON.stringify(result);
     });
   } catch (e) {
     return JSON.stringify({
@@ -11566,8 +11601,8 @@ backendServices.enqueueAsyncAppDetailNotification = function enqueueAsyncAppDeta
           let rawJson = "";
           for (let i = 0; i < count; i++) rawJson += String(allProps[pk + "_" + i] || "");
           try {
-            if (taskPayload.type === "sendMail" ? rawJson === JSON.stringify(taskPayload) :
-              JSON.parse(rawJson).type === taskPayload.type) return true;
+            if (rawJson === JSON.stringify(taskPayload) &&
+                (taskPayload.type === "sendMail" || !allProps.async_worker_lease)) return true;
           } catch (pErr) {}
         }
       }
