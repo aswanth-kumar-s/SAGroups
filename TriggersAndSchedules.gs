@@ -2059,7 +2059,7 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
       const ownerNameRow = usersData.find((row) => row[1] === ownerEmail);
       const ownerName = ownerNameRow ? ownerNameRow[0] : ownerEmail;
 
-      let sectionHtml = `<div align="center" style="width:100%;text-align:center;"><b><i><u>${chitName}</u></i></b><br><br><div align="center" style="text-align:center"><b>Owner:</b> ${ownerName}</div><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b></div><div style='width:100%; max-width:100%; margin:8px 0;'><table class='report-grid' width='100%' style='table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:center;'><tr><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Chit Term</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Paid Amount</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.8% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.9% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
+      let sectionHtml = `<div align="center" style="width:100%;text-align:center;"><b><i><u>${chitName}</u></i></b><br><br><div align="center" style="text-align:center"><b>Owner:</b> ${ownerName}</div><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b></div><div style='width:100%; max-width:100%; margin:8px 0;'><table class='report-grid' border='1' bordercolor='#cbd5e1' width='100%' style='table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:center;'><tr><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Chit Term</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Paid Amount</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.8% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.9% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
 
       for (let i = 0; i < paidChitAmt.length; i++) {
         const bgColor = i % 2 === 0 ? "#ffffff" : "#f8fafc";
@@ -2441,7 +2441,7 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
           <div style="text-align:center; margin-bottom:10px;">
               <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Gold Rates - ${todayStr}</h2>
           </div>
-          <table class="summary-table" width="100%" style="text-align:center;border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 24px;">
+          <table class="summary-table" border="1" bordercolor="#cbd5e1" width="100%" style="table-layout:fixed;word-break:break-word;text-align:center;border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 24px;">
               <tr style="background:#f1f5f9;">
                   <th style="padding:10px; border:1px solid #e2e8f0; text-align:center;">Gold Purity</th>
                   <th style="padding:10px; border:1px solid #e2e8f0; text-align:center;">1 Gram</th>
@@ -2463,7 +2463,7 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
           <div style="text-align:center; margin-bottom:10px;">
               <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Silver Rates - ${todayStr}</h2>
           </div>
-          <table class="summary-table" width="100%" style="text-align:center;border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 12px;">
+          <table class="summary-table" border="1" bordercolor="#cbd5e1" width="100%" style="table-layout:fixed;word-break:break-word;text-align:center;border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 12px;">
               <tr style="background:#f1f5f9;">
                   <th style="padding:10px 14px; border:1px solid #e2e8f0; text-align:center; width:40%;">Gram</th>
                   <th style="padding:10px 14px; border:1px solid #e2e8f0; text-align:center; width:60%;">Today Price</th>
@@ -2646,7 +2646,7 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
               Subscription: ${escapeHtml(ipo.sub)}
             </div>
           </div>
-          <table class="summary-table" role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="font-size: 13px; line-height: 1.5;">
+          <table class="summary-table" border="1" bordercolor="#cbd5e1" role="presentation" width="100%" cellspacing="0" cellpadding="0" style="table-layout:fixed;word-break:break-word;font-size: 13px; line-height: 1.5;">
             <tr>
               <td align="center" style="text-align:center;padding: 5px 0; color: #64748b; width: 34%;"><strong>Price (&#8377;):</strong> <span style="color: #1e293b;">${escapeHtml(ipo.price)}</span></td>
               <td align="center" style="text-align:center;padding: 5px 6px 5px 0; color: #64748b;"><strong>IPO Size:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.ipoSize)}</span></td>
@@ -2786,9 +2786,9 @@ backendServices.sendDailyTaskReminders = function sendDailyTaskReminders(allowed
             <p style="font-size: 14px; margin-top: 0;">Good morning,</p>
             <p style="font-size: 14px;text-align:center;">Here is your summary of active tasks pending in the system as of today (<b>${todayStr}</b>):</p>
             <div style="width: 100%; max-width: 100%; margin: 16px 0;">
-            <table class="summary-table" width="100%" style="text-align:center;width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid #e2e8f0;">
+            <table class="summary-table" border="1" bordercolor="#cbd5e1" width="100%" style="table-layout:fixed;word-break:break-word;text-align:center;width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid #e2e8f0;">
               <thead>
-                <tr style="background: #f8fafc; text-align: center; border-bottom: 2px solid #e2e8f0;">
+                <tr bgcolor="#f8fafc" style="background-color: #f8fafc; text-align: center; border-bottom: 2px solid #e2e8f0;">
                   <th style="padding: 10px 12px; width: 26%;">Priority</th>
                   <th style="padding: 10px 12px;">Task Description</th>
                   <th style="padding: 10px 12px; width: 31%; text-align: center;">Due Date</th>

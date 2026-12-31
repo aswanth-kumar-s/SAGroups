@@ -498,7 +498,7 @@ function reportRuntimeError(source, errorMsg, actorEmail, requestDetails) {
     const body = `
       <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 20px;">
         <h3 style="margin-top: 0; color: #dc2626;">Runtime Error Alert - ${escapeHtml(appTitle)}</h3>
-        <table style="width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 14px 0;">
+        <table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 14px 0;">
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: 700; width: 32%;">Time</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(ts)}</td></tr>
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: 700;">Actor</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(cleanActor)}</td></tr>
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: 700;">Request / Source</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(cleanReq)}</td></tr>
@@ -816,7 +816,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
         <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-main-card" style="table-layout:fixed;word-break:break-word;max-width:100%; width:100%; background-color:#ffffff; border-radius:0; overflow:visible; border:1px solid #e2e8f0; box-shadow:0 4px 6px -1px rgba(0,0,0,0.06);">
           <!-- Header -->
           <tr>
-            <td class="email-card-cell" style="background:#342447; padding:22px 28px; text-align:left; border-bottom: 2px solid #d7bef7;">
+            <td class="email-card-cell" bgcolor="#342447" style="background-color:#342447; padding:22px 28px; text-align:left; border-bottom: 2px solid #d7bef7;">
               <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
                 <tr>
                   <td>
@@ -830,7 +830,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
 
           <!-- Content Body -->
           <tr>
-            <td class="email-body-cell" style="padding:26px 8px; line-height:1.65; font-size:14px; color:#334155; word-break:break-word;">
+            <td class="email-body-cell" style="padding:26px 8px;overflow-wrap:anywhere; line-height:1.65; font-size:14px; color:#334155; word-break:break-word;">
               ${trimmed}
             </td>
           </tr>
@@ -1442,7 +1442,7 @@ backendServices.createSystemTask = function createSystemTask(assigneeEmail, desc
     const taskBody = `
       <div style="font-size:15px; font-weight:600; color:#1e293b; margin-bottom:12px;">New Task Assigned</div>
       <p>A new task has been assigned to <b>${escapeHtml(assigneeDisplay)}</b> in Plan My Day:</p>
-      <table style="width:100%; border-collapse:collapse; margin:16px 0; font-size:13.5px;">
+      <table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; margin:16px 0; font-size:13.5px;">
         <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Description</td><td style="padding:8px; border:1px solid #e2e8f0;">${escapeHtml(desc)}</td></tr>
         <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Priority</td><td style="padding:8px; border:1px solid #e2e8f0;">High</td></tr>
         <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Status</td><td style="padding:8px; border:1px solid #e2e8f0; color:#7953a5; font-weight:bold;">Open</td></tr>
@@ -1565,7 +1565,7 @@ backendServices.processFinanceInterestApprovalTask = function processFinanceInte
       const taskBody = `
         <div style="font-size:15px; font-weight:600; color:#1e293b; margin-bottom:12px;">New Task Assigned</div>
         <p>A new task has been assigned to <b>${escapeHtml(assigneeDisplay)}</b> in Plan My Day:</p>
-        <table style="width:100%; border-collapse:collapse; margin:16px 0; font-size:13.5px;">
+        <table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; margin:16px 0; font-size:13.5px;">
           <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Description</td><td style="padding:8px; border:1px solid #e2e8f0;">${escapeHtml(desc)}</td></tr>
           <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Priority</td><td style="padding:8px; border:1px solid #e2e8f0;">High</td></tr>
           <tr><td style="padding:8px; border:1px solid #e2e8f0; font-weight:bold; background:#f8fafc;">Status</td><td style="padding:8px; border:1px solid #e2e8f0; color:#7953a5; font-weight:bold;">Open</td></tr>
@@ -7079,7 +7079,7 @@ backendServices.sendInterestProfitMail = function sendInterestProfitMail(partyNa
     : `<span style='color: green'><b>Profit Amount: `;
     htmlBody += `${profitOrLoss}</b></span><br><br><b>Imaginary Scenarios (Daywise):</b></div>`;
 
-    htmlBody += `<table class="summary-table" width="100%" style="text-align:center;width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; font-size: 14px; margin-top: 10px;">
+    htmlBody += `<table class="summary-table" border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="text-align:center;width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; font-size: 14px; margin-top: 10px;">
       <thead><tr style="background-color: #f2f2f2;"><th style="padding: 10px; border: 1px solid #ddd; text-align: center;">Title</th><th style="padding: 10px; border: 1px solid #ddd; text-align: center;">Result</th></tr></thead>
       <tbody>
         <tr><td style="padding: 10px; border: 1px solid #ddd;">Total Days</td><td style="padding: 10px; border: 1px solid #ddd;">${totalDays}</td></tr>
@@ -8872,7 +8872,7 @@ function deleteFinanceSheet(sheetName, authToken) {
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
                 <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: #0f172a;">Complete Sheet Data</h3>
               </div>
-              <table class="summary-table" width="100%" style="text-align:center;table-layout:fixed;font-size:13px;word-break:break-word"><thead><tr><th width="15%">Row</th><th>Cells</th></tr></thead><tbody>${bodyRowsHtml}</tbody></table>
+              <table class="summary-table" border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="text-align:center;table-layout:fixed;font-size:13px;word-break:break-word"><thead bgcolor="#f1f5f9"><tr><th width="15%">Row</th><th>Cells</th></tr></thead><tbody>${bodyRowsHtml}</tbody></table>
             </div>
           `;
         }
@@ -8929,7 +8929,7 @@ function deleteFinanceSheet(sheetName, authToken) {
             A finance sheet has been permanently deleted from the ${escapeHtml(getDynamicAppName())} workbook. A complete snapshot of all sheet data and formulas has been archived below for your security and auditing records.
           </p>
           <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 18px; margin: 16px 0;">
-            <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
+            <table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; font-size: 13.5px;">
               <tr>
                 <td style="padding: 5px 0; color: #64748b; font-weight: 600; width: 38%;">Deleted Sheet:</td>
                 <td style="padding: 5px 0; color: #0f172a; font-weight: 700;">${escapeHtml(cleanSheetName)}</td>
@@ -10350,7 +10350,7 @@ function createTask(taskDataJson) {
       const body = `
         <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">New Task Assigned to You</div>
         <p>A new task has been assigned to you by <b>${escapeHtml(backendServices.getUserNameByEmail(creatorEmail))}</b> in Plan My Day:</p>
-        <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
+        <table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Description</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(String(description || "").length > 120 ? String(description || "").slice(0, 120).trim() + "..." : String(description || ""))}</td></tr>
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Priority</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(priority)}</td></tr>
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Due Date</td><td style="padding: 8px; border: 1px solid #e2e8f0; color: #ef4444; font-weight: bold;">${escapeHtml(dueDate || "No deadline")}</td></tr>
@@ -10495,7 +10495,7 @@ backendServices.updateTaskStatus = function updateTaskStatus(taskId, newStatus, 
         const holdBody = `
           <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Task Put On Hold</div>
           <p>The following task has been put <b>On Hold</b> by <b>${escapeHtml(updatedByName)}</b> in Plan My Day:</p>
-          <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
+          <table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Description</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(rawDesc || "Task update")}</td></tr>
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Priority</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(taskPriority)}</td></tr>
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Status</td><td style="padding: 8px; border: 1px solid #e2e8f0; color: #f59e0b; font-weight: bold;">Hold</td></tr>
@@ -10583,7 +10583,7 @@ backendServices.updateTaskStatus = function updateTaskStatus(taskId, newStatus, 
         const notifBody = `
           <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">${statusTitle}</div>
           <p>The following task has been ${isClosed ? "marked as <b>Closed</b>" : "reopened (status: <b>Open</b>)"} by <b>${updatedByName}</b> in Plan My Day:</p>
-          <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
+          <table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Description</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${rawDesc || "Task update"}</td></tr>
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Priority</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${taskPriority}</td></tr>
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Status</td><td style="padding: 8px; border: 1px solid #e2e8f0; color: ${statusBadgeColor}; font-weight: bold;">${statusBadgeText}</td></tr>
@@ -10813,7 +10813,7 @@ backendServices.editTask = function editTask(taskId, taskDataJson, session) {
         const updateBody = `
           <div style="font-size: 15px; font-weight: 600; color: #1e293b; margin-bottom: 12px;">Task Details Updated</div>
           <p>The details of your task "<b>${finalDesc}</b>" have been updated by <b>${editorName}</b> in Plan My Day:</p>
-          <table style="width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
+          <table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13.5px;">
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Description</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${shortDesc}</td></tr>
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Priority</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${newPriority}</td></tr>
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Due Date</td><td style="padding: 8px; border: 1px solid #e2e8f0; color: #ef4444; font-weight: bold;">${newDueDate || "No deadline"}</td></tr>
@@ -11062,7 +11062,7 @@ backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaint
         <div style="background: #dc2626; color: #ffffff; padding: 14px 16px; font-weight: 800; font-size: 16px; border-radius: 8px 8px 0 0;">SECURITY ALERT: Malicious Activity Detected — App Locked</div>
         <div style="padding: 14px 0; color: #1e293b; font-size: 13.5px; line-height: 1.6;">
           <p>The application has automatically entered <b>Under Maintenance</b> mode (<code>${escapeHtml(maintStr)}</code>) to block further access.</p>
-          <table style="width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px;">
+          <table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px;">
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Timestamp</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(ts)}</td></tr>
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Endpoint / Source</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${safeSource}</td></tr>
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Actor / Session</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${safeActor}</td></tr>
@@ -11620,7 +11620,7 @@ backendServices.notifyAppDetailChange = function notifyAppDetailChange(action, k
     'An application configuration setting in <strong>App Details</strong> has been <strong>' + actionBadge.toLowerCase() + '</strong> by <strong>' + escapeHtml(performedByDisplay) + '</strong>:' +
     '</p>' +
     '<div style="width:100%; max-width:100%; margin-bottom:12px;">' +
-    '<table style="border-collapse: collapse; width: 100%; font-size: 13px; border-radius: 8px; table-layout:fixed; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">' +
+    '<table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;border-collapse: collapse; width: 100%; font-size: 13px; border-radius: 8px; table-layout:fixed; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">' +
     '<tr style="background: #f8fafc;">' +
     '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; font-weight: 700; color: #475569; width: 35%;">Configuration Key</td>' +
     '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; font-weight: 800; color: #0f172a; font-size: 13.5px;">' + escapeHtml(key) + '</td>' +

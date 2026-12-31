@@ -4370,11 +4370,15 @@ function buildMailFixture() {
     const summaryTables=[handler,source].flatMap(code=>Array.from(code.matchAll(/<table class="summary-table"[^>]*>[\s\S]*?<\/table>/g),match=>
         match[0].replace(/\$\{(?:bodyRowsHtml|taskRowsHtml|silverRowsHtml)\}/g,"<tr><td>Sample</td><td>123456.78</td></tr>").replace(/\$\{[^}]+\}/g,"123456.78")));
     assert(summaryTables.length>=6);
+    const notification=Array.from(handler.matchAll(/<table border="1"[^>]*>[\s\S]*?<\/table>/g),match=>match[0])
+        .find(table=>table.includes("Assigned By") && table.includes("Description"));
+    assert(notification);
     const samples=[render("OwnerMonthlyReportMail"),render("EstimatedChitAmountMail"),render("UserDataPurgeArchiveMail"),
-        wrap("Example","<table><tr><td>Details</td><td>"+long+"</td></tr></table>"),
+        wrap("Example",notification.replace(/\$\{[^}]+\}/g,long)),
         report("htmlBody","overview of interest"),report("sectionHtml","Imaginary Scenarios"),wrap("Summary tables",summaryTables.join(""))];
     return '<pre id="results"></pre><script>const samples='+JSON.stringify(samples)+`;
         const checks=[];
+        const labels=["Monthly","Estimate","Archive","Notification","Annual","Chit profit","Shared summaries"];
         for(const width of [320,360,390,768,1024]){
             samples.forEach((html,i)=>{
                 const frame=document.createElement("iframe");
@@ -4410,7 +4414,20 @@ function buildMailFixture() {
                 }));
                 const totals=[...doc.querySelectorAll(".owner-card,.grand-total-card,.total-row td,.pocket-row td,.card th,.card td,.report-grid th,.report-grid td,.summary-table th,.summary-table td")];
                 const aligned=i===3 || (totals.length>0 && totals.every(el=>frame.contentWindow.getComputedStyle(el).textAlign==="center"));
-                checks.push([["Monthly","Estimate","Archive","Notification","Annual","Chit profit","Shared summaries"][i]+" mail fits "+width+"px",fit&&centered&&fields&&columns&&fullWidth&&aligned]);
+                checks.push([labels[i]+" mail fits "+width+"px",fit&&centered&&fields&&columns&&fullWidth&&aligned]);
+                if(width<=390) {
+                    const before=doc.body.textContent;
+                    doc.querySelectorAll("style,link").forEach(node=>node.remove());
+                    const view=frame.contentWindow;
+                    const cells=[...doc.querySelectorAll(".report-table td,.card td,.summary-grid td,.report-grid td,.summary-table td,.email-body-cell table[border] td")];
+                    const borders=cells.length>0 && cells.every(cell=>parseFloat(view.getComputedStyle(cell).borderLeftWidth)>0);
+                    const bar=doc.querySelector(".email-header,.card th,.email-card-cell");
+                    const color=bar && view.getComputedStyle(bar).backgroundColor==="rgb(52, 36, 71)";
+                    const fits=root.scrollWidth<=root.clientWidth+1 && [...doc.querySelectorAll("table,td,th,div")].every(el=>el.scrollWidth<=el.clientWidth+1);
+                    checks.push([labels[i]+" inline borders, color and width "+width+"px"+[!borders?" borders":"",!color?" color":"",!fits?" overflow":""].join(""),
+                        borders&&color&&fits&&doc.body.textContent===before]);
+                }
+                frame.remove();
             });
         }
         document.getElementById("results").textContent=JSON.stringify(checks);

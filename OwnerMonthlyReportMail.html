@@ -13,7 +13,7 @@
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
     <style>
       body, div, table, td, span, h3 { box-sizing: border-box; overflow-wrap: anywhere; word-break: break-word; }
-      .report-table { margin: 12px 0 18px; font: 13px/1.35 Arial, sans-serif; font-variant-numeric: tabular-nums; }
+      .report-table { margin: 12px 0 18px; font: 13px/1.35 Arial, sans-serif !important; font-variant-numeric: tabular-nums; }
       .report-table th, .report-table td { padding: 8px 3px; border: 1px solid #e2e8f0; text-align: center; overflow-wrap: anywhere; }
       .report-table th { background: #342447; color: white; border-color: #655078; }
       .td-name, .total-row td { font-weight: 700; }
@@ -112,11 +112,11 @@
       }
     </style>
   </head>
-  <body>
+  <body style="margin:0;padding:0;background-color:#fff;color:#1e293b;font-family:Plus Jakarta Sans,Segoe UI,Arial,sans-serif;font-size:14px;word-break:break-word;">
     <div class="email-wrapper">
       <div class="email-card">
 
-        <div class="email-header">
+        <div class="email-header" style="box-sizing:border-box;background-color:#342447;color:#fff;padding:18px 12px;border-bottom:2px solid #d7bef7;">
           <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
             <tr>
               <td>
@@ -132,7 +132,7 @@
           </table>
         </div>
 
-        <div class="email-body">
+        <div class="email-body" style="box-sizing:border-box;padding:14px 4px;">
           <p style="margin-top: 0; font-size: 14px; color: #334155; line-height: 1.5;">
             <!--APP_MAIL_GREETING-->Dear,<br><br>Please find below the consolidated financial and interest report for the month of <strong><?= monthName ?></strong>.
           </p>
@@ -146,69 +146,69 @@
               </div>
 
               <? if(ownerData.monthData.interest.length > 0) { ?>
-                <table class="report-table" width="100%" cellpadding="0" cellspacing="0" style="width:100%;table-layout:fixed;word-break:break-word;overflow-wrap:anywhere;border-collapse:collapse">
+                <table border="1" bordercolor="#cbd5e1" bgcolor="#ffffff" class="report-table" width="100%" cellpadding="0" cellspacing="0" style="text-align:center;color:#1e293b;font-size:10px;line-height:1.35;width:100%;table-layout:fixed;word-break:break-word;overflow-wrap:anywhere;border-collapse:collapse">
                   <thead>
                     <tr>
-                      <th scope="col" width="12%" aria-label="Name">Name</th>
-                      <th scope="col" width="9%" aria-label="Date">Date</th>
-                      <th scope="col" width="11%" aria-label="Principal"><span class="long-label">Principal</span><span class="short-label" style="display:none">Prin.</span></th>
-                      <th scope="col" width="5%" aria-label="Interest %"><span class="long-label">Interest %</span><span class="short-label" style="display:none">Int %</span></th>
-                      <th scope="col" width="9%" aria-label="Actual Interest"><span class="long-label">Actual Interest</span><span class="short-label" style="display:none">Act. Int.</span></th>
-                      <th scope="col" width="9%" aria-label="Previous Balance"><span class="long-label">Previous Balance</span><span class="short-label" style="display:none">Prev. Bal.</span></th>
-                      <th scope="col" width="10%" aria-label="Received"><span class="long-label">Received</span><span class="short-label" style="display:none">Rec.</span></th>
-                      <th scope="col" width="6%" aria-label="Chit Month"><span class="long-label">Chit Month</span><span class="short-label" style="display:none">Chit Mo.</span></th>
-                      <th scope="col" width="10%" aria-label="Chit Type">Chit Type</th>
-                      <th scope="col" width="9%" aria-label="Chit Amount"><span class="long-label">Chit Amount</span><span class="short-label" style="display:none">Chit Amt.</span></th>
-                      <th scope="col" width="10%" aria-label="Current Balance"><span class="long-label">Current Balance</span><span class="short-label" style="display:none">Cur. Bal.</span></th>
+                      <th bgcolor="#342447" scope="col" width="12%" aria-label="Name" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Name</th>
+                      <th bgcolor="#342447" scope="col" width="9%" aria-label="Date" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Date</th>
+                      <th bgcolor="#342447" scope="col" width="11%" aria-label="Principal" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;"><span class="long-label">Principal</span><span class="short-label" style="display:none">Prin.</span></th>
+                      <th bgcolor="#342447" scope="col" width="5%" aria-label="Interest %" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;"><span class="long-label">Interest %</span><span class="short-label" style="display:none">Int %</span></th>
+                      <th bgcolor="#342447" scope="col" width="9%" aria-label="Actual Interest" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;"><span class="long-label">Actual Interest</span><span class="short-label" style="display:none">Act. Int.</span></th>
+                      <th bgcolor="#342447" scope="col" width="9%" aria-label="Previous Balance" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;"><span class="long-label">Previous Balance</span><span class="short-label" style="display:none">Prev. Bal.</span></th>
+                      <th bgcolor="#342447" scope="col" width="10%" aria-label="Received" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;"><span class="long-label">Received</span><span class="short-label" style="display:none">Rec.</span></th>
+                      <th bgcolor="#342447" scope="col" width="6%" aria-label="Chit Month" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;"><span class="long-label">Chit Month</span><span class="short-label" style="display:none">Chit Mo.</span></th>
+                      <th bgcolor="#342447" scope="col" width="10%" aria-label="Chit Type" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Chit Type</th>
+                      <th bgcolor="#342447" scope="col" width="9%" aria-label="Chit Amount" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;"><span class="long-label">Chit Amount</span><span class="short-label" style="display:none">Chit Amt.</span></th>
+                      <th bgcolor="#342447" scope="col" width="10%" aria-label="Current Balance" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;"><span class="long-label">Current Balance</span><span class="short-label" style="display:none">Cur. Bal.</span></th>
                     </tr>
                   </thead>
                   <tbody>
                     <? ownerData.monthData.interest.forEach(cell => { ?>
                       <tr>
-                        <td class="td-name"><?= cell.name ?></td>
-                        <td><?= cell.transactiondate ?></td>
-                        <td><?= cell.principle ?></td>
-                        <td><?= cell.interest ?></td>
-                        <td><?= cell.actualinterestamount ?></td>
-                        <td><?= cell.previousmonthbalance ?></td>
-                        <td><?= cell.interestamountreceived ?></td>
-                        <td class="td-chit"><?= cell.chitmonth ?></td>
-                        <td class="td-chit"><?= cell.chittype ?></td>
-                        <td class="td-chit"><?= cell.chitamount ?></td>
+                        <td class="td-name" style="border:1px solid #cbd5e1;"><?= cell.name ?></td>
+                        <td style="border:1px solid #cbd5e1;"><?= cell.transactiondate ?></td>
+                        <td style="border:1px solid #cbd5e1;"><?= cell.principle ?></td>
+                        <td style="border:1px solid #cbd5e1;"><?= cell.interest ?></td>
+                        <td style="border:1px solid #cbd5e1;"><?= cell.actualinterestamount ?></td>
+                        <td style="border:1px solid #cbd5e1;"><?= cell.previousmonthbalance ?></td>
+                        <td style="border:1px solid #cbd5e1;"><?= cell.interestamountreceived ?></td>
+                        <td class="td-chit" style="border:1px solid #cbd5e1;background-color:#f5f3ff;color:#4338ca;"><?= cell.chitmonth ?></td>
+                        <td class="td-chit" style="border:1px solid #cbd5e1;background-color:#f5f3ff;color:#4338ca;"><?= cell.chittype ?></td>
+                        <td class="td-chit" style="border:1px solid #cbd5e1;background-color:#f5f3ff;color:#4338ca;"><?= cell.chitamount ?></td>
                         <? if(cell.currentbalance > 0) { ?>
-                          <td class="badge-due"><?= cell.currentbalance ?></td>
+                          <td class="badge-due" style="border:1px solid #cbd5e1;background-color:#fee2e2;color:#991b1b;"><?= cell.currentbalance ?></td>
                         <? } else if(cell.currentbalance == 0) { ?>
-                          <td class="badge-cleared"><?= cell.currentbalance ?></td>
+                          <td class="badge-cleared" style="border:1px solid #cbd5e1;background-color:#d1fae5;color:#065f46;"><?= cell.currentbalance ?></td>
                         <? } else { ?>
-                          <td class="badge-advance"><?= cell.currentbalance ?></td>
+                          <td class="badge-advance" style="border:1px solid #cbd5e1;background-color:#fef3c7;color:#92400e;"><?= cell.currentbalance ?></td>
                         <? } ?>
                       </tr>
                     <? }); ?>
 
-                    <tr class="total-row">
-                      <td align="center" colspan="2" style="text-align: center;">Owner Total</td>
-                      <td align="center"><?= ownerData.monthData.totalPrinciple.toLocaleString('en-IN') ?></td>
-                      <td align="center"></td>
-                      <td align="center"><?= ownerData.monthData.totalActualInterestAmount.toLocaleString('en-IN') ?></td>
-                      <td align="center"><?= ownerData.monthData.totalPreviousMonthBalance.toLocaleString('en-IN') ?></td>
-                      <td align="center"><?= ownerData.monthData.totalInterestAmountReceived.toLocaleString('en-IN') ?></td>
-                      <td align="center"></td>
-                      <td align="center" class="td-chit"><?= ownerData.monthData.totalChitType.toLocaleString('en-IN') ?></td>
-                      <td align="center" class="td-chit"><?= ownerData.monthData.totalChitAmount.toLocaleString('en-IN') ?></td>
+                    <tr class="total-row" bgcolor="#f1f5f9" style="font-weight:bold;">
+                      <td align="center" colspan="2" style="border:1px solid #cbd5e1;text-align: center;">Owner Total</td>
+                      <td align="center" style="border:1px solid #cbd5e1;"><?= ownerData.monthData.totalPrinciple.toLocaleString('en-IN') ?></td>
+                      <td align="center" style="border:1px solid #cbd5e1;"></td>
+                      <td align="center" style="border:1px solid #cbd5e1;"><?= ownerData.monthData.totalActualInterestAmount.toLocaleString('en-IN') ?></td>
+                      <td align="center" style="border:1px solid #cbd5e1;"><?= ownerData.monthData.totalPreviousMonthBalance.toLocaleString('en-IN') ?></td>
+                      <td align="center" style="border:1px solid #cbd5e1;"><?= ownerData.monthData.totalInterestAmountReceived.toLocaleString('en-IN') ?></td>
+                      <td align="center" style="border:1px solid #cbd5e1;"></td>
+                      <td align="center" class="td-chit" style="border:1px solid #cbd5e1;background-color:#f5f3ff;color:#4338ca;"><?= ownerData.monthData.totalChitType.toLocaleString('en-IN') ?></td>
+                      <td align="center" class="td-chit" style="border:1px solid #cbd5e1;background-color:#f5f3ff;color:#4338ca;"><?= ownerData.monthData.totalChitAmount.toLocaleString('en-IN') ?></td>
                       <? if(ownerData.monthData.totalInterestCurrentBalance === "" || ownerData.monthData.totalInterestCurrentBalance === undefined) { ?>
-                        <td align="center"></td>
+                        <td align="center" style="border:1px solid #cbd5e1;"></td>
                       <? } else if(ownerData.monthData.totalInterestCurrentBalance > 0) { ?>
-                        <td align="center" class="badge-due"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                        <td align="center" class="badge-due" style="border:1px solid #cbd5e1;background-color:#fee2e2;color:#991b1b;"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
                       <? } else if(ownerData.monthData.totalInterestCurrentBalance == 0) { ?>
-                        <td align="center" class="badge-cleared"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                        <td align="center" class="badge-cleared" style="border:1px solid #cbd5e1;background-color:#d1fae5;color:#065f46;"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
                       <? } else { ?>
-                        <td align="center" class="badge-advance"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                        <td align="center" class="badge-advance" style="border:1px solid #cbd5e1;background-color:#fef3c7;color:#92400e;"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
                       <? } ?>
                     </tr>
 
-                    <tr class="pocket-row">
-                      <td align="center" colspan="6" style="text-align: center;">Amount paid for chit from our pocket:</td>
-                      <td align="center" colspan="5" style="text-align: center; font-weight: 700;">
+                    <tr class="pocket-row" bgcolor="#fefce8" style="font-weight:bold;">
+                      <td align="center" colspan="6" style="border:1px solid #cbd5e1;text-align: center;">Amount paid for chit from our pocket:</td>
+                      <td align="center" colspan="5" style="border:1px solid #cbd5e1;text-align: center; font-weight: 700;">
                         <?= Number(ownerData.monthData.totalChitAmountPaid).toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?>
                       </td>
                     </tr>
@@ -267,7 +267,7 @@
           </p>
         </div>
 
-        <div class="email-footer">
+        <div class="email-footer" style="box-sizing:border-box;background-color:#f8fafc;color:#64748b;text-align:center;padding:14px 8px;font-size:12px;">
           <p style="margin: 0 0 4px; font-weight: 600; color: #64748b;">
             🔒 Verified Secure Report &bull; <?= appName ?>
           </p>
