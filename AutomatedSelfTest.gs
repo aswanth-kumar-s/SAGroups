@@ -258,9 +258,11 @@ function withDummyQaEnvironment_(suiteName, suiteFn) {
     passed: passed,
     failed: failed,
     total: results.length,
+    slowTests: results.filter(r => r.ms >= 5000).map(r => ({name: r.name, ms: r.ms})),
     durationMs: Date.now() - startedAt,
     results: results
   };
+  if (summary.slowTests.length) Logger.log(JSON.stringify(summary.slowTests));
   Logger.log("[" + suiteName + "] Summary: " + passed + "/" + results.length + " passed in " + summary.durationMs + " ms.");
   return summary;
 }

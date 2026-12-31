@@ -5142,7 +5142,7 @@ function getDashboardSummary(authToken) {
       const ceremonialSummary = JSON.parse(backendServices.computeEventSummary(targetEmail));
       parsed.totalCeremonyReceived = Number(ceremonialSummary.totalCeremonyReceived) || 0;
       parsed.totalCeremonyPaid = Number(ceremonialSummary.totalCeremonyPaid) || 0;
-      const tasksSummary = JSON.parse(backendServices.computeTasksSummaryForEmail(targetEmail));
+      const tasksSummary = JSON.parse(backendServices.computeTasksSummaryForEmail(targetEmail,true));
       parsed.openTaskCount = Number(tasksSummary.openCount) || 0;
       parsed.overdueTaskCount = Number(tasksSummary.overdueCount) || 0;
       return JSON.stringify(parsed);
@@ -5157,7 +5157,7 @@ function getDashboardSummary(authToken) {
 */
 backendServices.getDashboardFinanceChitsCached = function getDashboardFinanceChitsCached(targetEmail) {
   const cacheKey = `dashboardSummary_current_${targetEmail}`;
-  const raw = getOrComputeSummary_(cacheKey, () => backendServices.computeDashboardSummary(targetEmail));
+  const raw = getOrComputeSummary_("finance_"+cacheKey, () => backendServices.computeDashboardSummary(targetEmail,true));
   return typeof raw === "string" ? JSON.parse(raw) : (raw || {});
 };
 
@@ -5173,6 +5173,28 @@ function getHomePrincipalTile(authToken) {
   } catch (e) {
     return JSON.stringify({ error: e.message || "Failed" });
   }
+}
+
+function getHomeFinanceTiles(authToken) {
+  const session = requireAuthSession(authToken);
+  if (!session) return JSON.stringify({error:"Unauthorized"});
+  const d = backendServices.getDashboardFinanceChitsCached(session.email);
+  const tiles = {};
+  for (const field of ["totalPrincipal","totalInterestCollected","totalPendingInterestAmount","pendingCount",
+    "activeChitCount","totalChitDueAmount","chitDueCount","totalChitPaidAmount","chitsEndingSooner","chitsEndingThisYear"]) {
+    tiles[field] = Number(d[field]) || 0;
+  }
+  if (Array.isArray(d.pendingSheets)) tiles.pendingCount = d.pendingSheets.length;
+  if (Array.isArray(d.chitDueSheets)) tiles.chitDueCount = d.chitDueSheets.length;
+  return JSON.stringify(tiles);
+}
+
+function getHomeEventTiles(authToken) {
+  const session = requireAuthSession(authToken);
+  if (!session) return JSON.stringify({error:"Unauthorized"});
+  const totals = JSON.parse(backendServices.computeEventSummary(session.email));
+  return JSON.stringify({totalCeremonyReceived: Number(totals.totalCeremonyReceived) || 0,
+    totalCeremonyPaid: Number(totals.totalCeremonyPaid) || 0});
 }
 
 /**
@@ -5374,7 +5396,7 @@ backendServices.isClosedFinanceParty = function isClosedFinanceParty(party) {
   return !hasChitMeta && String(party[pc.closureApproved] || "").toUpperCase() === "TRUE";
 };
 
-backendServices.computeDashboardSummary = function computeDashboardSummary(clientEmail) {
+backendServices.computeDashboardSummary = function computeDashboardSummary(clientEmail, financeOnly = false) {
   const targetEmail = extractCleanEmail(
   String(
   clientEmail ||
@@ -5633,6 +5655,28 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
     }
   });
 
+  const finance = {
+    totalCurrentBalance,
+    totalInterestCollected,
+    totalPendingInterestAmount,
+    pendingCount: pendingSheets.length,
+    totalChitDueAmount,
+    totalChitPaidAmount,
+    chitPaidSheets,
+    chitDueCount: chitDueSheets.length,
+    totalPrincipal,
+    activeChitCount,
+    chitsEndingThisYear,
+    chitsEndingSooner,
+    pendingPrincipalAmount,
+    pendingSheets,
+    chitDueSheets,
+    interestCollectedSheets,
+    byOwner,
+    ledgerHeaders: backendServices.getFinanceMonthGridHeaders(),
+  };
+  if (financeOnly) return JSON.stringify(finance);
+
   let totalGoldGrams = 0;
   let totalGoldValue = 0;
   let goldValues = [];
@@ -5668,51 +5712,8 @@ backendServices.computeDashboardSummary = function computeDashboardSummary(clien
     }
   });
 
-  let totalCeremonyReceived = 0;
-  let totalCeremonyPaid = 0;
-  try {
-    const ceremonialSummary = JSON.parse(getEventSummary(targetEmail));
-    totalCeremonyReceived =
-    Number(ceremonialSummary.totalCeremonyReceived) || 0;
-    totalCeremonyPaid = Number(ceremonialSummary.totalCeremonyPaid) || 0;
-  } catch (e) {
-  }
-
-  let openTaskCount = 0;
-  let overdueTaskCount = 0;
-  try {
-    const tasksSummary = JSON.parse(getTasksSummary(targetEmail));
-    openTaskCount = Number(tasksSummary.openCount) || 0;
-    overdueTaskCount = Number(tasksSummary.overdueCount) || 0;
-  } catch (e) {
-  }
-
-  return JSON.stringify({
-    totalCurrentBalance,
-    totalInterestCollected,
-    totalPendingInterestAmount,
-    pendingCount: pendingSheets.length,
-    totalChitDueAmount,
-    totalChitPaidAmount,
-    chitPaidSheets,
-    chitDueCount: chitDueSheets.length,
-    totalPrincipal,
-    activeChitCount,
-    chitsEndingThisYear,
-    chitsEndingSooner,
-    pendingPrincipalAmount,
-    totalGoldGrams,
-    totalGoldValue,
-    totalCeremonyReceived,
-    totalCeremonyPaid,
-    openTaskCount,
-    overdueTaskCount,
-    pendingSheets,
-    chitDueSheets,
-    interestCollectedSheets,
-    byOwner,
-    ledgerHeaders: backendServices.getFinanceMonthGridHeaders(),
-  });
+  return JSON.stringify({...finance,totalGoldGrams,totalGoldValue,
+    totalCeremonyReceived:0,totalCeremonyPaid:0,openTaskCount:0,overdueTaskCount:0});
 };
 
 /**
@@ -9089,7 +9090,7 @@ backendServices.computeEventUniqueOptions = function computeEventUniqueOptions(t
           const rawCol3 = (row[2] !== undefined && row[2] !== null) ? String(row[2]).trim() : "";
           const emailCol3 = extractCleanEmail(backendServices.decryptValue(rawCol3).trim()) || extractCleanEmail(rawCol3);
           const rawColMap = (row[emailIdx] !== undefined && row[emailIdx] !== null) ? String(row[emailIdx]).trim() : "";
-          const emailColMap = extractCleanEmail(backendServices.decryptValue(rawColMap).trim()) || extractCleanEmail(rawColMap);
+          const emailColMap = emailCol3 || extractCleanEmail(backendServices.decryptValue(rawColMap).trim()) || extractCleanEmail(rawColMap);
           const rowEmail = emailCol3 || emailColMap;
           if (!rowEmail || rowEmail.toLowerCase() !== cleanEmail.toLowerCase()) return;
 
@@ -9187,17 +9188,16 @@ backendServices.computeEventContributions = function computeEventContributions(t
   const myRows = [];
   values.forEach((row, i) => {
     const uniqueId = String(row[colMap.idCol] || `row_${i + 2}`).trim();
-    const rawDateVal = row[colMap.dateCol];
-    const dateVal = (rawDateVal instanceof Date) ? rawDateVal : backendServices.decryptValue(String(rawDateVal || "")).trim();
-
     const rawCol3 = (row[2] !== undefined && row[2] !== null) ? String(row[2]).trim() : "";
     const emailCol3 = extractCleanEmail(backendServices.decryptValue(rawCol3).trim()) || extractCleanEmail(rawCol3);
 
     const rawColMap = (colMap && colMap.emailCol >= 0 && row[colMap.emailCol] !== undefined && row[colMap.emailCol] !== null) ? String(row[colMap.emailCol]).trim() : "";
-    const emailColMap = extractCleanEmail(backendServices.decryptValue(rawColMap).trim()) || extractCleanEmail(rawColMap);
+    const emailColMap = emailCol3 || extractCleanEmail(backendServices.decryptValue(rawColMap).trim()) || extractCleanEmail(rawColMap);
 
     const rowEmail = emailCol3 || emailColMap;
     if (!rowEmail || rowEmail.toLowerCase() !== myEmail.toLowerCase()) return;
+    const rawDateVal = row[colMap.dateCol];
+    const dateVal = (rawDateVal instanceof Date) ? rawDateVal : backendServices.decryptValue(String(rawDateVal || "")).trim();
 
     const rawToWhom = colMap.toWhomCol >= 0 ? String(row[colMap.toWhomCol] || row[5] || row[4] || "").trim() : "";
     const toWhomVal = backendServices.decryptValue(rawToWhom).trim();
@@ -9835,7 +9835,7 @@ function getTasksSummary(authToken) {
 /**
 * Computes task summary counts and list for a verified user email.
 */
-backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEmail(targetEmailInput) {
+backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEmail(targetEmailInput, countsOnly = false) {
   try {
     const targetEmail = extractCleanEmail(targetEmailInput);
     if (!targetEmail) {
@@ -9870,6 +9870,7 @@ backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEma
     let dueTodayCount = 0;
     let assignedByMeCount = 0;
     const userTasks = [];
+    const targetName = backendServices.getUserNameByEmail(targetEmail).trim().toLowerCase();
 
     dataRows.forEach((r) => {
 
@@ -9905,9 +9906,9 @@ backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEma
 
       const decAssignee = backendServices.decryptValue(rawAssignee).trim().toLowerCase();
       const decCreatedBy = backendServices.decryptValue(rawCreatedBy).trim().toLowerCase();
-      const decDesc = backendServices.decryptValue(rawDesc).trim();
+      const description = countsOnly && (decAssignee || String(r[0] || "").startsWith("TSK-")) ? "" : backendServices.decryptValue(rawDesc);
 
-      if (!decDesc && !decAssignee && !String(r[0] || "").startsWith("TSK-")) return;
+      if (!description.trim() && !decAssignee && !String(r[0] || "").startsWith("TSK-")) return;
       const assignee = decAssignee;
       const createdBy = decCreatedBy;
 
@@ -9915,7 +9916,6 @@ backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEma
       const cleanCreatedBy = extractCleanEmail(decCreatedBy);
       const cleanTarget = extractCleanEmail(targetEmail);
 
-      const targetName = backendServices.getUserNameByEmail(targetEmail).trim().toLowerCase();
       const isAssignedToMe = Boolean(targetEmail && assignee === targetEmail);
       const isTrulyAssignedToMe = isAssignedToMe || Boolean(cleanTarget && cleanAssignee === cleanTarget) || Boolean(targetName && (assignee === targetName || decAssignee.includes(targetName)));
       const isAssignedByMe = Boolean(targetEmail && createdBy === targetEmail);
@@ -9932,7 +9932,6 @@ backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEma
       if (targetEmail && !isAdmin && !(isAssignedToMe || isTrulyAssignedToMe || isAssignedByMe || isTrulyAssignedByMe)) return;
 
       const dueDate = decryptTaskField_(rawDueDate, "yyyy-MM-dd");
-      const createdDate = decryptTaskField_(rawCreatedDate, "yyyy-MM-dd HH:mm");
 
       if (isOpen && (isAssignedToMe || isTrulyAssignedToMe)) {
         openCount++;
@@ -9942,15 +9941,16 @@ backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEma
         }
       }
 
+      if (countsOnly) return;
       userTasks.push({
         assignee: decAssignee || (isCol1Id ? backendServices.decryptValue(r[1]) : backendServices.decryptValue(r[0])),
         assigneeName: backendServices.getUserNameByEmail(decAssignee),
-        description: backendServices.decryptValue(rawDesc),
+        description,
         recurrence: decryptTaskField_(rawRec) || "None",
         priority: decryptTaskField_(rawPriority) || "Normal",
         status: decStatusStr,
         dueDate: dueDate,
-        createdDate: createdDate,
+        createdDate: decryptTaskField_(rawCreatedDate, "yyyy-MM-dd HH:mm"),
         createdBy: decCreatedBy || (isCol1Id ? backendServices.decryptValue(isRecAtD ? r[8] : r[7]) : backendServices.decryptValue(r[6])),
         createdByName: /^system$/i.test(decCreatedBy) ? "System" : backendServices.getUserNameByEmail(decCreatedBy),
         taskId: rawTaskId

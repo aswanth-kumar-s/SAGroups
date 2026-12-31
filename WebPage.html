@@ -11574,6 +11574,11 @@
       window.appAuthEpoch = window.appAuthEpoch || 1;
       let LAST_DASHBOARD_DATA = null;
 
+      let homeDataGeneration = 0;
+      function reportSlowView(view,started) {
+          const elapsed = Math.round(performance.now()-started);
+          if (elapsed >= 5000) console.warn("Slow view",view,elapsed,"ms");
+      }
       const APP_CLIENT_CACHE = {
           data: {},
           timestamp: {},
@@ -11604,6 +11609,7 @@
           },
           // Removes all cached entries whose keys start with the given prefix.
           removeByPrefix: function (prefix) {
+              if (prefix === "homeTile_") homeDataGeneration++;
               Object.keys(this.data).forEach((k) => {
                   if (k.startsWith(prefix)) this.remove(k);
               });
@@ -11614,6 +11620,7 @@
           },
           // Clears all cached client entries and resets the cached dashboard snapshot.
           clear: function () {
+              homeDataGeneration++;
               this.data = {};
               this.timestamp = {};
               LAST_DASHBOARD_DATA = null;
@@ -11665,7 +11672,7 @@
       }
 
       // Applies a dashboard summary payload to Home tile elements and warms per-tile client cache.
-      function applyHomeDashboardTiles(d) {
+      function applyHomeDashboardTiles(d, cache = true) {
           if (!d || typeof d !== "object") return;
           const fmt = val => (Number(val) || 0).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }) + ' ';
           const setVal = (id, val, color) => {
@@ -11675,7 +11682,7 @@
               if (color) el.style.color = color;
           };
           const userEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim().toLowerCase() : "";
-          const cacheTile = (tileKey, payload) => APP_CLIENT_CACHE.set(`homeTile_${tileKey}_${userEmail || "anon"}`, payload);
+          const cacheTile = (tileKey, payload) => cache && APP_CLIENT_CACHE.set(`homeTile_${tileKey}_${userEmail || "anon"}`, payload);
 
           if (d.totalPrincipal !== undefined) {
               setVal('card-total-principal', fmt(d.totalPrincipal || 0));
@@ -11756,8 +11763,9 @@
           const token = typeof getAuthToken === "function" ? getAuthToken() : "";
           if (!token || typeof google === "undefined" || !google.script || !google.script.run) return;
           const activeEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim().toLowerCase() : "";
+          const generation = homeDataGeneration;
           google.script.run.withSuccessHandler((dashRes) => {
-              if (token !== getAuthToken()) return;
+              if (token !== getAuthToken() || generation !== homeDataGeneration) return;
               try {
                   const dashData = typeof dashRes === "string" ? JSON.parse(dashRes) : dashRes;
                   if (dashData && typeof dashData === "object") {
@@ -13296,8 +13304,10 @@
 
       (function initGlobalLoadingTextObserver() {
           let bodyTimer = null;
+          let started = null;
           const obs = new MutationObserver(() => {
               if (document.body.classList.contains("loading")) {
+                  if (started === null) started = performance.now();
                   if (bodyTimer) clearTimeout(bodyTimer);
                   let spinnerEl = document.getElementById("global-page-moon-spinner");
                   if (!spinnerEl) {
@@ -13323,6 +13333,8 @@
                       }
                   }, 8000);
               } else {
+                  if (started !== null) reportSlowView(window.currentActiveTabId || "portal",started);
+                  started = null;
                   if (bodyTimer) clearTimeout(bodyTimer);
                   const spinnerEl = document.getElementById("global-page-moon-spinner");
                   if (spinnerEl) spinnerEl.style.display = "none";
@@ -17102,31 +17114,35 @@
           const authToken = getAuthToken();
 
           const loadHomeTileAsync = (tileKey, serverFnName, applyFn, fallbackIds) => {
-              const tileCacheKey = `homeTile_${tileKey}_${userEmail || "anon"}`;
-              const cachedTile = !force ? APP_CLIENT_CACHE.get(tileCacheKey, 180000) : null;
-              if (cachedTile && !cachedTile.error) {
-                  Object.assign(LAST_DASHBOARD_DATA, cachedTile);
-                  applyFn(cachedTile);
+              const keys = (Array.isArray(tileKey) ? tileKey : [tileKey]).map(key=>"homeTile_"+key+"_"+(userEmail || "anon"));
+              const cached = force ? [] : keys.map(key=>APP_CLIENT_CACHE.get(key,180000));
+              if (cached.length && cached.every(item=>item && !item.error)) {
+                  const data = Object.assign({},...cached);
+                  Object.assign(LAST_DASHBOARD_DATA,data);
+                  applyFn(data,false);
                   return;
               }
+              const started = performance.now();
+              const generation = homeDataGeneration;
               const runner = google.script.run
                   .withSuccessHandler((result) => {
-                      if (isLoadStale(dashToken, "home", dashEpoch)) return;
+                      if (generation !== homeDataGeneration || isLoadStale(dashToken, "home", dashEpoch)) return;
                       try {
                           let data = result;
                           while (typeof data === 'string') {
                               data = JSON.parse(data);
                           }
                           if (!data || data.error) throw new Error((data && data.error) || "Tile error");
-                          APP_CLIENT_CACHE.set(tileCacheKey, data);
+                          if (keys.length === 1) APP_CLIENT_CACHE.set(keys[0], data);
                           Object.assign(LAST_DASHBOARD_DATA, data);
                           applyFn(data);
+                          reportSlowView(serverFnName,started);
                       } catch (e) {
                           (fallbackIds || []).forEach(id => setVal(id, "—", "var(--text-muted)"));
                       }
                   })
                   .withFailureHandler(() => {
-                      if (isLoadStale(dashToken, "home", dashEpoch)) return;
+                      if (generation !== homeDataGeneration || isLoadStale(dashToken, "home", dashEpoch)) return;
                       (fallbackIds || []).forEach(id => setVal(id, "—", "var(--text-muted)"));
                   });
               if (typeof runner[serverFnName] === "function") {
@@ -17137,36 +17153,9 @@
           if (allowFinance) {
               showCurrentMonthOverview(null, "defaultMonthOverview", force);
 
-              loadHomeTileAsync("principal", "getHomePrincipalTile", (d) => {
-                  setVal('card-total-principal', fmt(d.totalPrincipal || 0));
-              }, ['card-total-principal']);
-
-              loadHomeTileAsync("interestCollected", "getHomeInterestCollectedTile", (d) => {
-                  setVal('card-interest-collected', fmt(d.totalInterestCollected || 0));
-              }, ['card-interest-collected']);
-
-              loadHomeTileAsync("pendingInterest", "getHomePendingInterestTile", (d) => {
-                  const pCount = Number(d.pendingCount) || 0;
-                  const pAmt = Number(d.totalPendingInterestAmount) || 0;
-                  const pendingDisplay = pAmt !== 0 ? `${fmt(pAmt)} (${pCount})` : String(pCount);
-                  const pendingColor = (pCount > 0 || pAmt !== 0) ? 'var(--danger)' : '#ffffff';
-                  setVal('card-pending-count', pendingDisplay, pendingColor);
-                  setVal('card-pending-interest', pendingDisplay, pendingColor);
-              }, ['card-pending-count', 'card-pending-interest']);
-
-              loadHomeTileAsync("activeChits", "getHomeActiveChitsTile", (d) => {
-                  setVal('card-active-chits', String(d.activeChitCount || 0));
-              }, ['card-active-chits']);
-
-              loadHomeTileAsync("chitDue", "getHomeChitDueTile", (d) => {
-                  const cCount = Number(d.chitDueCount) || 0;
-                  setVal('card-chit-due', fmt(d.totalChitDueAmount) + '(' + cCount + ')', cCount > 0 ? '#ec4899' : 'var(--text-heading)');
-                  setVal('card-chit-paid', fmt(d.totalChitPaidAmount || 0));
-              }, ['card-chit-due', 'card-chit-paid']);
-
-              loadHomeTileAsync("chitsEnding", "getHomeChitsEndingTile", (d) => {
-                  setVal('card-chits-ending', String(d.chitsEndingSooner !== undefined ? d.chitsEndingSooner : (d.chitsEndingThisYear || 0)));
-              }, ['card-chits-ending']);
+              loadHomeTileAsync(["principal","interestCollected","pendingInterest","activeChits","chitDue","chitsEnding"],
+                  "getHomeFinanceTiles", applyHomeDashboardTiles, ["card-total-principal","card-interest-collected",
+                      "card-pending-count","card-pending-interest","card-active-chits","card-chit-due","card-chit-paid","card-chits-ending"]);
           }
 
           if (allowGold) {
@@ -17176,13 +17165,8 @@
           }
 
           if (allowCeremony) {
-              loadHomeTileAsync("ceremonyReceived", "getHomeEventReceivedTile", (d) => {
-                  setVal('card-ceremony-received', fmt(d.totalCeremonyReceived || 0));
-              }, ['card-ceremony-received']);
-
-              loadHomeTileAsync("ceremonyPaid", "getHomeEventPaidTile", (d) => {
-                  setVal('card-ceremony-paid', fmt(d.totalCeremonyPaid || 0));
-              }, ['card-ceremony-paid']);
+              loadHomeTileAsync(["ceremonyReceived","ceremonyPaid"], "getHomeEventTiles", applyHomeDashboardTiles,
+                  ["card-ceremony-received","card-ceremony-paid"]);
           }
 
       }
@@ -21597,8 +21581,8 @@
           const token = beginLoad();
           const authEpoch = window.appAuthEpoch;
           google.script.run.withSuccessHandler((result) => {
-              endLoad();
               if (isLoadStale(token, "users", authEpoch)) return;
+              endLoad();
               let parsedRes = result;
               try { if (typeof parsedRes === "string") parsedRes = JSON.parse(parsedRes); } catch (e) {}
               if (parsedRes && !Array.isArray(parsedRes) && Array.isArray(parsedRes.rows)) {
@@ -21611,8 +21595,8 @@
                   renderUsersView(result);
               }
           }).withFailureHandler((err) => {
-              endLoad();
               if (isLoadStale(token, "users", authEpoch)) return;
+              endLoad();
               showToast("Error loading users: " + (err.message || err));
           }).getUsers(getAuthToken(), { page: usersPage, pageSize: usersPageSize, refresh: force });
       }
@@ -21978,8 +21962,8 @@
 
           google.script.run
           .withSuccessHandler((result) => {
-              endLoad();
               if (isLoadStale(token, "ceremony", authEpoch)) return;
+              endLoad();
               let data;
               try {
                   data = JSON.parse(result);
@@ -22013,8 +21997,8 @@
               }
           })
           .withFailureHandler((err) => {
-              endLoad();
               if (isLoadStale(token, "ceremony", authEpoch)) return;
+              endLoad();
               showToast("Error loading event contributions: " + (err.message || err));
           })
           .getEventContributions(getAuthToken(), { refresh: force });
@@ -22673,7 +22657,7 @@
                   if (container) container.textContent = "Unable to read finance records. Refresh the Finance tab to retry.";
                   return;
               }
-              if (sheetData && !Array.isArray(sheetData) && sheetData.initialSheetName && sheetData.initialSheetData !== undefined && sheetData.initialSheetData !== null) {
+              if (sheetData?.initialSheetName && Array.isArray(sheetData.initialSheetData)) {
                   APP_CLIENT_CACHE.set("sheetData_" + sheetData.initialSheetName, sheetData.initialSheetData);
               }
               let isUserRole = APP_USER_DATA && APP_USER_DATA[4] !== "User";
@@ -22729,7 +22713,8 @@
                   if (dropdown.options.length > 0) {
                       const ctx = document.getElementById("content-container");
                       if (ctx) ctx.style.display = "flex";
-                      loadSheetData(refresh);
+                      const freshSelection = sheetData?.initialSheetName === dropdown.value && Array.isArray(sheetData.initialSheetData);
+                      loadSheetData(refresh && !freshSelection);
                   } else {
                       endLoad();
                       clearContainers();
@@ -22741,7 +22726,7 @@
 
           const cacheEmail = ((APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1] : "").trim().toLowerCase();
           const cacheKey = "sheetNames_" + cacheEmail + "_" + JSON.stringify(filterObj);
-          const cachedDetails = updatedSheetName ? null : APP_CLIENT_CACHE.get(cacheKey, 180000);
+          const cachedDetails = updatedSheetName || refresh ? null : APP_CLIENT_CACHE.get(cacheKey, 180000);
 
           if (cachedDetails) {
               try {
@@ -22766,7 +22751,7 @@
               try {
                   sheetData = JSON.parse(sheetDetails);
               } catch (e) { renderFailure("Unable to read finance records. Refresh the Finance tab to retry."); return; }
-              APP_CLIENT_CACHE.set(cacheKey, sheetData);
+              APP_CLIENT_CACHE.set(cacheKey, Array.isArray(sheetData?.sheets) ? sheetData.sheets : sheetData);
               renderSheetInfoAndTable(sheetData);
           }).withFailureHandler(() => {
               renderFailure("Unable to load finance records. Refresh the Finance tab to retry.");
@@ -26220,10 +26205,7 @@
           const authEpoch = window.appAuthEpoch;
 
           google.script.run.withSuccessHandler((data) => {
-              if (isLoadStale(token, 'gold', authEpoch)) {
-                  endLoad();
-                  return;
-              }
+              if (isLoadStale(token, 'gold', authEpoch)) return;
               let result;
               try { result = JSON.parse(data); } catch (e) { endLoad(); showToast("Error - Could not load gold data."); return; }
               if (result && Array.isArray(result.transactions) && result.transactions.length > 1) {
@@ -26234,8 +26216,8 @@
               renderGoldTransactions(result);
               endLoad();
           }).withFailureHandler((err) => {
-              endLoad();
               if (isLoadStale(token, 'gold', authEpoch)) return;
+              endLoad();
               const container = document.getElementById("tableContainer");
               if (container) container.innerHTML = "<div style='text-align:center; padding: 24px; color: var(--danger-text); --component-font-size:12px;'>Failed to load gold data.</div>";
               showToast("Error loading gold data");
@@ -26988,7 +26970,7 @@
       function updateTasksBadgeAndCards(force = false) {
           if (!IS_LOGGED_IN || document.body.classList.contains("auth-mode")) return;
           const badgeInit = document.getElementById("tasks-nav-badge");
-          if (badgeInit && !APP_CLIENT_CACHE.get("tasksSummary_" + ((APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim() : ""))) {
+          if (badgeInit && !APP_CLIENT_CACHE.get("tasksSummary",120000)) {
               badgeInit.innerHTML = '<span class="val-loading" style="width:9px; height:9px; border-width:1.5px; margin:0;"></span>';
               badgeInit.style.display = "inline-flex";
           }
@@ -27394,7 +27376,6 @@
                       refreshHomeDashboardAndMilestones();
                       closePopup();
                       showTasks();
-                      updateTasksBadgeAndCards(true);
                   }
               }).withFailureHandler((err) => {
                   document.body.classList.remove("loading");
@@ -27414,7 +27395,6 @@
                       refreshHomeDashboardAndMilestones();
                       closePopup();
                       showTasks();
-                      updateTasksBadgeAndCards(true);
                   }
               }).withFailureHandler((err) => {
                   document.body.classList.remove("loading");
@@ -27837,19 +27817,24 @@
                   });
               });
 
-              updateTasksBadgeAndCards(true);
           };
 
           const token = beginLoad();
           const authEpoch = window.appAuthEpoch;
           google.script.run
           .withSuccessHandler((result) => {
-              endLoad();
-              if (isLoadStale(token, 'tasks', authEpoch)) return;
-              renderTasksFromResult(result);
+              if (isLoadStale(token, 'tasks', authEpoch)) {
+                  if (token === activeLoadToken && authEpoch === window.appAuthEpoch) endLoad();
+                  return;
+              }
+              try { renderTasksFromResult(result); } finally { endLoad(); }
+              updateTasksBadgeAndCards(true);
           }).withFailureHandler((err) => {
+              if (isLoadStale(token, 'tasks', authEpoch)) {
+                  if (token === activeLoadToken && authEpoch === window.appAuthEpoch) endLoad();
+                  return;
+              }
               endLoad();
-              if (isLoadStale(token, 'tasks', authEpoch)) return;
               const container = document.getElementById("tableContainer");
               if (container) {
                   container.innerHTML = "<div style='text-align:center; padding: 40px; color: var(--danger-text); --component-font-size:13px; font-weight:600;'>Error loading tasks: " + (err.message || err) + "</div>";
@@ -27881,7 +27866,6 @@
               clearTasksRelatedClientCache();
               refreshHomeDashboardAndMilestones();
               showTasks();
-              updateTasksBadgeAndCards(true);
           }).withFailureHandler((err) => {
               document.body.classList.remove("loading");
               closePopup();
@@ -27934,7 +27918,6 @@
               clearTasksRelatedClientCache();
               refreshHomeDashboardAndMilestones();
               showTasks();
-              updateTasksBadgeAndCards(true);
           }).withFailureHandler((err) => {
               document.body.classList.remove("loading");
               showToast("Error updating task: " + (err.message || err));

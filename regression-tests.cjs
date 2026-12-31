@@ -3559,7 +3559,47 @@ run("Tasks (assigner-only) & Events (per-user) isolation + cache invalidation on
     assert.equal(taskRows.length, 4, "New task row persisted to Tasks sheet");
 });
 
-run("Performance SLA (<5s per RPC) & async side-effect offloading", () => {
+run("Grouped Home reads isolate modules and return totals only on populated sheets", () => {
+    const {context:c,taskRows} = makeServer();
+    const b=c.backendServices, email="perf@example.invalid", year=String(new Date().getFullYear());
+    c.requireAuthSession=t=>t==="good"?{email,roleLower:"manager"}:null;
+    assert.equal(JSON.parse(c.getHomeFinanceTiles("bad")).error,"Unauthorized");
+    assert.equal(JSON.parse(c.getHomeEventTiles("bad")).error,"Unauthorized");
+    const parties=[], months=[];
+    for(let i=1;i<=26;i++){
+        const id="P"+i;
+        parties.push([id,"Sample "+i,email,"","","","Monthly","TRUE",20,0,"","Active","","",""]);
+        for(let m=1;m<=12;m++) months.push([id,year,new Date(2026,m-1,1).toLocaleString("en-US",{month:"long"}),year+"-01-01",10000,2,200,0,"FALSE",150,1,50000,50,0]);
+    }
+    const tabs={Parties:{rows:parties},MonthlyLedger:{rows:months}};
+    b.readDecryptedFinTab=name=>tabs[name]||{rows:[]};
+    b.getAllUserNameEmailPairs=()=>[["Perf",email]];
+    c.canCallerAccessRecord=()=>true;
+    b.isPrivilegedUserRole=()=>true;
+    let unrelated=0;
+    b.getGoldSheet=b.getEventSheet=b.getTasksSheet=()=>{ unrelated++;return null; };
+    const start=Date.now();
+    const f=JSON.parse(c.getHomeFinanceTiles("good"));
+    assert.equal(unrelated,0);
+    assert.equal(f.totalPrincipal,260000);
+    assert.equal(Object.keys(f).length,10);
+    const financeMs=Date.now()-start;
+    let events=0;
+    b.computeEventSummary=owner=>{assert.equal(owner,email);events++;return JSON.stringify({totalCeremonyReceived:50,totalCeremonyPaid:40,rows:["private"]});};
+    assert.deepStrictEqual(JSON.parse(c.getHomeEventTiles("good")),{totalCeremonyReceived:50,totalCeremonyPaid:40});
+    assert.equal(events,1);
+    for(let i=0;i<250;i++) taskRows.push(["TSK-"+i,email,"Task "+i,"None","No","Normal","Open","2099-01-01","2026-01-01","System"]);
+    b.getTasksSheet=()=>fakeSheet(taskRows);
+    const before=Date.now();
+    const counts=JSON.parse(b.computeTasksSummaryForEmail(email,true));
+    const taskMs=Date.now()-before;
+    assert.equal(counts.openCount,250);
+    assert.equal(counts.openCount,JSON.parse(b.computeTasksSummaryForEmail(email)).openCount);
+    console.log("TIMING simulated Finance 312 rows "+financeMs+" ms, tasks 250 rows "+taskMs+" ms");
+    assert.ok(financeMs<5000 && taskMs<5000);
+});
+
+run("Simulated performance (<5s per RPC) & async side-effect offloading", () => {
     const { context, users } = makeServer();
     users.push(["Perf User", "perf@example.invalid", "1995-08-16", "Active", "Manager", "u-perf", "", "2026-12-01", "", "perf@example.invalid", "Finance;Plan My Day;Gold;Event", "", 0, ""]);
     const origRequire = context.requireAuthSession;
@@ -4212,7 +4252,9 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 if (method === "withSuccessHandler") return handler => mockAppsScriptRun(handler, failure);
                 if (method === "withFailureHandler") return handler => mockAppsScriptRun(success, handler);
                 return (...args) => queueMicrotask(() => {
-                    if (method === "getPublicAppConfig") { configRequests++; success?.(${JSON.stringify(config)}); }
+                    if (method === "getHomeFinanceTiles") { window.financeCalls=(window.financeCalls||0)+1;success?.('{"totalPrincipal":500,"chitDueCount":1}'); }
+                    else if (method === "getHomeEventTiles") { window.eventCalls=(window.eventCalls||0)+1;success?.('{"totalCeremonyReceived":50,"totalCeremonyPaid":40}'); }
+                    else if (method === "getPublicAppConfig") { configRequests++; success?.(${JSON.stringify(config)}); }
                     else if (method === "getSheetData" && args[0] === "live gold") success?.(JSON.stringify([["Weight", "24K", "22K"], ["1 g", "₹12,748.00 (0)", "₹11,685.00 (+40)"], ["8 g", "₹1,01,984.00 (0)", "₹93,480.00 (+320)"]]));
                     else if (method === "getSheetData" && args[0] === "live silver") success?.(JSON.stringify([
                         ["Weight", "Today", "Previous", "Change"], ["1 g", "₹159.90 (▼ −₹0.10)"],
@@ -5086,8 +5128,11 @@ function buildSessionFixture() {
             await Promise.resolve();
             results.push([kind + " shows only my tasks without filters", modalBody.textContent.includes("Incoming example") && !modalBody.textContent.includes("Delegated example") && !modalBody.querySelector("[data-task-filter]")]);
           }
-          APP_USER_DATA[10] = "Finance;Plan My Day";
+          APP_USER_DATA[10] = "Finance;Plan My Day;Event";
+          window.financeCalls=window.eventCalls=0;
           showDashboard(true);
+          await Promise.resolve();
+          results.push(["Home groups finance and ceremony requests",window.financeCalls===1 && window.eventCalls===1]);
           await Promise.resolve();
           applyHomeDashboardTiles({chitDueCount:8, totalChitDueAmount:999, totalChitPaidAmount:1234});
           results.push(["expected due total, count and paid total", document.querySelector("#card-chit-due")?.textContent.includes("999.00 (8)") && document.querySelector("#card-chit-paid")?.textContent.includes("1,234")]);
