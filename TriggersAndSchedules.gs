@@ -1084,7 +1084,7 @@ function flushAsyncNotificationQueue(event) {
       const retryKey = key + "_retry";
       const attempts = Number(saved[retryKey] || 0);
       if (needsReview) console.error("Automatic resend blocked. Verify Sent mail for " + jobType + " job " + key);
-      if (failed && !needsReview && (jobType === "scheduleMaintenance" || jobType === "cancelMaintenance" || jobType === "maxSafeUsersCheck" || jobType === "registrationWelcome" || jobType === "registrationReview" || jobType === "emailChangeRequested" || jobType === "purgeUserData" || jobType === "accountUpdated" || jobType === "pinTemporarilyBlocked" || jobType === "userDirectoryReport" || jobType === "sendMail")) {
+      if (failed && !needsReview && (jobType === "refreshChitOverview" || jobType === "scheduleMaintenance" || jobType === "cancelMaintenance" || jobType === "maxSafeUsersCheck" || jobType === "registrationWelcome" || jobType === "registrationReview" || jobType === "emailChangeRequested" || jobType === "purgeUserData" || jobType === "accountUpdated" || jobType === "pinTemporarilyBlocked" || jobType === "userDirectoryReport" || jobType === "sendMail")) {
         if (attempts < 2) {
           props.setProperty(retryKey, String(attempts + 1));
           continue;
@@ -1510,8 +1510,12 @@ backendServices.processSingleAsyncNotificationTask = function processSingleAsync
     } catch (mErr) { return false; }
   } else if (task.type === "refreshChitOverview") {
     try {
-      backendServices.refreshChitOverview();
-    } catch (rErr) {}
+      withScriptLock(() => {
+        executionCache.finTabs = {};
+        executionCache.summaryEpoch = "";
+        backendServices.refreshChitOverview(task.owner ? new Set([task.owner]) : null);
+      });
+    } catch (rErr) { return false; }
   } else if (task.type === "syncNonAuctionId") {
     try {
       backendServices.syncNonAuctionIdReferences(task);

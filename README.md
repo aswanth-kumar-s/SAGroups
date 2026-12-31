@@ -21,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (128 automated tests covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (131 simulated checks and 242 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -131,3 +131,9 @@ Maintenance notices follow the configured window. The app removes retired mainte
 ## Remember Me
 
 Sign in once with Remember Me selected. The browser stores encrypted email and a non-exportable key in IndexedDB for autofill for up to 30 days. Anyone using the same browser profile can see the filled address. Uncheck Remember Me to forget it. Blocking browser storage may prevent autofill.
+
+## Performance checks
+
+Run `node regression-tests.cjs` and `node regression-tests.cjs --browser`. Local tests use simulated services and cover 312 ledger rows, 250 tasks and grouped Home requests. Deploy WebPage.html and WebPageAndTriggerHandler.gs together. Update AutomatedSelfTest.gs for QA timing reports.
+
+Measure cold and warm loads through visible results on a test deployment. Check browser console warnings for slow views and tile requests and inspect the Apps Script QA summary's `slowTests` list. Five seconds is a target. Service delays, locks and network time vary.

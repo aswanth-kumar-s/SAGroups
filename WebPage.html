@@ -1213,7 +1213,7 @@
         border: 1px solid var(--border);
         background: var(--surface-card);
         box-shadow: var(--glass-shadow);
-        transition: all var(--transition-smooth);
+        transition: transform var(--transition-smooth);
       }
 
       .dashboard-card::before {
@@ -1272,7 +1272,7 @@
         background: var(--card-accent-glow, var(--surface-hover));
         border: 1px solid var(--border);
         flex-shrink: 0;
-        transition: all var(--transition-fast);
+        transition: box-shadow var(--transition-fast);
       }
 
       .dashboard-card:hover .card-icon-wrap {
@@ -8468,7 +8468,13 @@
         :root[data-theme] body :is(.dashboard-card, .summary-card) {
           border: 1px solid var(--border) !important;
         }
-        :root[data-theme] body :is(.dashboard-card, .summary-card, .modal-content, #account-dropdown-menu) {
+        :root[data-theme] body .dashboard-card {
+          background-color: var(--surface) !important;
+          background-image: var(--glass-sheen) !important;
+          backdrop-filter: none !important;
+          -webkit-backdrop-filter: none !important;
+        }
+        :root[data-theme] body :is(.summary-card, .modal-content, #account-dropdown-menu) {
           background-color: var(--glass-panel-fill) !important;
           background-image: var(--glass-sheen) !important;
           backdrop-filter: blur(10px) saturate(85%) !important;
@@ -8746,7 +8752,7 @@
           font-size: 17px !important;
           line-height: 1;
         }
-        :root[data-theme] body #editmonthrecordpopup :is(#modal-edit-btn-restore-formula, #modal-edit-btn-override) {
+        :root[data-theme] body #editmonthrecordpopup :is(#modal-edit-btn-restore-formula, #modal-edit-btn-override, #modal-edit-fill-amount) {
           align-items: center;
           justify-content: center;
           inline-size: 36px;
@@ -8766,6 +8772,7 @@
           line-height: 1;
           font-size: 19px !important;
         }
+        :root[data-theme] body #editmonthrecordpopup #modal-edit-fill-amount,
         :root[data-theme] body #editmonthrecordpopup :is(#modal-edit-btn-restore-formula, #modal-edit-btn-override)[aria-pressed="false"] {
           background: var(--surface-input) !important;
           border-color: var(--border) !important;
@@ -9849,7 +9856,12 @@
           </div>
 
           <div class="form-group" style="margin-bottom: 0;">
-            <label for="modal-edit-actual-interest">Amount Received / Given</label>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <label for="modal-edit-actual-interest" style="margin-bottom:0;">Amount Received / Given</label>
+              <button type="button" id="modal-edit-fill-amount" class="balance-mode-button" aria-label="Calculate amount received or given" title="Fill actual interest minus chit amount">
+                <i class="material-icons" aria-hidden="true">calculate</i>
+              </button>
+            </div>
             <input type="number" id="modal-edit-actual-interest" step="any" placeholder="e.g., 1000" />
           </div>
         </div>
@@ -11562,6 +11574,11 @@
       window.appAuthEpoch = window.appAuthEpoch || 1;
       let LAST_DASHBOARD_DATA = null;
 
+      let homeDataGeneration = 0;
+      function reportSlowView(view,started) {
+          const elapsed = Math.round(performance.now()-started);
+          if (elapsed >= 5000) console.warn("Slow view",view,elapsed,"ms");
+      }
       const APP_CLIENT_CACHE = {
           data: {},
           timestamp: {},
@@ -11592,6 +11609,7 @@
           },
           // Removes all cached entries whose keys start with the given prefix.
           removeByPrefix: function (prefix) {
+              if (prefix === "homeTile_") homeDataGeneration++;
               Object.keys(this.data).forEach((k) => {
                   if (k.startsWith(prefix)) this.remove(k);
               });
@@ -11602,6 +11620,7 @@
           },
           // Clears all cached client entries and resets the cached dashboard snapshot.
           clear: function () {
+              homeDataGeneration++;
               this.data = {};
               this.timestamp = {};
               LAST_DASHBOARD_DATA = null;
@@ -11610,7 +11629,7 @@
       };
 
       // Clears only finance, chit, and non-auction client caches while preserving unrelated tabs (Gold, Users, App Details).
-      function clearFinanceRelatedClientCache() {
+      function clearFinanceRelatedClientCache(keepContacts = false) {
           APP_CLIENT_CACHE.removeByPrefix("sheetNames_");
           APP_CLIENT_CACHE.removeByPrefix("sheetData_");
           APP_CLIENT_CACHE.removeByPrefix("sheetDetails_");
@@ -11621,8 +11640,10 @@
           window.nonAuctionRawData = null;
           window.rawChitSummaryData = null;
           window.allActiveChitsData = null;
-          window.financeSuggestedNames = [];
-          window.financeContactsMap = {};
+          if (!keepContacts) {
+              window.financeSuggestedNames = [];
+              window.financeContactsMap = {};
+          }
       }
 
       // Clears only Gold and Home dashboard/milestone client caches while preserving unrelated Finance/Users/AppDetails caches.
@@ -11651,7 +11672,7 @@
       }
 
       // Applies a dashboard summary payload to Home tile elements and warms per-tile client cache.
-      function applyHomeDashboardTiles(d) {
+      function applyHomeDashboardTiles(d, cache = true) {
           if (!d || typeof d !== "object") return;
           const fmt = val => (Number(val) || 0).toLocaleString('en-IN', { style: 'currency', currency: 'INR' }) + ' ';
           const setVal = (id, val, color) => {
@@ -11661,7 +11682,7 @@
               if (color) el.style.color = color;
           };
           const userEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim().toLowerCase() : "";
-          const cacheTile = (tileKey, payload) => APP_CLIENT_CACHE.set(`homeTile_${tileKey}_${userEmail || "anon"}`, payload);
+          const cacheTile = (tileKey, payload) => cache && APP_CLIENT_CACHE.set(`homeTile_${tileKey}_${userEmail || "anon"}`, payload);
 
           if (d.totalPrincipal !== undefined) {
               setVal('card-total-principal', fmt(d.totalPrincipal || 0));
@@ -11742,7 +11763,9 @@
           const token = typeof getAuthToken === "function" ? getAuthToken() : "";
           if (!token || typeof google === "undefined" || !google.script || !google.script.run) return;
           const activeEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim().toLowerCase() : "";
+          const generation = homeDataGeneration;
           google.script.run.withSuccessHandler((dashRes) => {
+              if (token !== getAuthToken() || generation !== homeDataGeneration) return;
               try {
                   const dashData = typeof dashRes === "string" ? JSON.parse(dashRes) : dashRes;
                   if (dashData && typeof dashData === "object") {
@@ -11787,6 +11810,8 @@
           }
           if (opts.activeChits) {
               google.script.run.withSuccessHandler((chits) => {
+                  if (token !== getAuthToken()) return;
+                  chits = parseActiveChits(chits);
                   if (chits) {
                       window.allActiveChitsData = chits;
                       APP_CLIENT_CACHE.set("allActiveChitsDetails", chits);
@@ -13279,8 +13304,10 @@
 
       (function initGlobalLoadingTextObserver() {
           let bodyTimer = null;
+          let started = null;
           const obs = new MutationObserver(() => {
               if (document.body.classList.contains("loading")) {
+                  if (started === null) started = performance.now();
                   if (bodyTimer) clearTimeout(bodyTimer);
                   let spinnerEl = document.getElementById("global-page-moon-spinner");
                   if (!spinnerEl) {
@@ -13306,6 +13333,8 @@
                       }
                   }, 8000);
               } else {
+                  if (started !== null) reportSlowView(window.currentActiveTabId || "portal",started);
+                  started = null;
                   if (bodyTimer) clearTimeout(bodyTimer);
                   const spinnerEl = document.getElementById("global-page-moon-spinner");
                   if (spinnerEl) spinnerEl.style.display = "none";
@@ -17085,31 +17114,35 @@
           const authToken = getAuthToken();
 
           const loadHomeTileAsync = (tileKey, serverFnName, applyFn, fallbackIds) => {
-              const tileCacheKey = `homeTile_${tileKey}_${userEmail || "anon"}`;
-              const cachedTile = !force ? APP_CLIENT_CACHE.get(tileCacheKey, 180000) : null;
-              if (cachedTile && !cachedTile.error) {
-                  Object.assign(LAST_DASHBOARD_DATA, cachedTile);
-                  applyFn(cachedTile);
+              const keys = (Array.isArray(tileKey) ? tileKey : [tileKey]).map(key=>"homeTile_"+key+"_"+(userEmail || "anon"));
+              const cached = force ? [] : keys.map(key=>APP_CLIENT_CACHE.get(key,180000));
+              if (cached.length && cached.every(item=>item && !item.error)) {
+                  const data = Object.assign({},...cached);
+                  Object.assign(LAST_DASHBOARD_DATA,data);
+                  applyFn(data,false);
                   return;
               }
+              const started = performance.now();
+              const generation = homeDataGeneration;
               const runner = google.script.run
                   .withSuccessHandler((result) => {
-                      if (isLoadStale(dashToken, "home", dashEpoch)) return;
+                      if (generation !== homeDataGeneration || isLoadStale(dashToken, "home", dashEpoch)) return;
                       try {
                           let data = result;
                           while (typeof data === 'string') {
                               data = JSON.parse(data);
                           }
                           if (!data || data.error) throw new Error((data && data.error) || "Tile error");
-                          APP_CLIENT_CACHE.set(tileCacheKey, data);
+                          if (keys.length === 1) APP_CLIENT_CACHE.set(keys[0], data);
                           Object.assign(LAST_DASHBOARD_DATA, data);
                           applyFn(data);
+                          reportSlowView(serverFnName,started);
                       } catch (e) {
                           (fallbackIds || []).forEach(id => setVal(id, "—", "var(--text-muted)"));
                       }
                   })
                   .withFailureHandler(() => {
-                      if (isLoadStale(dashToken, "home", dashEpoch)) return;
+                      if (generation !== homeDataGeneration || isLoadStale(dashToken, "home", dashEpoch)) return;
                       (fallbackIds || []).forEach(id => setVal(id, "—", "var(--text-muted)"));
                   });
               if (typeof runner[serverFnName] === "function") {
@@ -17120,36 +17153,9 @@
           if (allowFinance) {
               showCurrentMonthOverview(null, "defaultMonthOverview", force);
 
-              loadHomeTileAsync("principal", "getHomePrincipalTile", (d) => {
-                  setVal('card-total-principal', fmt(d.totalPrincipal || 0));
-              }, ['card-total-principal']);
-
-              loadHomeTileAsync("interestCollected", "getHomeInterestCollectedTile", (d) => {
-                  setVal('card-interest-collected', fmt(d.totalInterestCollected || 0));
-              }, ['card-interest-collected']);
-
-              loadHomeTileAsync("pendingInterest", "getHomePendingInterestTile", (d) => {
-                  const pCount = Number(d.pendingCount) || 0;
-                  const pAmt = Number(d.totalPendingInterestAmount) || 0;
-                  const pendingDisplay = pAmt !== 0 ? `${fmt(pAmt)} (${pCount})` : String(pCount);
-                  const pendingColor = (pCount > 0 || pAmt !== 0) ? 'var(--danger)' : '#ffffff';
-                  setVal('card-pending-count', pendingDisplay, pendingColor);
-                  setVal('card-pending-interest', pendingDisplay, pendingColor);
-              }, ['card-pending-count', 'card-pending-interest']);
-
-              loadHomeTileAsync("activeChits", "getHomeActiveChitsTile", (d) => {
-                  setVal('card-active-chits', String(d.activeChitCount || 0));
-              }, ['card-active-chits']);
-
-              loadHomeTileAsync("chitDue", "getHomeChitDueTile", (d) => {
-                  const cCount = Number(d.chitDueCount) || 0;
-                  setVal('card-chit-due', fmt(d.totalChitDueAmount) + '(' + cCount + ')', cCount > 0 ? '#ec4899' : 'var(--text-heading)');
-                  setVal('card-chit-paid', fmt(d.totalChitPaidAmount || 0));
-              }, ['card-chit-due', 'card-chit-paid']);
-
-              loadHomeTileAsync("chitsEnding", "getHomeChitsEndingTile", (d) => {
-                  setVal('card-chits-ending', String(d.chitsEndingSooner !== undefined ? d.chitsEndingSooner : (d.chitsEndingThisYear || 0)));
-              }, ['card-chits-ending']);
+              loadHomeTileAsync(["principal","interestCollected","pendingInterest","activeChits","chitDue","chitsEnding"],
+                  "getHomeFinanceTiles", applyHomeDashboardTiles, ["card-total-principal","card-interest-collected",
+                      "card-pending-count","card-pending-interest","card-active-chits","card-chit-due","card-chit-paid","card-chits-ending"]);
           }
 
           if (allowGold) {
@@ -17159,13 +17165,8 @@
           }
 
           if (allowCeremony) {
-              loadHomeTileAsync("ceremonyReceived", "getHomeEventReceivedTile", (d) => {
-                  setVal('card-ceremony-received', fmt(d.totalCeremonyReceived || 0));
-              }, ['card-ceremony-received']);
-
-              loadHomeTileAsync("ceremonyPaid", "getHomeEventPaidTile", (d) => {
-                  setVal('card-ceremony-paid', fmt(d.totalCeremonyPaid || 0));
-              }, ['card-ceremony-paid']);
+              loadHomeTileAsync(["ceremonyReceived","ceremonyPaid"], "getHomeEventTiles", applyHomeDashboardTiles,
+                  ["card-ceremony-received","card-ceremony-paid"]);
           }
 
       }
@@ -21580,8 +21581,8 @@
           const token = beginLoad();
           const authEpoch = window.appAuthEpoch;
           google.script.run.withSuccessHandler((result) => {
-              endLoad();
               if (isLoadStale(token, "users", authEpoch)) return;
+              endLoad();
               let parsedRes = result;
               try { if (typeof parsedRes === "string") parsedRes = JSON.parse(parsedRes); } catch (e) {}
               if (parsedRes && !Array.isArray(parsedRes) && Array.isArray(parsedRes.rows)) {
@@ -21594,8 +21595,8 @@
                   renderUsersView(result);
               }
           }).withFailureHandler((err) => {
-              endLoad();
               if (isLoadStale(token, "users", authEpoch)) return;
+              endLoad();
               showToast("Error loading users: " + (err.message || err));
           }).getUsers(getAuthToken(), { page: usersPage, pageSize: usersPageSize, refresh: force });
       }
@@ -21961,8 +21962,8 @@
 
           google.script.run
           .withSuccessHandler((result) => {
-              endLoad();
               if (isLoadStale(token, "ceremony", authEpoch)) return;
+              endLoad();
               let data;
               try {
                   data = JSON.parse(result);
@@ -21996,8 +21997,8 @@
               }
           })
           .withFailureHandler((err) => {
-              endLoad();
               if (isLoadStale(token, "ceremony", authEpoch)) return;
+              endLoad();
               showToast("Error loading event contributions: " + (err.message || err));
           })
           .getEventContributions(getAuthToken(), { refresh: force });
@@ -22113,7 +22114,13 @@
           .deleteEventContribution(targetId, getAuthToken());
       }
 
-      // Opens the Active Chits modal highlighting chits completing within the current year.
+      function parseActiveChits(value) {
+          try {
+              const rows = typeof value === "string" ? JSON.parse(value) : value;
+              return Array.isArray(rows) ? rows : null;
+          } catch (error) { return null; }
+      }
+
       function showChitsEndingThisYearModal() {
           const modalToken = (window.activeModalToken = (window.activeModalToken || 0) + 1);
           window.activeChitsModalMode = 'sooner';
@@ -22135,8 +22142,10 @@
           modal.scrollTop = 0;
           requestAnimationFrame(centerPinToggles);
 
-          const cachedActiveChits = APP_CLIENT_CACHE.get("allActiveChitsDetails") || window.allActiveChitsData;
-          if (cachedActiveChits && cachedActiveChits.length > 0) {
+          const requestAuth = getAuthToken();
+          const cachedActiveChits = parseActiveChits(APP_CLIENT_CACHE.get("allActiveChitsDetails") || window.allActiveChitsData);
+          modalBody.scrollTop = 0;
+          if (cachedActiveChits?.length) {
               window.allActiveChitsData = cachedActiveChits;
               renderActiveChitsModalContent(window.activeChitsModalMode);
           } else {
@@ -22148,13 +22157,16 @@
           }
 
           google.script.run.withSuccessHandler((result) => {
-              let chits;
-              try { chits = JSON.parse(result); } catch (e) { chits = []; }
-
-              if (!chits || chits.length === 0) {
-                  if (modalToken === window.activeModalToken && !cachedActiveChits) {
-                      modalBody.innerHTML = "<div style='text-align:center; padding: 24px; color: var(--text-muted); --component-font-size:13px;'>No active chits found.</div>";
-                  }
+              if (modalToken !== window.activeModalToken || requestAuth !== getAuthToken()) return;
+              const chits = parseActiveChits(result);
+              if (!chits) {
+                  if (!cachedActiveChits?.length) modalBody.textContent = "Unable to read active chits. Please retry.";
+                  return;
+              }
+              if (!chits.length) {
+                  window.allActiveChitsData = [];
+                  APP_CLIENT_CACHE.set("allActiveChitsDetails", []);
+                  modalBody.textContent = "No active chits found.";
                   return;
               }
 
@@ -22173,7 +22185,7 @@
               renderActiveChitsModalContent(window.activeChitsModalMode || 'ending');
           }).withFailureHandler(() => {
               if (modalToken !== window.activeModalToken) return;
-              if (!cachedActiveChits) {
+              if (!cachedActiveChits?.length) {
                   modalBody.innerHTML = "<div style='text-align:center; padding: 24px; color: var(--danger-text); --component-font-size:13px;'>Unable to load chits data right now. Please try again.</div>";
               }
           }).getAllActiveChitsDetails(getAuthToken());
@@ -22645,7 +22657,7 @@
                   if (container) container.textContent = "Unable to read finance records. Refresh the Finance tab to retry.";
                   return;
               }
-              if (sheetData && !Array.isArray(sheetData) && sheetData.initialSheetName && sheetData.initialSheetData !== undefined && sheetData.initialSheetData !== null) {
+              if (sheetData?.initialSheetName && Array.isArray(sheetData.initialSheetData)) {
                   APP_CLIENT_CACHE.set("sheetData_" + sheetData.initialSheetName, sheetData.initialSheetData);
               }
               let isUserRole = APP_USER_DATA && APP_USER_DATA[4] !== "User";
@@ -22701,7 +22713,8 @@
                   if (dropdown.options.length > 0) {
                       const ctx = document.getElementById("content-container");
                       if (ctx) ctx.style.display = "flex";
-                      loadSheetData(refresh);
+                      const freshSelection = sheetData?.initialSheetName === dropdown.value && Array.isArray(sheetData.initialSheetData);
+                      loadSheetData(refresh && !freshSelection);
                   } else {
                       endLoad();
                       clearContainers();
@@ -22713,7 +22726,7 @@
 
           const cacheEmail = ((APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1] : "").trim().toLowerCase();
           const cacheKey = "sheetNames_" + cacheEmail + "_" + JSON.stringify(filterObj);
-          const cachedDetails = updatedSheetName ? null : APP_CLIENT_CACHE.get(cacheKey, 180000);
+          const cachedDetails = updatedSheetName || refresh ? null : APP_CLIENT_CACHE.get(cacheKey, 180000);
 
           if (cachedDetails) {
               try {
@@ -22738,7 +22751,7 @@
               try {
                   sheetData = JSON.parse(sheetDetails);
               } catch (e) { renderFailure("Unable to read finance records. Refresh the Finance tab to retry."); return; }
-              APP_CLIENT_CACHE.set(cacheKey, sheetData);
+              APP_CLIENT_CACHE.set(cacheKey, Array.isArray(sheetData?.sheets) ? sheetData.sheets : sheetData);
               renderSheetInfoAndTable(sheetData);
           }).withFailureHandler(() => {
               renderFailure("Unable to load finance records. Refresh the Finance tab to retry.");
@@ -22773,8 +22786,7 @@
 
           const cachedTable = refresh ? null : APP_CLIENT_CACHE.get("sheetData_" + sheetName, 180000);
           if (cachedTable) {
-              endLoad();
-              renderTable(cachedTable);
+              try { renderTable(cachedTable); } finally { endLoad(); }
               return;
           }
 
@@ -22789,13 +22801,14 @@
           google.script.run.withSuccessHandler((data) => {
               if (isLoadStale(token, "interestandchit", authEpoch)) return;
               const parsedSheetData = (typeof data === "object" && data !== null) ? data : (() => { try { return JSON.parse(data); } catch(e) { return null; } })();
-              if (!parsedSheetData || typeof parsedSheetData !== "object") {
+              if (!Array.isArray(parsedSheetData)) {
                   renderFailure("Unable to read this finance ledger.");
                   return;
               }
-              endLoad();
-              APP_CLIENT_CACHE.set("sheetData_" + sheetName, parsedSheetData);
-              renderTable(parsedSheetData);
+              try {
+                  APP_CLIENT_CACHE.set("sheetData_" + sheetName, parsedSheetData);
+                  renderTable(parsedSheetData);
+              } finally { endLoad(); }
           }).withFailureHandler(() => {
               renderFailure("Unable to load this finance ledger. Select it again to retry.");
           }).getSheetData(sheetName, getAuthToken(), refresh);
@@ -23048,6 +23061,7 @@
                               rowIndex: rowIndex,
                               sheetName: sheetDropdown ? sheetDropdown.value : "",
                               isOverviewTable: false,
+                              financeGrid: data,
                               isPrevRowEmpty: isPrevRowEmpty,
                               hasPrevBalFormula: rowHasPrevBalFormula,
                               prevMonthCurBal: (rowIndex > 2 && data[rowIndex - 1]) ? data[rowIndex - 1][10] : undefined,
@@ -23276,6 +23290,7 @@
                   currBalEl.style.color = calcBal > 0 ? "var(--danger)" : (calcBal === 0 ? "var(--success)" : "var(--warning)");
               }
           }
+          return expectedInt;
       }
 
       let currentEditRecordContext = null;
@@ -23469,6 +23484,29 @@
               chitAmtInput.style.borderColor = "var(--border)";
           }
 
+          document.getElementById("modal-edit-fill-amount").onclick = () => {
+              const hasChit = Boolean(chitTermInput.value || chitTypeInput.value || chitAmtInput.value);
+              if (hasChit && !chitAmtInput.value) {
+                  setFieldError(chitAmtInput, "Enter the chit amount to calculate Amount Received / Given.");
+                  chitAmtInput.focus();
+                  return;
+              }
+              if (!chitAmtInput.validity.valid && chitAmtInput.value) {
+                  setFieldError(chitAmtInput, "Enter a valid chit amount.");
+                  return;
+              }
+              clearFieldError(chitAmtInput);
+              const actual = updateModalLiveFormulas();
+              const grid = options.financeGrid;
+              const yearly = String(grid?.[0]?.[9] || "").trim().toLowerCase() === "yearly";
+              const otherMonths = isOverviewTable ? Number(options.otherMonthsInterest) || 0 :
+                  yearly ? grid.slice(2,14).reduce((sum,row,i) => i+2 === rowIndex ? sum : sum + (Number(row?.[4]) || 0), 0) : 0;
+              const amount = Math.round((actual + otherMonths)*100) - Math.round(Number(chitAmtInput.value)*100);
+              actIntInput.value = String(amount/100);
+              clearFieldError(actIntInput);
+              actIntInput.dispatchEvent(new Event("input",{bubbles:true}));
+          };
+
           const newChitMetaBox = document.getElementById("modal-edit-new-chit-meta");
           const totalTermsMetaInp = document.getElementById("modal-edit-total-chit-terms");
           const commPctMetaInp = document.getElementById("modal-edit-commission-pct");
@@ -23591,6 +23629,7 @@
               if (!input) return;
               input.oninput = () => {
                   input.style.borderColor = "var(--border)";
+                  if (input === chitAmtInput) clearFieldError(input);
                   syncNewChitMetaBox();
                   updateModalLiveFormulas();
               };
@@ -23742,7 +23781,7 @@
 
       // Validates and commits edited finance sheet rows via saveEditedData.
       function saveMonthRecordFromModal() {
-          if (!currentEditRecordContext) return;
+          if (!currentEditRecordContext || currentEditRecordContext.saving) return;
 
           const dateInput = document.getElementById("modal-edit-date");
           const principalInput = document.getElementById("modal-edit-principal");
@@ -23996,113 +24035,64 @@
               submitBtn.style.pointerEvents = "none";
           }
 
+          const edit = currentEditRecordContext;
+          const authToken = getAuthToken();
+          const modalToken = window.activeModalToken;
+          const loadToken = activeLoadToken;
+          const dialog = document.querySelector("#modal .modal-content");
+          dialog.classList.add("loading");
+          dialog.setAttribute("aria-busy","true");
           document.body.classList.add("loading");
-
+          edit.saving = true;
+          const finish = () => {
+              edit.saving = false;
+              dialog.classList.remove("loading");
+              dialog.removeAttribute("aria-busy");
+              if (loadToken === activeLoadToken) endLoad();
+              if (submitBtn && (modalToken === window.activeModalToken || !dialog.getClientRects().length)) {
+                  submitBtn.innerHTML = originalBtnHtml;
+                  submitBtn.style.pointerEvents = "auto";
+              }
+          };
           google.script.run.withSuccessHandler(response => {
-              document.body.classList.remove("loading");
-              if (submitBtn) {
-                  submitBtn.innerHTML = originalBtnHtml;
-                  submitBtn.style.pointerEvents = "auto";
-              }
-
-              let parsed;
-              try { parsed = JSON.parse(response); } catch (e) { parsed = null; }
-              if (parsed && parsed.conflict) {
-                  closePopup();
-                  showToast(parsed.message || "The record changed. Your edit was not saved. Refreshing the latest values.");
-                  refreshRelatedFinanceClientCaches({ nonAuction: true, chit: true, activeChits: true });
-                  if (currentEditRecordContext.isOverviewTable) {
-                      showCurrentMonthOverview(null, currentEditRecordContext.overviewId, true);
+              try {
+                  if (authToken !== getAuthToken()) return;
+                  const parsed = typeof response === "string" ? JSON.parse(response) : response;
+                  const message = parsed?.message || "Unable to confirm the save. Refresh to verify the record.";
+                  const refresh = parsed?.conflict || /^Success\b/i.test(message);
+                  if (refresh) clearFinanceRelatedClientCache(true);
+                  if (modalToken !== window.activeModalToken || edit !== currentEditRecordContext) return;
+                  if (parsed?.fieldError) {
+                      const field = document.getElementById(parsed.fieldError.field === "chitTerm" ?
+                          "modal-edit-chit-term" : "modal-edit-chit-amount");
+                      setFieldError(field,parsed.fieldError.msg || message);
+                      field.focus();
                       return;
                   }
-                  if (parsed.sheetData) {
-                      let freshSheetData = parsed.sheetData;
-                      if (typeof freshSheetData === "string") {
-                          try { freshSheetData = JSON.parse(freshSheetData); } catch (e) {}
-                      }
-                      if (sheetName && Array.isArray(freshSheetData)) {
-                          APP_CLIENT_CACHE.set("sheetData_" + sheetName, freshSheetData);
-                      }
-                      if (!currentEditRecordContext.isOverviewTable && Array.isArray(freshSheetData)) {
-                          renderTable(freshSheetData);
-                      } else {
-                          loadSheetData();
-                      }
+                  showToast(message);
+                  if (!refresh) return;
+                  let grid = parsed.sheetData;
+                  if (typeof grid === "string") {
+                      try { grid = JSON.parse(grid); } catch (error) { grid = null; }
+                  }
+                  const ready = Array.isArray(grid) && grid.length > 0;
+                  if (ready) APP_CLIENT_CACHE.set("sheetData_" + sheetName,grid);
+                  closePopup();
+                  if (edit.isOverviewTable) {
+                      showCurrentMonthOverview(null,edit.overviewId,true,parsed.overview);
+                  } else if (ready) {
+                      renderTable(grid);
                   } else {
-                      loadSheetData();
+                      loadSheetData(true);
                   }
-                  return;
-              }
-              const message = parsed ? parsed.message : response;
-              if (parsed && parsed.fieldError && parsed.fieldError.field === "chitTerm") {
-                  const chitTermEl = document.getElementById("modal-edit-chit-term");
-                  if (chitTermEl) {
-                      setFieldError(chitTermEl, parsed.fieldError.msg || message);
-                      chitTermEl.focus();
-                      return;
-                  }
-              }
-              if (parsed && parsed.fieldError && parsed.fieldError.field === "chitAmount") {
-                  const chitAmtEl = document.getElementById("modal-edit-chit-amount");
-                  if (chitAmtEl) {
-                      setFieldError(chitAmtEl, parsed.fieldError.msg || message);
-                      chitAmtEl.focus();
-                      return;
-                  }
-              }
-              showToast(message);
-
-              if (message.toString().toLowerCase().includes("success")) {
-                  closePopup();
-                  refreshRelatedFinanceClientCaches({ nonAuction: true, chit: true, activeChits: true });
-
-                  if (sheetName && parsed && parsed.sheetData) {
-                      APP_CLIENT_CACHE.set("sheetData_" + sheetName, parsed.sheetData);
-                  }
-
-                  const activeEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim().toLowerCase() : "";
-                  google.script.run.withSuccessHandler((dashRes) => {
-                      try {
-                          const dashData = typeof dashRes === 'string' ? JSON.parse(dashRes) : dashRes;
-                          LAST_DASHBOARD_DATA = dashData;
-                          const dKey = activeEmail ? "dashboardSummary_" + activeEmail : "dashboardSummary";
-                          APP_CLIENT_CACHE.set(dKey, dashData);
-                          renderDashboardCards(dashData || {});
-                      } catch (e) {}
-                  }).getDashboardSummary(getAuthToken());
-
-                  let validSheetData = null;
-                  if (parsed && parsed.sheetData) {
-                      validSheetData = (typeof parsed.sheetData === "object" && parsed.sheetData !== null)
-                      ? parsed.sheetData
-                      : (() => { try { return JSON.parse(parsed.sheetData); } catch (e) { return null; } })();
-                  }
-
-                  if (sheetName && Array.isArray(validSheetData) && validSheetData.length > 0) {
-                      APP_CLIENT_CACHE.set("sheetData_" + sheetName, validSheetData);
-                  }
-
-                  if (currentEditRecordContext.isOverviewTable) {
-                      showCurrentMonthOverview(null, currentEditRecordContext.overviewId, true);
-                  } else if (document.getElementById('defaultMonthOverview')) {
-                      showCurrentMonthOverview(null, 'defaultMonthOverview', true);
-                  }
-                  if (!currentEditRecordContext.isOverviewTable) {
-                      if (Array.isArray(validSheetData) && validSheetData.length > 0) {
-                          renderTable(validSheetData);
-                      } else {
-                          loadSheetData();
-                      }
-                  }
-              }
+                  refreshHomeDashboardAndMilestones();
+              } catch (error) {
+                  showToast("Unable to display the save result. Refresh to verify the record.");
+              } finally { finish(); }
           }).withFailureHandler(err => {
-              document.body.classList.remove("loading");
-              if (submitBtn) {
-                  submitBtn.innerHTML = originalBtnHtml;
-                  submitBtn.style.pointerEvents = "auto";
-              }
-              showToast("Error saving data: " + err);
-          }).saveEditedData(sheetName, JSON.stringify(data), getAuthToken(), JSON.stringify(currentEditRecordContext.snapshot || null));
+              finish();
+              if (authToken === getAuthToken()) showToast("Error saving data: " + err);
+          }).saveEditedData(sheetName, JSON.stringify(data), authToken, JSON.stringify(edit.snapshot || null), Boolean(edit.isOverviewTable));
       }
 
       // Attaches delegated row Edit click listeners to a finance ledger table container.
@@ -24360,7 +24350,7 @@
       }
 
       // Fetches and renders the current-month consolidated finance overview table.
-      function showCurrentMonthOverview(event, targetContainerId = 'tableContainer', refresh = false) {
+      function showCurrentMonthOverview(event, targetContainerId = 'tableContainer', refresh = false, savedOverview = null) {
           const container = document.getElementById(targetContainerId);
           if (!container) return;
 
@@ -24477,6 +24467,7 @@
                                        sheetName: cleanName,
                                        isOverviewTable: true,
                                        isPrevRowEmpty: false,
+                                       otherMonthsInterest: capturedMeta.otherMonthsInterest,
                                        hasPrevBalFormula: capturedMeta.hasPrevBalFormula,
                                        prevMonthCurBal: capturedMeta.prevMonthCurBal,
                                        trElement: tr
@@ -24515,6 +24506,14 @@
           };
 
           const monthKey = new Intl.DateTimeFormat("en", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit" }).format();
+          if (savedOverview && Array.isArray(savedOverview.data) && !savedOverview.error) {
+              renderMonthData(savedOverview);
+              container.currentMonthPending = false;
+              container.currentMonthReady = true;
+              window.financeChanged = false;
+              APP_CLIENT_CACHE.set("currentMonthData", {monthKey, result:savedOverview});
+              return;
+          }
           let hasRenderedCached = false;
           const cachedMonthData = APP_CLIENT_CACHE.get("currentMonthData");
           if (!refresh && !window.financeChanged && cachedMonthData?.monthKey === monthKey) {
@@ -26212,10 +26211,7 @@
           const authEpoch = window.appAuthEpoch;
 
           google.script.run.withSuccessHandler((data) => {
-              if (isLoadStale(token, 'gold', authEpoch)) {
-                  endLoad();
-                  return;
-              }
+              if (isLoadStale(token, 'gold', authEpoch)) return;
               let result;
               try { result = JSON.parse(data); } catch (e) { endLoad(); showToast("Error - Could not load gold data."); return; }
               if (result && Array.isArray(result.transactions) && result.transactions.length > 1) {
@@ -26226,8 +26222,8 @@
               renderGoldTransactions(result);
               endLoad();
           }).withFailureHandler((err) => {
-              endLoad();
               if (isLoadStale(token, 'gold', authEpoch)) return;
+              endLoad();
               const container = document.getElementById("tableContainer");
               if (container) container.innerHTML = "<div style='text-align:center; padding: 24px; color: var(--danger-text); --component-font-size:12px;'>Failed to load gold data.</div>";
               showToast("Error loading gold data");
@@ -26980,7 +26976,7 @@
       function updateTasksBadgeAndCards(force = false) {
           if (!IS_LOGGED_IN || document.body.classList.contains("auth-mode")) return;
           const badgeInit = document.getElementById("tasks-nav-badge");
-          if (badgeInit && !APP_CLIENT_CACHE.get("tasksSummary_" + ((APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim() : ""))) {
+          if (badgeInit && !APP_CLIENT_CACHE.get("tasksSummary",120000)) {
               badgeInit.innerHTML = '<span class="val-loading" style="width:9px; height:9px; border-width:1.5px; margin:0;"></span>';
               badgeInit.style.display = "inline-flex";
           }
@@ -27386,7 +27382,6 @@
                       refreshHomeDashboardAndMilestones();
                       closePopup();
                       showTasks();
-                      updateTasksBadgeAndCards(true);
                   }
               }).withFailureHandler((err) => {
                   document.body.classList.remove("loading");
@@ -27406,7 +27401,6 @@
                       refreshHomeDashboardAndMilestones();
                       closePopup();
                       showTasks();
-                      updateTasksBadgeAndCards(true);
                   }
               }).withFailureHandler((err) => {
                   document.body.classList.remove("loading");
@@ -27829,19 +27823,24 @@
                   });
               });
 
-              updateTasksBadgeAndCards(true);
           };
 
           const token = beginLoad();
           const authEpoch = window.appAuthEpoch;
           google.script.run
           .withSuccessHandler((result) => {
-              endLoad();
-              if (isLoadStale(token, 'tasks', authEpoch)) return;
-              renderTasksFromResult(result);
+              if (isLoadStale(token, 'tasks', authEpoch)) {
+                  if (token === activeLoadToken && authEpoch === window.appAuthEpoch) endLoad();
+                  return;
+              }
+              try { renderTasksFromResult(result); } finally { endLoad(); }
+              updateTasksBadgeAndCards(true);
           }).withFailureHandler((err) => {
+              if (isLoadStale(token, 'tasks', authEpoch)) {
+                  if (token === activeLoadToken && authEpoch === window.appAuthEpoch) endLoad();
+                  return;
+              }
               endLoad();
-              if (isLoadStale(token, 'tasks', authEpoch)) return;
               const container = document.getElementById("tableContainer");
               if (container) {
                   container.innerHTML = "<div style='text-align:center; padding: 40px; color: var(--danger-text); --component-font-size:13px; font-weight:600;'>Error loading tasks: " + (err.message || err) + "</div>";
@@ -27873,7 +27872,6 @@
               clearTasksRelatedClientCache();
               refreshHomeDashboardAndMilestones();
               showTasks();
-              updateTasksBadgeAndCards(true);
           }).withFailureHandler((err) => {
               document.body.classList.remove("loading");
               closePopup();
@@ -27926,7 +27924,6 @@
               clearTasksRelatedClientCache();
               refreshHomeDashboardAndMilestones();
               showTasks();
-              updateTasksBadgeAndCards(true);
           }).withFailureHandler((err) => {
               document.body.classList.remove("loading");
               showToast("Error updating task: " + (err.message || err));
