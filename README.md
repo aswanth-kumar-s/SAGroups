@@ -21,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (133 simulated checks and 262 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (135 simulated checks and 272 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -142,6 +142,14 @@ Measure cold and warm loads through visible results on a test deployment. Check 
 
 Publish the three Mail HTML templates together with TriggersAndSchedules.gs and WebPageAndTriggerHandler.gs. For one To address, the greeting uses the matching Users name. Unknown or multiple recipients receive a generic greeting. CC and BCC do not determine the greeting.
 
-Monthly reports show chit month, type and amount in paired fields. Chrome automation renders the monthly report, estimated chit amounts, archive and shared notification wrapper at 320, 360, 390, 768 and 1024 pixels. Confirm the result in the target email client after deployment.
+Monthly reports retain all 11 columns in one table per owner with shorter headings on narrow screens. Chrome automation renders the monthly report, estimated chit amounts, archive, annual report, chit profit scenarios and shared notification wrapper at 320, 360, 390, 768 and 1024 pixels. Confirm the result in the target email client after deployment.
 
 Enable the Advanced Gmail service for threading. The sender checks cached and sent messages, then tries Gmail header metadata if needed. Thread reuse requires a matching sender, subject, audience and conversation key. Changed recipients and missing matches start separate conversations. The MailApp fallback cannot set thread headers. QA uses simulated delivery.
+
+## Manager changes and reports
+
+Scheduled monthly Finance and estimated chit reports group inactive owners by the exact set of active assigned managers. Each set gets one shared message per report run. Groups with different audiences remain separate. Manual runs retain the existing team filter.
+
+When a manager becomes inactive through User Management, the inactivity scan or account closure, team members assigned to that manager transfer to all remaining active Managers. This grants those Managers the usual team access. Existing unrelated teams stay unchanged. With no replacement available, review the Users directory and assign an active Manager before relying on team access.
+
+Each changed assignment queues a User Account Update. The worker checks the current assignment before sending. Active members receive the message with their assigned managers copied. For inactive members the managers receive it directly. Gmail Reply-To includes the assigned active managers. The MailApp fallback supports one reply address. No historical reassignment runs on deployment.

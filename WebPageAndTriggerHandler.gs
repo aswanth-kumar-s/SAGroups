@@ -382,33 +382,46 @@ backendServices.getManagerTeamEmailsSet = function getManagerTeamEmailsSet(manag
   return new Set([cleanMgr, ...members]);
 };
 
-/**
-* Removes an inactivated or demoted manager's email from all other users' Managers lists.
-*/
-backendServices.removeManagerFromAllUsers = function removeManagerFromAllUsers(managerEmail) {
-  const cleanMgr = (extractCleanEmail(managerEmail) || String(managerEmail || "")).trim().toLowerCase();
-  if (!cleanMgr) return;
+backendServices.removeManagerFromAllUsers = function removeManagerFromAllUsers(managerEmail, reassignTeam = false) {
+  const departing = extractCleanEmail(managerEmail);
+  if (!departing) return;
+  const sheet = backendServices.getUsersSheet();
+  const rows = backendServices.decryptUsersMatrix(sheet.getDataRange().getValues());
+  if (rows.length < 2) return;
+  const cols = getUsersColumnIndices(rows[0]);
+  const column = cols.managersCol;
+  const active = reassignTeam ? [...new Set(rows.slice(1)
+    .filter(row => backendServices.isActiveAccount(row[cols.statusCol]) && String(row[cols.roleCol]).trim().toLowerCase() === "manager")
+    .map(row => extractCleanEmail(row[cols.emailCol]))
+    .filter(address => address !== departing && backendServices.isValidMailbox(address)))] : [];
+  let changed = false;
   try {
-    const usersSheet = backendServices.getUsersSheet();
-    const allUsers = backendServices.decryptUsersMatrix(usersSheet.getDataRange().getValues());
-    if (!allUsers || allUsers.length <= 1) return;
-    const cols = getUsersColumnIndices(allUsers[0] || []);
-    const mCol = cols.managersCol !== undefined ? cols.managersCol : cols.managerViewCol;
-    let changed = false;
-    for (let i = 1; i < allUsers.length; i++) {
-      const existing = backendServices.parseUserManagers(allUsers[i][mCol]);
-      if (existing.includes(cleanMgr)) {
-        const filtered = existing.filter((em) => em !== cleanMgr);
-        const val = filtered.join(", ");
-        usersSheet.getRange(i + 1, mCol + 1).setValue(val ? backendServices.encryptValue(val) : "");
-        changed = true;
+    for (let index = 1; index < rows.length; index++) {
+      const row = rows[index];
+      const member = extractCleanEmail(row[cols.emailCol]);
+      const old = backendServices.parseUserManagers(row[column]);
+      if (!old.includes(departing)) continue;
+      const transfer = reassignTeam && member !== departing;
+      if (transfer && !active.length) {
+        console.warn("No active manager available for team reassignment. Existing assignment retained.");
+        continue;
       }
+      const next = transfer ? active : old.filter(address => address !== departing);
+      const value = next.join(", ");
+      sheet.getRange(index + 1, column + 1).setValue(value ? backendServices.encryptValue(value) : "");
+      changed = true;
+      if (transfer && member && !backendServices.enqueueAsyncAppDetailNotification({
+        type: "accountUpdated", targetEmail: member, userName: row[cols.nameCol], actorName: "System",
+        finalStatus: row[cols.statusCol], managerTransfer: true,
+        changes: [{field:"Managers",oldVal:old.join(", "),newVal:value}]
+      })) console.error("Manager reassignment saved but the notice could not be queued.");
     }
+  } finally {
     if (changed) {
       executionCache.allUsersSheetData = null;
       invalidateSummaryCache_();
     }
-  } catch (e) {}
+  }
 };
 
 /**
@@ -790,6 +803,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
       .email-body-cell { padding: 14px 12px !important; font-size: 13px !important; }
       .email-body-cell table { width: 100% !important; min-width: 0 !important; max-width: 100% !important; font-size: 12px !important; }
       .email-body-cell th, .email-body-cell td { padding: 6px 4px !important; white-space: normal !important; overflow-wrap: anywhere; word-break: break-word !important; }
+      .email-body-cell .report-grid th, .email-body-cell .report-grid td { padding:5px 0 !important; font-size:9px !important; text-align:center !important; }
     }
   </style>
 </head>
@@ -3874,13 +3888,11 @@ function updateUser(data) {
         changes.push({ field: "Role", oldVal: currentRole || "-", newVal: nextRole || "-" });
       }
       usersSheet.getRange(matchingIndex, cols.roleCol + 1).setValue(backendServices.encryptValue(nextRole));
-      if (currentRole.toLowerCase() === "manager" && nextRole.toLowerCase() !== "manager") {
-        backendServices.removeManagerFromAllUsers(targetEmail);
-      }
     }
-    if (isPrivileged && userData.hasOwnProperty("status")) {
-      const nextStLower = String(userData.status || "").trim().toLowerCase();
-      if (nextStLower && nextStLower !== "active") {
+    if (isPrivileged && currentRole.toLowerCase() === "manager") {
+      if (requestedNewStatus.toLowerCase() === "inactive" && String(userStatus).toLowerCase() !== "inactive") {
+        backendServices.removeManagerFromAllUsers(targetEmail, true);
+      } else if (!willBeManager || (requestedNewStatus && !willBeActive && requestedNewStatus.toLowerCase() !== "inactive")) {
         backendServices.removeManagerFromAllUsers(targetEmail);
       }
     }
@@ -3965,6 +3977,22 @@ backendServices.sendAccountUpdateNotice = function sendAccountUpdateNotice(task)
   const managers = backendServices.getNotificationManagers(targetEmail);
   const formatChange = change => "<li><strong>" + escapeHtml(change.field) + ":</strong> " +
     escapeHtml(change.oldVal) + " &rarr; " + escapeHtml(change.newVal) + "</li>";
+  if (task.managerTransfer) {
+    if (!account || extractCleanEmail(account.row[account.cols.emailCol]) !== targetEmail) return true;
+    const current = backendServices.parseUserManagers(account.row[account.cols.managersCol]);
+    const expected = backendServices.parseUserManagers(changes[0].newVal);
+    if (current.sort().join(",") !== expected.sort().join(",")) return true;
+    const activeManagers = new Set(backendServices.getAllActiveManagerEmails());
+    const audience = current.filter(email => activeManagers.has(email));
+    if (!audience.length) return true;
+    const active = backendServices.isActiveAccount(status);
+    const message = "<p>The managers assigned to <strong>" + name + "</strong> changed because a manager became inactive.</p><ul>" +
+      changes.map(formatChange).join("") + "</ul>" + button;
+    return backendServices.sendMail(subject, active ? targetEmail : audience.join(","), message, null,
+      active ? audience.join(",") : null, false, null, {
+        explicitRecipients:true, replyToAccount:targetEmail, replyToManagers:audience, threadKey:targetEmail
+      });
+  }
   if (approved) {
     if (account && !backendServices.isActiveAccount(status)) return true;
     const accessChange = changes.find(change => change.field === "Current Access");
@@ -4170,6 +4198,9 @@ function requestAccountClosure(authToken) {
       }
 
       backendServices.clearInactiveAccountFields(usersSheet, rowNum, cols, allUsers[0].length);
+      if (String(backendServices.decryptValue(allUsers[matchingIndex][cols.roleCol])).trim().toLowerCase() === "manager") {
+        backendServices.removeManagerFromAllUsers(targetEmail, true);
+      }
       backendServices.revokeAuthSession(authToken);
       invalidateSummaryCache_();
       return "Success - Your account has been closed and all associated data is being deleted. You will now be logged out.";
@@ -8832,7 +8863,7 @@ function deleteFinanceSheet(sheetName, authToken) {
               rowParts.push("<b>" + cell + "</b> " + (value == null || value === "" ? "-" : escapeHtml(String(value))));
             }
             const bg = r % 2 === 0 ? "#ffffff" : "#f1f5f9";
-            bodyRowsHtml += '<div style="padding:8px;background:' + bg + ';word-break:break-word">' + rowParts.join(" &nbsp; ") + '</div>';
+            bodyRowsHtml += '<tr style="background:' + bg + '"><td>' + (r + 1) + '</td><td>' + rowParts.join(" &nbsp; ") + '</td></tr>';
           }
 
           tableHtml = `
@@ -8840,7 +8871,7 @@ function deleteFinanceSheet(sheetName, authToken) {
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
                 <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: #0f172a;">Complete Sheet Data</h3>
               </div>
-              <div style="font-size:13px;border:1px solid #cbd5e1">${bodyRowsHtml}</div>
+              <table width="100%" style="table-layout:fixed;font-size:13px;word-break:break-word"><thead><tr><th width="15%">Row</th><th>Cells</th></tr></thead><tbody>${bodyRowsHtml}</tbody></table>
             </div>
           `;
         }

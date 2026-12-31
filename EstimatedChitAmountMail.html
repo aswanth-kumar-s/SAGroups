@@ -13,10 +13,13 @@
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
     <style>
       body, div, table, td, span, h3 { box-sizing: border-box; overflow-wrap: anywhere; word-break: break-word; }
-      .report-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 12px 0 18px; font-size: 14px; }
-      .report-table td { padding: 8px; border: 1px solid #e2e8f0; vertical-align: top; }
-      .report-table small { font-size: 12px; color: #475569; }
-      .record td { background: #342447; color: white; font-weight: 700; }
+      .report-table { margin:12px 0; width:100%; table-layout:fixed; border-collapse:collapse; font:13px/1.35 Arial,sans-serif; }
+      .report-table th, .report-table td { text-align:center; border:1px solid #e2e8f0; padding:7px 2px; overflow-wrap:anywhere; }
+      .report-table th { background:#342447; color:white; }
+      .total-row td { font-weight:700; }
+      @media only screen and (max-width:640px) {
+        .report-table th, .report-table td { padding:5px 1px; font-size:10px; }
+      }
       body {
         margin: 0;
         padding: 0;
@@ -160,15 +163,41 @@
                 Organiser: <?= organiser.charAt(0).toUpperCase() + organiser.slice(1) ?>
               </h4>
 
-              <table class="report-table" width="100%" style="width:100%;table-layout:fixed;word-break:break-word" role="presentation">
-                <? orgData.chitsData.forEach(cell => { ?>
-                  <tr class="record"><td colspan="2">Term <?= cell.currChitTerm ?></td></tr>
-                  <tr><td><small><?= lastMonth ?> Chit</small><br><?= cell.lastChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td><td><small><?= currMonth.charAt(0).toUpperCase() + currMonth.slice(1).toLowerCase() ?> Chit</small><br><?= cell.currChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td></tr>
-                  <tr><td><small>Interest</small><br><?= cell.interestDisplay ? cell.interestDisplay : cell.interestAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td><td><small>Payable Amount</small><br><?= cell.payableAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td></tr>
-                <? }); ?>
-                <tr class="record"><td colspan="2">Sub Total</td></tr>
-                  <tr><td><small><?= lastMonth ?> Chit</small><br><?= orgData.lastChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td><td><small><?= currMonth.charAt(0).toUpperCase() + currMonth.slice(1).toLowerCase() ?> Chit</small><br><?= orgData.currChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td></tr>
-                  <tr><td><small>Interest</small><br><?= orgData.interestAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td><td class="<?= orgData.payableAmountTotal < 0 ? 'badge-advance' : orgData.payableAmountTotal > 0 ? 'badge-due' : 'badge-cleared' ?>"><small>Payable Amount</small><br><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td></tr>
+              <table class="report-table" width="100%" style="table-layout:fixed;word-break:break-word">
+                <thead>
+                  <tr>
+                    <th>Term</th>
+                    <th style="background-color: #334155;"><?= lastMonth ?> Chit</th>
+                    <th><?= currMonth.charAt(0).toUpperCase() + currMonth.slice(1).toLowerCase() ?> Chit</th>
+                    <th>Interest</th>
+                    <th>Payable Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <? orgData.chitsData.forEach(cell => { ?>
+                    <tr>
+                      <td style="font-weight: 600;"><?= cell.currChitTerm ?></td>
+                      <td style="color: #64748b;"><?= cell.lastChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                      <td style="font-weight: 600; color: #1e293b;"><?= cell.currChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                      <td><?= cell.interestDisplay ? cell.interestDisplay : cell.interestAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                      <td style="font-weight: 600;"><?= cell.payableAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                    </tr>
+                  <? }); ?>
+
+                  <tr class="total-row">
+                    <td>Sub Total</td>
+                    <td><?= orgData.lastChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                    <td><?= orgData.currChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                    <td><?= orgData.interestAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                    <? if (orgData.payableAmountTotal < 0) { ?>
+                      <td class="badge-advance"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                    <? } else if (orgData.payableAmountTotal > 0) { ?>
+                      <td class="badge-due"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                    <? } else { ?>
+                      <td class="badge-cleared"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                    <? } ?>
+                  </tr>
+                </tbody>
               </table>
             <? } ?>
 

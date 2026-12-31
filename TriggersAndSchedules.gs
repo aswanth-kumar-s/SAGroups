@@ -926,8 +926,8 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
   }
 
   const allMgrs = backendServices.getAllActiveManagerEmails();
-  const inactiveByMgr = {};
-  const dispatchEstChit = (subsetOwners, toAddr, ccAddr, replyToAddr) => {
+  const inactiveByAudience = new Map();
+  const dispatchEstChit = (subsetOwners, toAddr, ccAddr) => {
     const htmlPage = HtmlService.createTemplateFromFile("EstimatedChitAmountMail");
     htmlPage.appName = getDynamicAppName();
     htmlPage.lastMonth = monthNames[prevMonthIndex];
@@ -950,19 +950,18 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     if (isActive && ownerEm) {
       const sub = { grandTotal: entry.total || 0 };
       sub[ownerKey] = entry;
-      dispatchEstChit(sub, ownerEm, effMgrs.join(",") || null, effMgrs.join(",") || ownerEm);
+      dispatchEstChit(sub, ownerEm, effMgrs.join(",") || null);
     } else {
-      effMgrs.forEach((m) => {
-        if (!inactiveByMgr[m]) inactiveByMgr[m] = { grandTotal: 0 };
-        inactiveByMgr[m][ownerKey] = entry;
-        inactiveByMgr[m].grandTotal += Number(entry.total) || 0;
-      });
+      const audience = [...new Set(effMgrs)].sort().join(",");
+      if (!audience) return;
+      if (!inactiveByAudience.has(audience)) inactiveByAudience.set(audience, { grandTotal: 0 });
+      const group = inactiveByAudience.get(audience);
+      group[ownerKey] = entry;
+      group.grandTotal += Number(entry.total) || 0;
     }
   });
 
-  Object.keys(inactiveByMgr).forEach((mgrEmail) => {
-    dispatchEstChit(inactiveByMgr[mgrEmail], mgrEmail, null, mgrEmail);
-  });
+  inactiveByAudience.forEach((group, audience) => dispatchEstChit(group, audience, null));
 };
 
 /**
@@ -1204,9 +1203,9 @@ backendServices.prepareOwnerMonthlyReport = function prepareOwnerMonthlyReport(b
   });
 
   const allMgrs = backendServices.getAllActiveManagerEmails();
-  const inactiveByMgr = {};
+  const inactiveByAudience = new Map();
 
-  const dispatchOwnerReport = (arr, toAddr, ccAddr, replyToAddr) => {
+  const dispatchOwnerReport = (arr, toAddr, ccAddr) => {
     if (!arr || arr.length === 0) return;
     let tP = 0, tA = 0, tPB = 0, tIR = 0, tCT = 0, tCA = 0, tCP = 0, tCB = 0;
     arr.forEach((item) => {
@@ -1258,18 +1257,16 @@ backendServices.prepareOwnerMonthlyReport = function prepareOwnerMonthlyReport(b
     const effMgrs = mgrs.length > 0 ? mgrs : allMgrs;
 
     if (isActive && cleanEm) {
-      dispatchOwnerReport([rowObj], cleanEm, effMgrs.join(",") || null, effMgrs.join(",") || cleanEm);
+      dispatchOwnerReport([rowObj], cleanEm, effMgrs.join(",") || null);
     } else {
-      effMgrs.forEach((m) => {
-        if (!inactiveByMgr[m]) inactiveByMgr[m] = [];
-        inactiveByMgr[m].push(rowObj);
-      });
+      const audience = [...new Set(effMgrs)].sort().join(",");
+      if (!audience) return;
+      if (!inactiveByAudience.has(audience)) inactiveByAudience.set(audience, []);
+      inactiveByAudience.get(audience).push(rowObj);
     }
   });
 
-  Object.keys(inactiveByMgr).forEach((mgrEmail) => {
-    dispatchOwnerReport(inactiveByMgr[mgrEmail], mgrEmail, null, mgrEmail);
-  });
+  inactiveByAudience.forEach((group, audience) => dispatchOwnerReport(group, audience, null));
 };
 
 /**
@@ -1341,6 +1338,9 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
               String(latest[cols.pinDateCol] ?? "") !== String(userRow[cols.pinDateCol] ?? "")) return false;
           usersSheet.getRange(rowNumber, cols.statusCol + 1).setValue(backendServices.encryptValue("Inactive"));
           backendServices.clearInactiveAccountFields(usersSheet, rowNumber, cols, width);
+          if (String(latest[cols.roleCol]).trim().toLowerCase() === "manager") {
+            backendServices.removeManagerFromAllUsers(userEmail, true);
+          }
           invalidateSummaryCache_();
           return true;
         });
@@ -1793,7 +1793,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
     totalChitAmount = 0,
     totalCurrentBalance = 0;
 
-    let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${year}.<br><br><div style="margin:8px 0"><table width="100%" cellpadding="6" style="width:100%;table-layout:fixed;word-break:break-word;border-collapse:collapse;font-size:13px"><tbody>`;
+    let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${year}.<br><br><div style="width:100%; max-width:100%; margin:8px 0;"><table border='1' class='report-grid' style='table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; font-size: 12.5px;'><thead><tr><th style='font-weight: bold; padding:6px 2px;'>Name</th><th style='font-weight: bold; padding:6px 2px;'>Total Actual Interest Amount</th><th style='font-weight: bold; padding:6px 2px;'>Total Interest Amount</th><th style='font-weight: bold; padding:6px 2px;'>Total Chit Amount</th><th style='font-weight: bold; padding:6px 2px;'>Balance</th></tr></thead><tbody>`;
 
     partiesRows
     .filter((p) => !backendServices.isClosedFinanceParty(p))
@@ -1805,7 +1805,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
       const chitAmount = Number(totalRow[9]) || 0;
       const currentBalance = Number(totalRow[10]) || 0;
 
-      htmlBody += `<tr><td colspan="2" style="background:#342447;color:#fff;padding:7px"><b>${escapeHtml(p[1])}</b></td></tr><tr><td><small>Total Actual Interest Amount</small><br>${actualInterestAmount}</td><td><small>Total Interest Amount</small><br>${amountReceived}</td></tr><tr><td><small>Total Chit Amount</small><br>${chitAmount}</td><td><small>Balance</small><br>${currentBalance}</td></tr>`;
+      htmlBody += `<tr><td style='padding:6px 2px;'>${escapeHtml(p[1])}</td><td style='padding:6px 2px;'>${actualInterestAmount}</td><td style='padding:6px 2px;'>${amountReceived}</td><td style='padding:6px 2px;'>${chitAmount}</td><td style='padding:6px 2px;'>${currentBalance}</td></tr>`;
 
       totalActualInterestAmount += actualInterestAmount;
       totalAmountReceived += amountReceived;
@@ -1813,7 +1813,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
       totalCurrentBalance += currentBalance;
     });
 
-    htmlBody += `<tr><td colspan="2" style="background:#342447;color:#fff;padding:7px"><b>Total</b></td></tr><tr><td><small>Total Actual Interest Amount</small><br>${totalActualInterestAmount}</td><td><small>Total Interest Amount</small><br>${totalAmountReceived}</td></tr><tr><td><small>Total Chit Amount</small><br>${totalChitAmount}</td><td><small>Balance</small><br>${totalCurrentBalance}</td></tr></tbody></table></div><br><b>${year} Backup Sheet Url:</b> ${backup.getUrl()}`;
+    htmlBody += `<tr><th style='font-weight: bold; padding:6px 2px;'>Total</th><th style='font-weight: bold; padding:6px 2px;'>${totalActualInterestAmount}</th><th style='font-weight: bold; padding:6px 2px;'>${totalAmountReceived}</th><th style='font-weight: bold; padding:6px 2px;'>${totalChitAmount}</th><th style='font-weight: bold; padding:6px 2px;'>${totalCurrentBalance}</th></tr></tbody></table></div><br><b>${year} Backup Sheet Url:</b> ${backup.getUrl()}`;
     htmlBody += `<br><br><b><center>✨ Advance Happy New Year ${year + 1}!!! ✨</center></b><br><br><span>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</span>`;
 
     const attachment = Utilities.newBlob(b.redactEmailAddresses(htmlBody,true),"text/html","Yearly Report.html")
@@ -2059,14 +2059,14 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
       const ownerNameRow = usersData.find((row) => row[1] === ownerEmail);
       const ownerName = ownerNameRow ? ownerNameRow[0] : ownerEmail;
 
-      let sectionHtml = `<b><i><u>${chitName}</u></i></b><br><br><div align="center" style="text-align:center"><b>Owner:</b> ${ownerName}</div><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b><br><div style="margin:8px 0"><table width="100%" cellpadding="6" style="width:100%;table-layout:fixed;word-break:break-word;border-collapse:collapse;font-size:13px"><tbody>`;
+      let sectionHtml = `<b><i><u>${chitName}</u></i></b><br><br><div align="center" style="text-align:center"><b>Owner:</b> ${ownerName}</div><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b><br><div style='width:100%; max-width:100%; margin:8px 0;'><table class='report-grid' style='table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:left;'><tr><th style='padding:6px 2px; border:1px solid #334155;'>Chit Term</th><th style='padding:6px 2px; border:1px solid #334155;'>Paid Amount</th><th style='padding:6px 2px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th style='padding:6px 2px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th style='padding:6px 2px; border:1px solid #334155;'>0.8% Interest</th><th style='padding:6px 2px; border:1px solid #334155;'>0.9% Interest</th><th style='padding:6px 2px; border:1px solid #334155;'>1% Interest</th><th style='padding:6px 2px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
 
       for (let i = 0; i < paidChitAmt.length; i++) {
         const bgColor = i % 2 === 0 ? "#ffffff" : "#f8fafc";
-        sectionHtml += `<tr><td colspan="2" style="background:#342447;color:#fff;padding:7px"><b>Chit Term ${i + 1}</b></td></tr><tr><td><small>Paid Amount</small><br>${paidChitAmt[i]}</td><td><small>${(result.simpleRate * 100).toFixed(2)}% Interest</small><br>${result.simpleInterestArray[i]}</td></tr><tr><td><small>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</small><br>${result.compoundInterestArray[i]}</td><td><small>0.8% Interest</small><br>${interestForChitAmt_008Per[i]}</td></tr><tr><td><small>0.9% Interest</small><br>${interestForChitAmt_009Per[i]}</td><td><small>1% Interest</small><br>${interestForChitAmt_100Per[i]}</td></tr><tr><td colspan="2"><small>1.25% Interest</small><br>${interestForChitAmt_125Per[i]}</td></tr>`;
+        sectionHtml += `<tr style='background-color:${bgColor}; color:#1e293b;'><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${i + 1}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${paidChitAmt[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${result.simpleInterestArray[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${result.compoundInterestArray[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_008Per[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_009Per[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_100Per[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_125Per[i]}</td></tr>`;
       }
 
-      sectionHtml += `<tr><td colspan="2" style="background:#342447;color:#fff;padding:7px"><b>Total</b></td></tr><tr><td><small>Paid Amount</small><br>${totalPaidAmt}</td><td><small>${(result.simpleRate * 100).toFixed(2)}% Interest</small><br>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr><tr><td><small>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</small><br>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td><small>0.8% Interest</small><br>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr><tr><td><small>0.9% Interest</small><br>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td><small>1% Interest</small><br>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr><tr><td colspan="2"><small>1.25% Interest</small><br>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
+      sectionHtml += `<tr style='background-color:#f1f5f9; color:#0f172a; font-weight:bold;'><td style='padding:6px 2px; border:1px solid #cbd5e1;'>Total</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${totalPaidAmt}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
       const recip = backendServices.resolveProfitMailRecipients(ownerEmail);
       const bucketKey = JSON.stringify([recip.to,recip.cc || ""]);
       if (!buckets.has(bucketKey)) buckets.set(bucketKey,{...recip,consentTarget:ownerEmail,html:"",rows:[]});

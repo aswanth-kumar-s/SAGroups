@@ -14,12 +14,13 @@
     <style>
       body, div, table, td, span, h3 { box-sizing: border-box; overflow-wrap: anywhere; word-break: break-word; }
       .summary-grid { table-layout: fixed; }
-      .report-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 12px 0 18px; font-size: 14px; }
-      .report-table td { padding: 8px; border: 1px solid #e2e8f0; vertical-align: top; }
-      .report-table small { font-size: 12px; color: #475569; }
-      .record td { background: #342447; color: white; font-weight: 700; }
-      .chit td { background: #f5f3ff; color: #4338ca; }
-      .total td { font-weight: 700; }
+      .report-table { margin: 12px 0 18px; font: 13px/1.35 Arial, sans-serif; font-variant-numeric: tabular-nums; }
+      .report-table th, .report-table td { padding: 8px 3px; border: 1px solid #e2e8f0; text-align: center; overflow-wrap: anywhere; }
+      .report-table th { background: #342447; color: white; border-color: #655078; }
+      .td-name, .total-row td { font-weight: 700; }
+      .td-chit { background: #f5f3ff; color: #4338ca; }
+      .total-row { background: #f1f5f9; border-top: 2px solid #cbd5e1; }
+      .pocket-row { background: #fefce8; color: #854d0e; font-weight: 600; }
       body {
         margin: 0;
         padding: 0;
@@ -34,7 +35,7 @@
         padding: 24px 8px;
       }
       .email-card {
-        max-width: 960px;
+        max-width: 1180px;
         width: 100%;
         margin: 0 auto;
         background-color: #ffffff;
@@ -105,7 +106,21 @@
         font-size: 12px;
         color: #94a3b8;
       }
-      @media only screen and (max-width: 640px) {
+      @media only screen and (max-width: 900px) {
+        .report-table .long-label { display: none !important; }
+        .report-table .short-label { display: inline !important; }
+        .report-table { font-size: 11px !important; }
+        .report-table th, .report-table td { padding: 6px 1px !important; }
+      }
+      @media only screen and (max-width: 480px) {
+        .report-table { font-size: 9px !important; line-height: 1.25 !important; }
+        .report-table th, .report-table td { padding: 5px 0 !important; }
+        .report-table th { font-size: 8px !important; }
+        .email-wrapper { padding: 4px 0 !important; }
+        .email-body { padding: 10px 2px !important; }
+        .email-body p { margin-left: 8px; margin-right: 8px; }
+      }
+      @media only screen and (min-width: 481px) and (max-width: 640px) {
         .email-wrapper {
           padding: 8px 4px !important;
         }
@@ -118,6 +133,8 @@
           padding: 14px 10px !important;
         }
 
+      }
+      @media only screen and (max-width: 640px) {
         .summary-box {
           padding: 14px !important;
         }
@@ -166,27 +183,73 @@
               </div>
 
               <? if(ownerData.monthData.interest.length > 0) { ?>
-                <table class="report-table" width="100%" style="width:100%;table-layout:fixed;word-break:break-word" role="presentation">
-                  <? ownerData.monthData.interest.forEach(cell => { ?>
-                    <tr class="record"><td colspan="2"><?= cell.name ?></td></tr>
-                    <tr><td><small>Date</small><br><?= cell.transactiondate ?></td><td><small>Principal</small><br><?= cell.principle ?></td></tr>
-                    <tr><td><small>Interest %</small><br><?= cell.interest ?></td><td><small>Actual Interest</small><br><?= cell.actualinterestamount ?></td></tr>
-                    <tr><td><small>Previous Balance</small><br><?= cell.previousmonthbalance ?></td><td><small>Received</small><br><?= cell.interestamountreceived ?></td></tr>
-                    <tr class="chit"><td><small>Chit Month</small><br><?= cell.chitmonth ?></td><td><small>Chit Type</small><br><?= cell.chittype ?></td></tr>
+                <table class="report-table" width="100%" cellpadding="0" cellspacing="0" style="width:100%;table-layout:fixed;word-break:break-word;overflow-wrap:anywhere;border-collapse:collapse">
+                  <thead>
                     <tr>
-                      <td style="background:#f5f3ff;color:#4338ca"><small>Chit Amount</small><br><?= cell.chitamount ?></td>
-                      <td class="<?= cell.currentbalance > 0 ? 'badge-due' : cell.currentbalance == 0 ? 'badge-cleared' : 'badge-advance' ?>"><small>Current Balance</small><br><?= cell.currentbalance ?></td>
+                      <th scope="col" width="12%" aria-label="Name">Name</th>
+                      <th scope="col" width="9%" aria-label="Date">Date</th>
+                      <th scope="col" width="11%" aria-label="Principal"><span class="long-label">Principal</span><span class="short-label" style="display:none">Prin.</span></th>
+                      <th scope="col" width="5%" aria-label="Interest %"><span class="long-label">Interest %</span><span class="short-label" style="display:none">Int %</span></th>
+                      <th scope="col" width="9%" aria-label="Actual Interest"><span class="long-label">Actual Interest</span><span class="short-label" style="display:none">Act. Int.</span></th>
+                      <th scope="col" width="9%" aria-label="Previous Balance"><span class="long-label">Previous Balance</span><span class="short-label" style="display:none">Prev. Bal.</span></th>
+                      <th scope="col" width="10%" aria-label="Received"><span class="long-label">Received</span><span class="short-label" style="display:none">Rec.</span></th>
+                      <th scope="col" width="6%" aria-label="Chit Month"><span class="long-label">Chit Month</span><span class="short-label" style="display:none">Chit Mo.</span></th>
+                      <th scope="col" width="10%" aria-label="Chit Type">Chit Type</th>
+                      <th scope="col" width="9%" aria-label="Chit Amount"><span class="long-label">Chit Amount</span><span class="short-label" style="display:none">Chit Amt.</span></th>
+                      <th scope="col" width="10%" aria-label="Current Balance"><span class="long-label">Current Balance</span><span class="short-label" style="display:none">Cur. Bal.</span></th>
                     </tr>
-                  <? }); ?>
-                  <tr class="record"><td colspan="2">Owner Total</td></tr>
-                  <tr class="total"><td><small>Principal</small><br><?= ownerData.monthData.totalPrinciple.toLocaleString('en-IN') ?></td><td><small>Actual Interest</small><br><?= ownerData.monthData.totalActualInterestAmount.toLocaleString('en-IN') ?></td></tr>
-                  <tr class="total"><td><small>Previous Balance</small><br><?= ownerData.monthData.totalPreviousMonthBalance.toLocaleString('en-IN') ?></td><td><small>Received</small><br><?= ownerData.monthData.totalInterestAmountReceived.toLocaleString('en-IN') ?></td></tr>
-                  <tr class="chit total"><td><small>Chit Type</small><br><?= ownerData.monthData.totalChitType.toLocaleString('en-IN') ?></td><td><small>Chit Amount</small><br><?= ownerData.monthData.totalChitAmount.toLocaleString('en-IN') ?></td></tr>
-                  <? const balance = ownerData.monthData.totalInterestCurrentBalance; ?>
-                  <tr class="total">
-                    <td class="<?= balance > 0 ? 'badge-due' : balance === 0 ? 'badge-cleared' : balance < 0 ? 'badge-advance' : '' ?>"><small>Current Balance</small><br><?= balance === undefined || balance === "" ? "" : balance.toLocaleString('en-IN') ?></td>
-                    <td style="background:#fefce8;color:#854d0e"><small>Amount paid for chit from our pocket</small><br><?= Number(ownerData.monthData.totalChitAmountPaid).toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                  </tr>
+                  </thead>
+                  <tbody>
+                    <? ownerData.monthData.interest.forEach(cell => { ?>
+                      <tr>
+                        <td class="td-name"><?= cell.name ?></td>
+                        <td><?= cell.transactiondate ?></td>
+                        <td><?= cell.principle ?></td>
+                        <td><?= cell.interest ?></td>
+                        <td><?= cell.actualinterestamount ?></td>
+                        <td><?= cell.previousmonthbalance ?></td>
+                        <td><?= cell.interestamountreceived ?></td>
+                        <td class="td-chit"><?= cell.chitmonth ?></td>
+                        <td class="td-chit"><?= cell.chittype ?></td>
+                        <td class="td-chit"><?= cell.chitamount ?></td>
+                        <? if(cell.currentbalance > 0) { ?>
+                          <td class="badge-due"><?= cell.currentbalance ?></td>
+                        <? } else if(cell.currentbalance == 0) { ?>
+                          <td class="badge-cleared"><?= cell.currentbalance ?></td>
+                        <? } else { ?>
+                          <td class="badge-advance"><?= cell.currentbalance ?></td>
+                        <? } ?>
+                      </tr>
+                    <? }); ?>
+
+                    <tr class="total-row">
+                      <td colspan="2" style="text-align: left;">Owner Total</td>
+                      <td><?= ownerData.monthData.totalPrinciple.toLocaleString('en-IN') ?></td>
+                      <td></td>
+                      <td><?= ownerData.monthData.totalActualInterestAmount.toLocaleString('en-IN') ?></td>
+                      <td><?= ownerData.monthData.totalPreviousMonthBalance.toLocaleString('en-IN') ?></td>
+                      <td><?= ownerData.monthData.totalInterestAmountReceived.toLocaleString('en-IN') ?></td>
+                      <td></td>
+                      <td class="td-chit"><?= ownerData.monthData.totalChitType.toLocaleString('en-IN') ?></td>
+                      <td class="td-chit"><?= ownerData.monthData.totalChitAmount.toLocaleString('en-IN') ?></td>
+                      <? if(ownerData.monthData.totalInterestCurrentBalance === "" || ownerData.monthData.totalInterestCurrentBalance === undefined) { ?>
+                        <td></td>
+                      <? } else if(ownerData.monthData.totalInterestCurrentBalance > 0) { ?>
+                        <td class="badge-due"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                      <? } else if(ownerData.monthData.totalInterestCurrentBalance == 0) { ?>
+                        <td class="badge-cleared"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                      <? } else { ?>
+                        <td class="badge-advance"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                      <? } ?>
+                    </tr>
+
+                    <tr class="pocket-row">
+                      <td colspan="6" style="text-align: left; padding-left: 10px;">Amount paid for chit from our pocket:</td>
+                      <td colspan="5" style="text-align: right; padding-right: 12px; font-weight: 700;">
+                        <?= Number(ownerData.monthData.totalChitAmountPaid).toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?>
+                      </td>
+                    </tr>
+                  </tbody>
                 </table>
               <? } else { ?>
                 <p style="text-align: center; padding: 18px 0; color: #94a3b8; font-style: italic;">-- No transaction records for this owner --</p>
