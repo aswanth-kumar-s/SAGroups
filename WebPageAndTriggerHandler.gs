@@ -5096,7 +5096,7 @@ function getCurrentMonthData(authToken, refresh = false) {
 
   const month = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyyMM");
   const scope = session.roleLower === "admin" ? "admin" : session.roleLower + "|" + session.email;
-  const key = "current_month_" + computeSha256Hex([getSummaryCacheEpoch(), month, scope].join("|"));
+  const key = "current_month_interest_" + computeSha256Hex([getSummaryCacheEpoch(), month, scope].join("|"));
   const ready = refresh === true ? null : backendServices.getScriptCacheJson(key);
   if (ready) return JSON.stringify(ready);
   try {
@@ -5827,12 +5827,14 @@ backendServices.computeCurrentMonthData = function computeCurrentMonthData(clien
     const months = backendServices.getPartyLedgerRows(party[0], undefined, ledgerScope, refresh && party === parties[0]);
     if (!months[monthIndex]) continue;
     // The current balance depends on preceding rows and on the next principal.
-    const { rows, prevBalIsFormula } = backendServices.recalcPartyLedger(party, months.slice(0, monthIndex + 2));
+    const yearly = String(party[6] || "").trim().toLowerCase() === "yearly";
+    const { rows, prevBalIsFormula } = backendServices.recalcPartyLedger(party, yearly ? months.slice(0, 12) : months.slice(0, monthIndex + 2));
+    const otherMonthsInterest = yearly ? rows.reduce((sum, row, i) => i === monthIndex ? sum : sum + (Number(row[6]) || 0), 0) : 0;
     const cells = backendServices.toFinanceMonthGridRow(rows[monthIndex]);
     if (cells.slice(1).some(value => value !== "" && value !== null && value !== undefined)) {
       const prevMonthCurBal = monthIndex > 0 ? backendServices.finNumOrBlank(rows[monthIndex - 1] && rows[monthIndex - 1][13]) : "";
       const hasPrevBalFormula = Boolean(prevBalIsFormula && prevBalIsFormula[monthIndex]);
-      visibleRows.push({ party, cells, prevMonthCurBal, hasPrevBalFormula });
+      visibleRows.push({ party, cells, prevMonthCurBal, hasPrevBalFormula, otherMonthsInterest });
     }
   }
   if (!visibleRows.length) return { data, rowMeta, error: null };
@@ -5841,7 +5843,7 @@ backendServices.computeCurrentMonthData = function computeCurrentMonthData(clien
   data.push(headers);
   rowMeta.push(null);
   let lastOwnerEmail = null;
-  visibleRows.forEach(({ party, cells, prevMonthCurBal, hasPrevBalFormula }) => {
+  visibleRows.forEach(({ party, cells, prevMonthCurBal, hasPrevBalFormula, otherMonthsInterest }) => {
     const ownerEmail = party[2];
     if (lastOwnerEmail !== null && lastOwnerEmail !== ownerEmail) {
       data.push(new Array(headers.length).fill(""));
@@ -5850,7 +5852,7 @@ backendServices.computeCurrentMonthData = function computeCurrentMonthData(clien
     cells[0] = `${party[1]}(${usersMap.get(extractCleanEmail(ownerEmail)) || ownerEmail})`;
     cells.push("Edit");
     data.push(cells);
-    rowMeta.push({ prevMonthCurBal, hasPrevBalFormula });
+    rowMeta.push({ prevMonthCurBal, hasPrevBalFormula, otherMonthsInterest });
     lastOwnerEmail = ownerEmail;
   });
 

@@ -1428,6 +1428,10 @@ run("current-month calculation respects user, manager, and admin scope and omits
     assert.deepEqual(Array.from(overview("user")[1].slice(1, 11)), Array.from(fullGrid[13].slice(1)));
     assert.equal(overview("user")[1][2], 0);
     assert.equal(overview("user")[1][5], 90);
+    parties[0][6] = "Yearly";
+    assert.equal(context.backendServices.computeCurrentMonthData("own@example.test","user","202612").rowMeta[1].otherMonthsInterest,100);
+    parties[0][6] = "Monthly";
+    assert.equal(context.backendServices.computeCurrentMonthData("own@example.test","user","202612").rowMeta[1].otherMonthsInterest,0);
 });
 
 run("task creators can edit their own task and cannot set a past due date", () => {
@@ -4735,13 +4739,22 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 return sticky;
             });
             stopBirthdayCelebration();
+            const yearGrid = Array.from({length:15},()=>[]);
+            yearGrid[0][9]="Yearly";
+            yearGrid[2][4]=10; yearGrid[4][4]=25; yearGrid[13][4]=40; yearGrid[14][4]=75;
+            openEditMonthRecordModal({rowValues:["March","",500,5,25,70,"",1,2,5],financeGrid:yearGrid,rowIndex:4});
+            document.getElementById("modal-edit-fill-amount").click();
+            const annualNet = document.getElementById("modal-edit-actual-interest").value;
+            openEditMonthRecordModal({rowValues:["Example","",500,5,25],isOverviewTable:true,otherMonthsInterest:50});
+            document.getElementById("modal-edit-fill-amount").click();
+            const annualOverview = document.getElementById("modal-edit-actual-interest").value;
             openEditMonthRecordModal({ rowValues: ["March", "", 500, 5, 25, 70], prevMonthCurBal: 45 });
             const fill = document.getElementById("modal-edit-fill-amount");
             const received = document.getElementById("modal-edit-actual-interest");
             const chitAmount = document.getElementById("modal-edit-chit-amount");
             const termField = document.getElementById("modal-edit-chit-term");
             fill.click();
-            const interestFilled = received.value==="25";
+            const interestFilled = received.value==="25" && annualNet==="70" && annualOverview==="75";
             termField.value="3";
             fill.click();
             const missingChit = received.value==="25" && !!chitAmount.closest(".form-group").querySelector(".field-error-msg");

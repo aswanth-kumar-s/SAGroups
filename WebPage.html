@@ -23061,6 +23061,7 @@
                               rowIndex: rowIndex,
                               sheetName: sheetDropdown ? sheetDropdown.value : "",
                               isOverviewTable: false,
+                              financeGrid: data,
                               isPrevRowEmpty: isPrevRowEmpty,
                               hasPrevBalFormula: rowHasPrevBalFormula,
                               prevMonthCurBal: (rowIndex > 2 && data[rowIndex - 1]) ? data[rowIndex - 1][10] : undefined,
@@ -23496,7 +23497,11 @@
               }
               clearFieldError(chitAmtInput);
               const actual = updateModalLiveFormulas();
-              const amount = Math.round(actual*100) - Math.round(Number(chitAmtInput.value)*100);
+              const grid = options.financeGrid;
+              const yearly = String(grid?.[0]?.[9] || "").trim().toLowerCase() === "yearly";
+              const otherMonths = isOverviewTable ? Number(options.otherMonthsInterest) || 0 :
+                  yearly ? grid.slice(2,14).reduce((sum,row,i) => i+2 === rowIndex ? sum : sum + (Number(row?.[4]) || 0), 0) : 0;
+              const amount = Math.round((actual + otherMonths)*100) - Math.round(Number(chitAmtInput.value)*100);
               actIntInput.value = String(amount/100);
               clearFieldError(actIntInput);
               actIntInput.dispatchEvent(new Event("input",{bubbles:true}));
@@ -24462,6 +24467,7 @@
                                        sheetName: cleanName,
                                        isOverviewTable: true,
                                        isPrevRowEmpty: false,
+                                       otherMonthsInterest: capturedMeta.otherMonthsInterest,
                                        hasPrevBalFormula: capturedMeta.hasPrevBalFormula,
                                        prevMonthCurBal: capturedMeta.prevMonthCurBal,
                                        trElement: tr
