@@ -703,6 +703,8 @@ function runQaSuite7_EmailsAndThreadHeaders() {
       backendServices.processSingleAsyncNotificationTask(job);
       ctx.assertEqual(ctx.sentEmails.length, before + 2, "Both messages must be captured");
       ctx.assertEqual(ctx.sentEmails[before + 1].to, address, "Unexpected recipient");
+      ctx.assertEqual(ctx.sentEmails[before].name, "SA Groups", "Unexpected direct sender");
+      ctx.assertEqual(ctx.sentEmails[before + 1].name, "SA Groups", "Unexpected queued sender");
     });
   });
 }

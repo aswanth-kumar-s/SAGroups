@@ -1109,21 +1109,24 @@ run("legacy account-update subjects normalize to User Account Update", () => {
     assert.deepEqual(emails.map(email => email[1]), Array(3).fill("User Account Update"));
 });
 
-run("outbound email uses a consistent Manager display name for each subject group", () => {
-    const { context, emails } = makeServer();
-    const groups = [
-        ["PIN Reset", "Security Manager"],
-        ["Account Updated", "Account Manager"],
-        ["Monthly Finance Report", "Finance Manager"],
-        ["Daily Plan My Day Briefing", "Task Manager"],
-        ["Live Gold and Silver", "Bullion Manager"],
-        ["Live IPO GMP", "Market Manager"],
-        ["Happy Birthday", "Relations Manager"],
-        ["Contact Us", "Support Manager"],
-        ["Maintenance Notice", "Portal Manager"]
-    ];
-    for (const [subject] of groups) assert(context.backendServices.sendMail(subject, "recipient@example.test", "<p>Update</p>"));
-    assert.deepEqual(emails.map(message => message[3].name), groups.map(([, name]) => name));
+run("Every notification category uses SA Groups and keeps its own subject", () => {
+    const {context,emails}=makeServer();
+    const subjects=["PIN Reset","User Account Update","Monthly Finance Report","Daily Plan My Day Briefing",
+        "Live Gold & Silver Update","Live IPO GMP","Happy Birthday","Contact Us","Scheduled Maintenance",
+        "Ceremony Update","New Notification"];
+    for(const subject of subjects) assert(context.backendServices.sendMail(subject,"recipient@example.test","<p>Update</p>"));
+    assert.deepEqual(emails.map(email=>email[1]),subjects);
+    assert(emails.every(email=>email[3].name==="SA Groups"));
+});
+
+run("Email buttons retain escaped HTTPS destinations and remove invalid links",()=>{
+    const {context,emails}=makeServer(),b=context.backendServices;
+    const link="https://script.google.com/macros/s/example/exec?a=1&b=2";
+    const body=b.portalMailButton(link,"Open SA Groups") + b.portalMailButton("http://example.test","Insecure") +
+        '<a href="https://name:password@example.test">Unexpected</a><a href="mailto:other@example.test">Email</a>';
+    assert(b.sendMail("Portal", "recipient@example.test",body));
+    const html=emails[0][3].htmlBody;
+    assert.deepEqual(html.match(/href="[^"]*"/g),['href="'+link.replace("&","&amp;")+'"']);
 });
 
 run("public Contact Us sends one message to assigned managers or all active managers", () => {
@@ -1171,7 +1174,7 @@ run("Gmail thread reuse checks the full audience and sets the current headers", 
     const message = {
         getSubject: () => "Finance Report",
         getTo: () => "person@example.test",
-        getFrom: () => "app@example.test",
+        getFrom: () => "Finance Manager <app@example.test>",
         getHeader: name => ({ "Message-ID": "<previous@example.test>", Cc: "actor@example.test", Bcc: "audit@example.test", "Reply-To": "unrelated@example.test" })[name] || "",
         getThread: () => ({ getId: () => "thread1" })
     };
@@ -1179,6 +1182,7 @@ run("Gmail thread reuse checks the full audience and sets the current headers", 
     assert(context.backendServices.replyMail("Finance Report", [message], "person@example.test", "Updated report", null, "actor@example.test", "audit@example.test"));
     assert.equal(payloads[0].threadId, "thread1");
     const raw = Buffer.from(payloads[0].raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+    assert(raw.includes("From: =?UTF-8?B?"+Buffer.from("SA Groups").toString("base64")+"?= <app@example.test>\r\n"));
     assert(raw.includes("To: person@example.test\r\n"));
     assert(raw.includes("Cc: actor@example.test\r\n"));
     assert(raw.includes("Bcc: audit@example.test\r\n"));
@@ -1229,7 +1233,13 @@ run("Mail greets the actual To recipient once and never guesses a name from an a
         const sent=emails[emails.length-1];
         assert.equal((sent[3].htmlBody.match(/Dear /g)||[]).length,1);
         assert(sent[3].htmlBody.includes("Dear A &amp; B,"));
-        assert(sent[2].startsWith("Dear A & B,"));
+        assert(sent[2].startsWith("Dear A & B,\n") && !sent[2].startsWith("Dear A & B,\n\n"));
+        assert(!/Dear A &amp; B,(?:\s*<br\s*\/?>){2}/i.test(sent[3].htmlBody));
+    }
+    for(const body of ["<p style='margin:0 0 16px'>Hello Owner,</p><p style='margin:20px 0'>", "<p>Good morning,</p><br><p>", "<p>"]){
+        assert(b.sendMail("Notice",known,body+"First<br><br>Second</p>"));
+        const sent=emails[emails.length-1][3].htmlBody;
+        assert.match(sent,/margin-bottom:4px!important;[^>]*>Dear A &amp; B,<\/p><p[^>]*margin-top:0!important;[^>]*>First<br><br>Second/);
     }
     for (const to of ["unknown.person@example.test",known+",copy@example.test"]) {
         assert(b.sendMail("Notice",to,"<p>Hello Owner,</p>Report"));
@@ -4367,11 +4377,18 @@ function buildMailFixture() {
         const body=lines.filter(line=>line.includes("padding:6px 2px;")).map(line=>line.slice(line.indexOf("<tr"),line.lastIndexOf("</tr>")+5)).join("");
         return wrap(heading,(header+body+"</tbody></table>").replace(/\$\{[^}]+\}/g,"12345678.99"));
     }
+    const summaryTables=[handler,source].flatMap(code=>Array.from(code.matchAll(/<table class="summary-table"[^>]*>[\s\S]*?<\/table>/g),match=>
+        match[0].replace(/\$\{(?:bodyRowsHtml|taskRowsHtml|silverRowsHtml)\}/g,"<tr><td>Sample</td><td>123456.78</td></tr>").replace(/\$\{[^}]+\}/g,"123456.78")));
+    assert(summaryTables.length>=6);
+    const notification=Array.from(handler.matchAll(/<table border="1"[^>]*>[\s\S]*?<\/table>/g),match=>match[0])
+        .find(table=>table.includes("Assigned By") && table.includes("Description"));
+    assert(notification);
     const samples=[render("OwnerMonthlyReportMail"),render("EstimatedChitAmountMail"),render("UserDataPurgeArchiveMail"),
-        wrap("Example","<table><tr><td>Details</td><td>"+long+"</td></tr></table>"),
-        report("htmlBody","overview of interest"),report("sectionHtml","Imaginary Scenarios")];
+        wrap("Example",notification.replace(/\$\{[^}]+\}/g,long)),
+        report("htmlBody","overview of interest"),report("sectionHtml","Imaginary Scenarios"),wrap("Summary tables",summaryTables.join(""))];
     return '<pre id="results"></pre><script>const samples='+JSON.stringify(samples)+`;
         const checks=[];
+        const labels=["Monthly","Estimate","Archive","Notification","Annual","Chit profit","Shared summaries"];
         for(const width of [320,360,390,768,1024]){
             samples.forEach((html,i)=>{
                 const frame=document.createElement("iframe");
@@ -4384,7 +4401,12 @@ function buildMailFixture() {
                 const heading=doc.querySelector("h3");
                 const centered=i>=2 || (heading.textContent.trim()==="SAMPLE" && frame.contentWindow.getComputedStyle(heading).textAlign==="center");
                 const table=doc.querySelector(".report-table");
-                const fields=i!==0 || (doc.querySelectorAll(".report-table").length===1 &&
+                const summary=doc.querySelector("table.summary-grid");
+                const compactGreeting=i>=2 || doc.querySelector(".email-body p").querySelectorAll("br").length===1;
+                const fields=i!==0 || (summary && summary.tBodies[0].rows.length===8 &&
+                    Math.abs(summary.getBoundingClientRect().width-table.getBoundingClientRect().width)<=1 &&
+                    [...summary.querySelectorAll("th,td")].every(cell=>frame.contentWindow.getComputedStyle(cell).textAlign==="center") &&
+                    doc.querySelectorAll(".report-table").length===1 &&
                     table.tHead.rows[0].cells.length===11 && table.tBodies[0].rows[0].cells.length===11 &&
                     ["12","500000","4321","-20"].every((v,j)=>{
                         const el=table.tBodies[0].rows[0].cells[7+j];
@@ -4395,8 +4417,28 @@ function buildMailFixture() {
                 const grid=doc.querySelector(".report-grid");
                 const columns=i===1 ? table.tHead.rows[0].cells.length===5 :
                     i===2 ? doc.querySelectorAll("table thead").length===5 :
-                    i>=4 ? grid.tBodies[0].rows.length===2 && grid.tHead.rows[0].cells.length===(i===4?5:8) : true;
-                checks.push([["Monthly","Estimate","Archive","Notification","Annual","Chit profit"][i]+" mail fits "+width+"px",fit&&centered&&fields&&columns]);
+                    (i===4||i===5) ? grid.tBodies[0].rows.length===2 && grid.tHead.rows[0].cells.length===(i===4?5:8) : true;
+                const blocks=[...doc.querySelectorAll(".summary-grid,.report-table,.owner-card,.grand-total-card,.card table,.report-grid,.summary-table")];
+                const fullWidth=i===3 || (blocks.length>0 && blocks.every(el=>{
+                    const rect=el.getBoundingClientRect();
+                    return rect.width>=root.clientWidth-22 && Math.abs(rect.left+rect.right-root.clientWidth)<3;
+                }));
+                const totals=[...doc.querySelectorAll(".owner-card,.grand-total-card,.total-row td,.pocket-row td,.card th,.card td,.report-grid th,.report-grid td,.summary-table th,.summary-table td")];
+                const aligned=i===3 || (totals.length>0 && totals.every(el=>frame.contentWindow.getComputedStyle(el).textAlign==="center"));
+                checks.push([labels[i]+" mail fits "+width+"px",fit&&centered&&fields&&columns&&fullWidth&&aligned&&compactGreeting]);
+                if(width<=390) {
+                    const before=doc.body.textContent;
+                    doc.querySelectorAll("style,link").forEach(node=>node.remove());
+                    const view=frame.contentWindow;
+                    const cells=[...doc.querySelectorAll(".report-table td,.card td,.summary-grid td,.report-grid td,.summary-table td,.email-body-cell table[border] td")];
+                    const borders=cells.length>0 && cells.every(cell=>parseFloat(view.getComputedStyle(cell).borderLeftWidth)>0);
+                    const bar=doc.querySelector(".email-header,.card th,.email-card-cell");
+                    const color=bar && view.getComputedStyle(bar).backgroundColor==="rgb(52, 36, 71)";
+                    const fits=root.scrollWidth<=root.clientWidth+1 && [...doc.querySelectorAll("table,td,th,div")].every(el=>el.scrollWidth<=el.clientWidth+1);
+                    checks.push([labels[i]+" inline borders, color and width "+width+"px"+[!borders?" borders":"",!color?" color":"",!fits?" overflow":""].join(""),
+                        borders&&color&&fits&&doc.body.textContent===before]);
+                }
+                frame.remove();
             });
         }
         document.getElementById("results").textContent=JSON.stringify(checks);

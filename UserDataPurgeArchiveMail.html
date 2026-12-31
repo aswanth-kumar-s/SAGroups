@@ -8,35 +8,35 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
     <style>
     body, div, table, td { box-sizing: border-box; overflow-wrap: anywhere; word-break: break-word; }
-    body { font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif; font-size: 13.5px; color: #1e293b; background: #f8fafc; margin: 0; padding: 16px; }
-    .card { max-width: 760px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 20px; }
+    body { font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif; font-size: 13.5px; color: #1e293b; background: #f8fafc; margin: 0; padding: 16px 0; }
+    .card { width: 100%; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 20px 8px; }
+    h2, h3, .meta { text-align: center; }
     h2 { margin: 0 0 6px; font-size: 18px; color: #b91c1c; }
     h3 { margin: 18px 0 8px; font-size: 14.5px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
     table { table-layout: fixed; width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 12.5px; }
-    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: center; }
     th { background: #f1f5f9; font-weight: 700; color: #334155; }
     .meta { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; }
     .empty { color: #64748b; font-style: italic; font-size: 12.5px; }
-  @media (max-width: 640px) { body { padding: 8px; } .card { padding: 10px; } table { table-layout: fixed; } th, td { font-size: 9px; padding: 5px 0; overflow-wrap: anywhere; } }
+  @media (max-width: 640px) { body { padding: 8px 0; } .card { padding: 10px 4px; } table { table-layout: fixed; } th, td { font-size: 9px; padding: 5px 0; overflow-wrap: anywhere; } }
   </style>
 </head>
-<body>
-  <div class="card">
-    <h2>Deleted User Data Archive</h2>
+<body style="margin:0;padding:0;background-color:#fff;color:#1e293b;font-family:Plus Jakarta Sans,Segoe UI,Arial,sans-serif;font-size:14px;word-break:break-word;">
+  <div class="card" style="box-sizing:border-box;padding:10px 4px;background-color:#fff;border:1px solid #cbd5e1;">
+    <h2 align="center" style="color:#342447;font-size:15px;text-align:center;">Deleted User Data Archive</h2>
     <p><!--APP_MAIL_GREETING-->Dear,</p>
-    <div class="meta">
+    <div class="meta" style="box-sizing:border-box;background-color:#fef2f2;border:1px solid #fecaca;padding:10px 6px;text-align:center;">
       <div><strong>User:</strong> <?= archive.userName ?></div>
       <div><strong>Reason:</strong> <?= archive.reason ?></div>
       <div><strong>Processed At:</strong> <?= archive.timestamp ?></div>
     </div>
 
-    <h3>Finance Parties (<?= archive.parties.length ?>)</h3>
+    <h3 align="center" style="color:#342447;font-size:15px;text-align:center;">Finance Parties (<?= archive.parties.length ?>)</h3>
     <? if (archive.parties.length > 0) { ?>
-      <table width="100%" style="table-layout:fixed;word-break:break-word">
-        <thead><tr><th>Party ID</th><th>Sheet Name</th><th>Living Area</th><th>Contact</th><th>Interest Type</th><th>Auction Chit</th><th>Status</th></tr></thead>
+      <table border="1" bordercolor="#cbd5e1" bgcolor="#ffffff" width="100%" style="border-collapse:collapse;text-align:center;color:#1e293b;font-size:10px;line-height:1.35;table-layout:fixed;word-break:break-word">
+        <thead><tr><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Party ID</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Sheet Name</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Living Area</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Contact</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Interest Type</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Auction Chit</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Status</th></tr></thead>
         <tbody>
           <? for (var i = 0; i < archive.parties.length; i++) { var p = archive.parties[i]; ?>
             <tr>
@@ -51,10 +51,10 @@
       <p class="empty">No finance party records found.</p>
     <? } ?>
 
-    <h3>Finance Monthly Ledger Rows (<?= archive.ledger.length ?>)</h3>
+    <h3 align="center" style="color:#342447;font-size:15px;text-align:center;">Finance Monthly Ledger Rows (<?= archive.ledger.length ?>)</h3>
     <? if (archive.ledger.length > 0) { ?>
-      <table width="100%" style="table-layout:fixed;word-break:break-word">
-        <thead><tr><th>Party ID</th><th>Year</th><th>Month</th><th>Tx Date</th><th>Prin.</th><th>Rate</th><th>Rec.</th><th>Chit Term</th><th>Chit Amt</th><th>Balance</th></tr></thead>
+      <table border="1" bordercolor="#cbd5e1" bgcolor="#ffffff" width="100%" style="border-collapse:collapse;text-align:center;color:#1e293b;font-size:10px;line-height:1.35;table-layout:fixed;word-break:break-word">
+        <thead><tr><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Party ID</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Year</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Month</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Tx Date</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Prin.</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Rate</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Rec.</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Chit Term</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Chit Amt</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Balance</th></tr></thead>
         <tbody>
           <? for (var i = 0; i < archive.ledger.length; i++) { var l = archive.ledger[i]; ?>
             <tr>
@@ -69,10 +69,10 @@
       <p class="empty">No finance ledger rows found.</p>
     <? } ?>
 
-    <h3>Gold Transactions (<?= archive.gold.length ?>)</h3>
+    <h3 align="center" style="color:#342447;font-size:15px;text-align:center;">Gold Transactions (<?= archive.gold.length ?>)</h3>
     <? if (archive.gold.length > 0) { ?>
-      <table width="100%" style="table-layout:fixed;word-break:break-word">
-        <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Carat</th><th>Grams</th><th>Price</th></tr></thead>
+      <table border="1" bordercolor="#cbd5e1" bgcolor="#ffffff" width="100%" style="border-collapse:collapse;text-align:center;color:#1e293b;font-size:10px;line-height:1.35;table-layout:fixed;word-break:break-word">
+        <thead><tr><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Date</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Type</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Description</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Carat</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Grams</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Price</th></tr></thead>
         <tbody>
           <? for (var i = 0; i < archive.gold.length; i++) { var g = archive.gold[i]; ?>
             <tr><td><?= g.date ?></td><td><?= g.type ?></td><td><?= g.description ?></td><td><?= g.carat ?></td><td><?= g.gram ?></td><td><?= g.price ?></td></tr>
@@ -83,10 +83,10 @@
       <p class="empty">No gold transactions found.</p>
     <? } ?>
 
-    <h3>Ceremonial / Events (<?= archive.events.length ?>)</h3>
+    <h3 align="center" style="color:#342447;font-size:15px;text-align:center;">Ceremonial / Events (<?= archive.events.length ?>)</h3>
     <? if (archive.events.length > 0) { ?>
-      <table width="100%" style="table-layout:fixed;word-break:break-word">
-        <thead><tr><th>Date</th><th>Ceremony</th><th>Type</th><th>To Whom</th><th>Description</th><th>Amount</th></tr></thead>
+      <table border="1" bordercolor="#cbd5e1" bgcolor="#ffffff" width="100%" style="border-collapse:collapse;text-align:center;color:#1e293b;font-size:10px;line-height:1.35;table-layout:fixed;word-break:break-word">
+        <thead><tr><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Date</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Ceremony</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Type</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">To Whom</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Description</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Amount</th></tr></thead>
         <tbody>
           <? for (var i = 0; i < archive.events.length; i++) { var ev = archive.events[i]; ?>
             <tr><td><?= ev.date ?></td><td><?= ev.ceremony ?></td><td><?= ev.type ?></td><td><?= ev.toWhom ?></td><td><?= ev.desc ?></td><td><?= ev.amount ?></td></tr>
@@ -97,10 +97,10 @@
       <p class="empty">No ceremonial event records found.</p>
     <? } ?>
 
-    <h3>Plan My Day Tasks (<?= archive.tasks.length ?>)</h3>
+    <h3 align="center" style="color:#342447;font-size:15px;text-align:center;">Plan My Day Tasks (<?= archive.tasks.length ?>)</h3>
     <? if (archive.tasks.length > 0) { ?>
-      <table width="100%" style="table-layout:fixed;word-break:break-word">
-        <thead><tr><th>Task ID</th><th>Description</th><th>Priority</th><th>Status</th><th>Due Date</th><th>Recurrence</th></tr></thead>
+      <table border="1" bordercolor="#cbd5e1" bgcolor="#ffffff" width="100%" style="border-collapse:collapse;text-align:center;color:#1e293b;font-size:10px;line-height:1.35;table-layout:fixed;word-break:break-word">
+        <thead><tr><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Task ID</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Description</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Priority</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Status</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Due Date</th><th bgcolor="#342447" style="background-color:#342447;color:#fff;text-align:center;border:1px solid #64748b;">Recurrence</th></tr></thead>
         <tbody>
           <? for (var i = 0; i < archive.tasks.length; i++) { var t = archive.tasks[i]; ?>
             <tr><td><?= t.taskId ?></td><td><?= t.desc ?></td><td><?= t.priority ?></td><td><?= t.status ?></td><td><?= t.dueDate ?></td><td><?= t.recurrence ?></td></tr>
