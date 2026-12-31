@@ -1229,7 +1229,13 @@ run("Mail greets the actual To recipient once and never guesses a name from an a
         const sent=emails[emails.length-1];
         assert.equal((sent[3].htmlBody.match(/Dear /g)||[]).length,1);
         assert(sent[3].htmlBody.includes("Dear A &amp; B,"));
-        assert(sent[2].startsWith("Dear A & B,"));
+        assert(sent[2].startsWith("Dear A & B,\n") && !sent[2].startsWith("Dear A & B,\n\n"));
+        assert(!/Dear A &amp; B,(?:\s*<br\s*\/?>){2}/i.test(sent[3].htmlBody));
+    }
+    for(const body of ["<p style='margin:0 0 16px'>Hello Owner,</p><p style='margin:20px 0'>", "<p>Good morning,</p><br><p>", "<p>"]){
+        assert(b.sendMail("Notice",known,body+"First<br><br>Second</p>"));
+        const sent=emails[emails.length-1][3].htmlBody;
+        assert.match(sent,/margin-bottom:4px!important;[^>]*>Dear A &amp; B,<\/p><p[^>]*margin-top:0!important;[^>]*>First<br><br>Second/);
     }
     for (const to of ["unknown.person@example.test",known+",copy@example.test"]) {
         assert(b.sendMail("Notice",to,"<p>Hello Owner,</p>Report"));
@@ -4392,6 +4398,7 @@ function buildMailFixture() {
                 const centered=i>=2 || (heading.textContent.trim()==="SAMPLE" && frame.contentWindow.getComputedStyle(heading).textAlign==="center");
                 const table=doc.querySelector(".report-table");
                 const summary=doc.querySelector("table.summary-grid");
+                const compactGreeting=i>=2 || doc.querySelector(".email-body p").querySelectorAll("br").length===1;
                 const fields=i!==0 || (summary && summary.tBodies[0].rows.length===8 &&
                     Math.abs(summary.getBoundingClientRect().width-table.getBoundingClientRect().width)<=1 &&
                     [...summary.querySelectorAll("th,td")].every(cell=>frame.contentWindow.getComputedStyle(cell).textAlign==="center") &&
@@ -4414,7 +4421,7 @@ function buildMailFixture() {
                 }));
                 const totals=[...doc.querySelectorAll(".owner-card,.grand-total-card,.total-row td,.pocket-row td,.card th,.card td,.report-grid th,.report-grid td,.summary-table th,.summary-table td")];
                 const aligned=i===3 || (totals.length>0 && totals.every(el=>frame.contentWindow.getComputedStyle(el).textAlign==="center"));
-                checks.push([labels[i]+" mail fits "+width+"px",fit&&centered&&fields&&columns&&fullWidth&&aligned]);
+                checks.push([labels[i]+" mail fits "+width+"px",fit&&centered&&fields&&columns&&fullWidth&&aligned&&compactGreeting]);
                 if(width<=390) {
                     const before=doc.body.textContent;
                     doc.querySelectorAll("style,link").forEach(node=>node.remove());

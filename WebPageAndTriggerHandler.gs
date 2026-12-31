@@ -1201,7 +1201,7 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
     }
   }
   const greeting = recipientName ? "Dear " + escapeHtml(recipientName) + "," : "Dear,";
-  const greetingParagraph = '<p style="margin:0 0 12px;font-weight:600;">' + greeting + '</p>';
+  const greetingParagraph = '<p style="margin:0 0 4px;font-weight:600;">' + greeting + '</p>';
   const marker = "<!--APP_MAIL_GREETING-->Dear,";
   const existing = /(<p\b[^>]*>\s*|^\s*)(?:Dear|Hello|Hi|Good morning)\b(?:\s*<(?:strong|b)>[^<]*<\/(?:strong|b)>|[^<\n]*?)?,(?=\s*(?:<\/p>|<br\s*\/?>|$))/i;
   let bodyWithGreeting;
@@ -1213,6 +1213,19 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
     bodyWithGreeting = tightenedBody.replace(/<body\b[^>]*>/i, tag => tag + greetingParagraph);
   } else {
     bodyWithGreeting = greetingParagraph + tightenedBody;
+  }
+  const greetingAt = bodyWithGreeting.indexOf(greeting);
+  if (greetingAt >= 0) {
+    const styleGap = (tag, rule) => /\sstyle\s*=\s*["']/i.test(tag)
+      ? tag.replace(/(\sstyle\s*=\s*)(["'])(.*?)\2/i, (_, attr, quote, css) => attr + quote + css + ";" + rule + quote)
+      : tag.slice(0, -1) + ' style="' + rule + '">';
+    const before = bodyWithGreeting.slice(0, greetingAt).replace(/<p\b[^>]*>(?=\s*$)/i,
+      tag => styleGap(tag, "margin-bottom:4px!important;"));
+    const after = bodyWithGreeting.slice(greetingAt + greeting.length)
+      .replace(/^\s*(?:<br\s*\/?>\s*)+/i, "<br>")
+      .replace(/^(\s*<\/p>\s*)(?:<br\s*\/?>\s*)*(<(?:p|div|h[1-6]|table|ul|ol)\b[^>]*>)/i,
+        (_, closing, tag) => closing + styleGap(tag, "margin-top:0!important;"));
+    bodyWithGreeting = before + greeting + after;
   }
   const wrappedBody = wrapModernEmailTemplate(cleanSubject, bodyWithGreeting)
     .replace(/href\s*=\s*(["\x27])mailto:[\s\S]*?\1/gi, "")
@@ -1232,7 +1245,7 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
   const htmlBody = masked.includes(securityMarker) ? masked.replace(securityMarker, () => securityDetails)
     : (!securityDetails ? masked : (/<\/body>/i.test(masked) ? masked.replace(/<\/body>/i, () => fallbackNotice + "</body>") : masked + fallbackNotice));
   const plainChange = changeNote ? "Your sign-in email changed from " + emailChange.previous + " to " + emailChange.next + ". Use the new address to sign in.\n\n" : "";
-  const plainBody = (recipientName ? "Dear " + recipientName + "," : "Dear,") + "\n\n" + plainChange + (loginNote ? "Use " + loginEmail + " and your PIN to sign in.\n\n" : "") + MAIL_CONTACT_NOTE;
+  const plainBody = (recipientName ? "Dear " + recipientName + "," : "Dear,") + "\n" + plainChange + (loginNote ? "Use " + loginEmail + " and your PIN to sign in.\n\n" : "") + MAIL_CONTACT_NOTE;
   const senderName = getEmailSenderDisplayName(cleanSubject);
   const attachments = attachment ? (Array.isArray(attachment) ? attachment : [attachment]) : [];
 
@@ -7070,7 +7083,7 @@ backendServices.sendInterestProfitMail = function sendInterestProfitMail(partyNa
     ((principal * (rate / 100)) / 30)
     ).toFixed(2);
 
-    let htmlBody = `Dear,<br><br>Please find <b><i>${String(party[1]).replace("Closed ", "")}'s </i></b>interest profit/loss details below.<br><br>`;
+    let htmlBody = `Dear,<br>Please find <b><i>${String(party[1]).replace("Closed ", "")}'s </i></b>interest profit/loss details below.<br><br>`;
     htmlBody += `<div align="center" style="width:100%;text-align:center;"><b>Transaction Date:</b> ${new Date(transactionDate).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })}<br>`;
     htmlBody += `<b>Principal:</b> ${principal}<br><b>Amount to be received:</b> ${totalExpected}<br><b>Actual Amount received:</b> ${actualReceived}<br>`;
     htmlBody +=

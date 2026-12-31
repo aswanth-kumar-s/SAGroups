@@ -1793,7 +1793,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
     totalChitAmount = 0,
     totalCurrentBalance = 0;
 
-    let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${year}.<br><br><div style="width:100%; max-width:100%; margin:8px 0;"><table border='1' class='report-grid' width='100%' style='table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; font-size: 12.5px;'><thead><tr><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Name</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Actual Interest Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Interest Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Chit Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Balance</th></tr></thead><tbody>`;
+    let htmlBody = `Dear,<br>Please find the overview of interest amount & chit amount for the year of ${year}.<br><br><div style="width:100%; max-width:100%; margin:8px 0;"><table border='1' class='report-grid' width='100%' style='table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; font-size: 12.5px;'><thead><tr><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Name</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Actual Interest Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Interest Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Chit Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Balance</th></tr></thead><tbody>`;
 
     partiesRows
     .filter((p) => !backendServices.isClosedFinanceParty(p))
@@ -1965,7 +1965,7 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
   }
 
   if (endingChitsCols.length > 0) {
-    let htmlBody = `Dear,<br><br>The following chits are ending in ${monthNames[date.getMonth()]} ${date.getFullYear()}. Please find its profit details below.<center><h3>Chit Details</h3></center>`;
+    let htmlBody = `Dear,<br>The following chits are ending in ${monthNames[date.getMonth()]} ${date.getFullYear()}. Please find its profit details below.<center><h3>Chit Details</h3></center>`;
     const usersData = backendServices.getAllUserNameEmailPairs();
 
     endingChitsCols.forEach((col) => {
