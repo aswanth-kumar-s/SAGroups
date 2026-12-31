@@ -4304,7 +4304,15 @@ function buildMailFixture() {
                 const fit=root.scrollWidth<=root.clientWidth+1 && [...doc.querySelectorAll("table,td,div")].every(el=>el.scrollWidth<=el.clientWidth+1);
                 const heading=doc.querySelector("h3");
                 const centered=i>=2 || (heading.textContent.trim()==="SAMPLE" && frame.contentWindow.getComputedStyle(heading).textAlign==="center");
-                const fields=i!==0 || ["Chit Month","Chit Type","Chit Amount","4321","500000","Owner Total"].every(v=>doc.body.innerText.includes(v));
+                const table=doc.querySelector(".report-table");
+                const fields=i!==0 || (doc.querySelectorAll(".report-table").length===1 &&
+                    table.tHead.rows[0].cells.length===11 && table.tBodies[0].rows[0].cells.length===11 &&
+                    ["12","500000","4321","-20"].every((v,j)=>{
+                        const el=table.tBodies[0].rows[0].cells[7+j];
+                        const rect=el.getBoundingClientRect();
+                        return el.innerText.trim()===v && rect.width>0 && rect.right<=width+1;
+                    }) && table.innerText.includes("Owner Total") &&
+                    table.innerText.includes(width<=900?"Amt.":"Amount"));
                 checks.push([["Monthly","Estimate","Archive","Notification"][i]+" mail fits "+width+"px",fit&&centered&&fields]);
             });
         }

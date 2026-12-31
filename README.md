@@ -142,6 +142,6 @@ Measure cold and warm loads through visible results on a test deployment. Check 
 
 Publish the three Mail HTML templates together with TriggersAndSchedules.gs and WebPageAndTriggerHandler.gs. For one To address, the greeting uses the matching Users name. Unknown or multiple recipients receive a generic greeting. CC and BCC do not determine the greeting.
 
-Monthly reports show chit month, type and amount in paired fields. Chrome automation renders the monthly report, estimated chit amounts, archive and shared notification wrapper at 320, 360, 390, 768 and 1024 pixels. Confirm the result in the target email client after deployment.
+Monthly reports retain all 11 columns in one table per owner with shorter headings on narrow screens. Chrome automation renders the monthly report, estimated chit amounts, archive and shared notification wrapper at 320, 360, 390, 768 and 1024 pixels. Confirm the result in the target email client after deployment.
 
 Enable the Advanced Gmail service for threading. The sender checks cached and sent messages, then tries Gmail header metadata if needed. Thread reuse requires a matching sender, subject, audience and conversation key. Changed recipients and missing matches start separate conversations. The MailApp fallback cannot set thread headers. QA uses simulated delivery.
