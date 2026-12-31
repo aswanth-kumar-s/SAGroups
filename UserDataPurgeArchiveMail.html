@@ -10,13 +10,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
     <style>
+    body, div, table, td { box-sizing: border-box; overflow-wrap: anywhere; word-break: break-word; }
     body { font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif; font-size: 13.5px; color: #1e293b; background: #f8fafc; margin: 0; padding: 16px; }
     .card { max-width: 760px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 20px; }
     h2 { margin: 0 0 6px; font-size: 18px; color: #b91c1c; }
     h3 { margin: 18px 0 8px; font-size: 14.5px; color: #1e293b; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px; }
-    table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 12.5px; }
+    table { table-layout: fixed; width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 12.5px; }
     th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
-    th { background: #f1f5f9; font-weight: 700; color: #334155; }
+    .record { background: #f1f5f9; font-weight: 700; color: #334155; }
     .meta { background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 14px; margin-bottom: 14px; font-size: 13px; }
     .empty { color: #64748b; font-style: italic; font-size: 12.5px; }
   @media (max-width: 640px) { body { padding: 8px; } .card { padding: 10px; } table { table-layout: fixed; } th, td { padding: 5px 3px; overflow-wrap: anywhere; } }
@@ -25,6 +26,7 @@
 <body>
   <div class="card">
     <h2>Deleted User Data Archive</h2>
+    <p><!--APP_MAIL_GREETING-->Dear,</p>
     <div class="meta">
       <div><strong>User:</strong> <?= archive.userName ?></div>
       <div><strong>Reason:</strong> <?= archive.reason ?></div>
@@ -33,15 +35,13 @@
 
     <h3>Finance Parties (<?= archive.parties.length ?>)</h3>
     <? if (archive.parties.length > 0) { ?>
-      <table>
-        <thead><tr><th>Party ID</th><th>Sheet Name</th><th>Living Area</th><th>Contact</th><th>Interest Type</th><th>Auction Chit</th><th>Status</th></tr></thead>
+      <table width="100%" style="table-layout:fixed;word-break:break-word">
         <tbody>
           <? for (var i = 0; i < archive.parties.length; i++) { var p = archive.parties[i]; ?>
-            <tr>
-              <td><?= p.partyId ?></td><td><?= p.sheetName ?></td><td><?= p.livingArea ?></td>
-              <td><?= p.contact ?></td><td><?= p.interestType ?></td>
-              <td><?= p.isAuction ?></td><td><?= p.status ?></td>
-            </tr>
+            <tr><td class="record" colspan="2">Party ID &middot; <?= p.partyId ?></td></tr>
+            <tr><td><small>Sheet Name</small><br><?= p.sheetName ?></td><td><small>Living Area</small><br><?= p.livingArea ?></td></tr>
+            <tr><td><small>Contact</small><br><?= p.contact ?></td><td><small>Interest Type</small><br><?= p.interestType ?></td></tr>
+            <tr><td><small>Auction Chit</small><br><?= p.isAuction ?></td><td><small>Status</small><br><?= p.status ?></td></tr>
           <? } ?>
         </tbody>
       </table>
@@ -51,15 +51,15 @@
 
     <h3>Finance Monthly Ledger Rows (<?= archive.ledger.length ?>)</h3>
     <? if (archive.ledger.length > 0) { ?>
-      <table>
-        <thead><tr><th>Party ID</th><th>Year</th><th>Month</th><th>Tx Date</th><th>Principal</th><th>Rate</th><th>Amt Received</th><th>Chit Term</th><th>Chit Amt</th><th>Balance</th></tr></thead>
+      <table width="100%" style="table-layout:fixed;word-break:break-word">
         <tbody>
           <? for (var i = 0; i < archive.ledger.length; i++) { var l = archive.ledger[i]; ?>
-            <tr>
-              <td><?= l.partyId ?></td><td><?= l.year ?></td><td><?= l.month ?></td><td><?= l.txDate ?></td>
-              <td><?= l.principal ?></td><td><?= l.rate ?></td><td><?= l.amtReceived ?></td>
-              <td><?= l.chitTerm ?></td><td><?= l.chitAmt ?></td><td><?= l.balance ?></td>
-            </tr>
+            <tr><td class="record" colspan="2">Party ID &middot; <?= l.partyId ?></td></tr>
+            <tr><td><small>Year</small><br><?= l.year ?></td><td><small>Month</small><br><?= l.month ?></td></tr>
+            <tr><td><small>Tx Date</small><br><?= l.txDate ?></td><td><small>Principal</small><br><?= l.principal ?></td></tr>
+            <tr><td><small>Rate</small><br><?= l.rate ?></td><td><small>Amt Received</small><br><?= l.amtReceived ?></td></tr>
+            <tr><td><small>Chit Term</small><br><?= l.chitTerm ?></td><td><small>Chit Amt</small><br><?= l.chitAmt ?></td></tr>
+            <tr><td colspan="2"><small>Balance</small><br><?= l.balance ?></td></tr>
           <? } ?>
         </tbody>
       </table>
@@ -69,11 +69,13 @@
 
     <h3>Gold Transactions (<?= archive.gold.length ?>)</h3>
     <? if (archive.gold.length > 0) { ?>
-      <table>
-        <thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Carat</th><th>Grams</th><th>Price</th></tr></thead>
+      <table width="100%" style="table-layout:fixed;word-break:break-word">
         <tbody>
           <? for (var i = 0; i < archive.gold.length; i++) { var g = archive.gold[i]; ?>
-            <tr><td><?= g.date ?></td><td><?= g.type ?></td><td><?= g.description ?></td><td><?= g.carat ?></td><td><?= g.gram ?></td><td><?= g.price ?></td></tr>
+            <tr><td class="record" colspan="2">Date &middot; <?= g.date ?></td></tr>
+            <tr><td><small>Type</small><br><?= g.type ?></td><td><small>Description</small><br><?= g.description ?></td></tr>
+            <tr><td><small>Carat</small><br><?= g.carat ?></td><td><small>Grams</small><br><?= g.gram ?></td></tr>
+            <tr><td colspan="2"><small>Price</small><br><?= g.price ?></td></tr>
           <? } ?>
         </tbody>
       </table>
@@ -83,11 +85,13 @@
 
     <h3>Ceremonial / Events (<?= archive.events.length ?>)</h3>
     <? if (archive.events.length > 0) { ?>
-      <table>
-        <thead><tr><th>Date</th><th>Ceremony</th><th>Type</th><th>To Whom</th><th>Description</th><th>Amount</th></tr></thead>
+      <table width="100%" style="table-layout:fixed;word-break:break-word">
         <tbody>
           <? for (var i = 0; i < archive.events.length; i++) { var ev = archive.events[i]; ?>
-            <tr><td><?= ev.date ?></td><td><?= ev.ceremony ?></td><td><?= ev.type ?></td><td><?= ev.toWhom ?></td><td><?= ev.desc ?></td><td><?= ev.amount ?></td></tr>
+            <tr><td class="record" colspan="2">Date &middot; <?= ev.date ?></td></tr>
+            <tr><td><small>Ceremony</small><br><?= ev.ceremony ?></td><td><small>Type</small><br><?= ev.type ?></td></tr>
+            <tr><td><small>To Whom</small><br><?= ev.toWhom ?></td><td><small>Description</small><br><?= ev.desc ?></td></tr>
+            <tr><td colspan="2"><small>Amount</small><br><?= ev.amount ?></td></tr>
           <? } ?>
         </tbody>
       </table>
@@ -97,11 +101,13 @@
 
     <h3>Plan My Day Tasks (<?= archive.tasks.length ?>)</h3>
     <? if (archive.tasks.length > 0) { ?>
-      <table>
-        <thead><tr><th>Task ID</th><th>Description</th><th>Priority</th><th>Status</th><th>Due Date</th><th>Recurrence</th></tr></thead>
+      <table width="100%" style="table-layout:fixed;word-break:break-word">
         <tbody>
           <? for (var i = 0; i < archive.tasks.length; i++) { var t = archive.tasks[i]; ?>
-            <tr><td><?= t.taskId ?></td><td><?= t.desc ?></td><td><?= t.priority ?></td><td><?= t.status ?></td><td><?= t.dueDate ?></td><td><?= t.recurrence ?></td></tr>
+            <tr><td class="record" colspan="2">Task ID &middot; <?= t.taskId ?></td></tr>
+            <tr><td><small>Description</small><br><?= t.desc ?></td><td><small>Priority</small><br><?= t.priority ?></td></tr>
+            <tr><td><small>Status</small><br><?= t.status ?></td><td><small>Due Date</small><br><?= t.dueDate ?></td></tr>
+            <tr><td colspan="2"><small>Recurrence</small><br><?= t.recurrence ?></td></tr>
           <? } ?>
         </tbody>
       </table>

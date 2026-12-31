@@ -1793,7 +1793,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
     totalChitAmount = 0,
     totalCurrentBalance = 0;
 
-    let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${year}.<br><br><div style="width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; margin:8px 0;"><table border='1' style='width: 100%; border-collapse: collapse; font-size: 12.5px;'><thead><tr><th style='font-weight: bold; padding: 8px;'>Name</th><th style='font-weight: bold; padding: 8px;'>Total Actual Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Interest Amount</th><th style='font-weight: bold; padding: 8px;'>Total Chit Amount</th><th style='font-weight: bold; padding: 8px;'>Balance</th></tr></thead><tbody>`;
+    let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${year}.<br><br><div style="margin:8px 0"><table width="100%" cellpadding="6" style="width:100%;table-layout:fixed;word-break:break-word;border-collapse:collapse;font-size:13px"><tbody>`;
 
     partiesRows
     .filter((p) => !backendServices.isClosedFinanceParty(p))
@@ -1805,7 +1805,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
       const chitAmount = Number(totalRow[9]) || 0;
       const currentBalance = Number(totalRow[10]) || 0;
 
-      htmlBody += `<tr><td style='padding: 8px;'>${escapeHtml(p[1])}</td><td style='padding: 8px;'>${actualInterestAmount}</td><td style='padding: 8px;'>${amountReceived}</td><td style='padding: 8px;'>${chitAmount}</td><td style='padding: 8px;'>${currentBalance}</td></tr>`;
+      htmlBody += `<tr><td colspan="2" style="background:#342447;color:#fff;padding:7px"><b>${escapeHtml(p[1])}</b></td></tr><tr><td><small>Total Actual Interest Amount</small><br>${actualInterestAmount}</td><td><small>Total Interest Amount</small><br>${amountReceived}</td></tr><tr><td><small>Total Chit Amount</small><br>${chitAmount}</td><td><small>Balance</small><br>${currentBalance}</td></tr>`;
 
       totalActualInterestAmount += actualInterestAmount;
       totalAmountReceived += amountReceived;
@@ -1813,7 +1813,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
       totalCurrentBalance += currentBalance;
     });
 
-    htmlBody += `<tr><th style='font-weight: bold; padding: 8px;'>Total</th><th style='font-weight: bold; padding: 8px;'>${totalActualInterestAmount}</th><th style='font-weight: bold; padding: 8px;'>${totalAmountReceived}</th><th style='font-weight: bold; padding: 8px;'>${totalChitAmount}</th><th style='font-weight: bold; padding: 8px;'>${totalCurrentBalance}</th></tr></tbody></table></div><br><b>${year} Backup Sheet Url:</b> ${backup.getUrl()}`;
+    htmlBody += `<tr><td colspan="2" style="background:#342447;color:#fff;padding:7px"><b>Total</b></td></tr><tr><td><small>Total Actual Interest Amount</small><br>${totalActualInterestAmount}</td><td><small>Total Interest Amount</small><br>${totalAmountReceived}</td></tr><tr><td><small>Total Chit Amount</small><br>${totalChitAmount}</td><td><small>Balance</small><br>${totalCurrentBalance}</td></tr></tbody></table></div><br><b>${year} Backup Sheet Url:</b> ${backup.getUrl()}`;
     htmlBody += `<br><br><b><center>✨ Advance Happy New Year ${year + 1}!!! ✨</center></b><br><br><span>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</span>`;
 
     const attachment = Utilities.newBlob(b.redactEmailAddresses(htmlBody,true),"text/html","Yearly Report.html")
@@ -2059,14 +2059,14 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
       const ownerNameRow = usersData.find((row) => row[1] === ownerEmail);
       const ownerName = ownerNameRow ? ownerNameRow[0] : ownerEmail;
 
-      let sectionHtml = `<b><i><u>${chitName}</u></i></b><br><br><b>Owner:</b> ${ownerName}<br><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b><br><div style='width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; margin:8px 0;'><table style='width:100%; min-width:520px; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:left;'><tr><th style='padding:8px; border:1px solid #334155;'>Chit Term</th><th style='padding:8px; border:1px solid #334155;'>Paid Amount</th><th style='padding:8px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th style='padding:8px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th style='padding:8px; border:1px solid #334155;'>0.8% Interest</th><th style='padding:8px; border:1px solid #334155;'>0.9% Interest</th><th style='padding:8px; border:1px solid #334155;'>1% Interest</th><th style='padding:8px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
+      let sectionHtml = `<b><i><u>${chitName}</u></i></b><br><br><div align="center" style="text-align:center"><b>Owner:</b> ${ownerName}</div><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b><br><div style="margin:8px 0"><table width="100%" cellpadding="6" style="width:100%;table-layout:fixed;word-break:break-word;border-collapse:collapse;font-size:13px"><tbody>`;
 
       for (let i = 0; i < paidChitAmt.length; i++) {
         const bgColor = i % 2 === 0 ? "#ffffff" : "#f8fafc";
-        sectionHtml += `<tr style='background-color:${bgColor}; color:#1e293b;'><td style='padding:8px; border:1px solid #e2e8f0;'>${i + 1}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${paidChitAmt[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${result.simpleInterestArray[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${result.compoundInterestArray[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${interestForChitAmt_008Per[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${interestForChitAmt_009Per[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${interestForChitAmt_100Per[i]}</td><td style='padding:8px; border:1px solid #e2e8f0;'>${interestForChitAmt_125Per[i]}</td></tr>`;
+        sectionHtml += `<tr><td colspan="2" style="background:#342447;color:#fff;padding:7px"><b>Chit Term ${i + 1}</b></td></tr><tr><td><small>Paid Amount</small><br>${paidChitAmt[i]}</td><td><small>${(result.simpleRate * 100).toFixed(2)}% Interest</small><br>${result.simpleInterestArray[i]}</td></tr><tr><td><small>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</small><br>${result.compoundInterestArray[i]}</td><td><small>0.8% Interest</small><br>${interestForChitAmt_008Per[i]}</td></tr><tr><td><small>0.9% Interest</small><br>${interestForChitAmt_009Per[i]}</td><td><small>1% Interest</small><br>${interestForChitAmt_100Per[i]}</td></tr><tr><td colspan="2"><small>1.25% Interest</small><br>${interestForChitAmt_125Per[i]}</td></tr>`;
       }
 
-      sectionHtml += `<tr style='background-color:#f1f5f9; color:#0f172a; font-weight:bold;'><td style='padding:8px; border:1px solid #cbd5e1;'>Total</td><td style='padding:8px; border:1px solid #cbd5e1;'>${totalPaidAmt}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:8px; border:1px solid #cbd5e1;'>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
+      sectionHtml += `<tr><td colspan="2" style="background:#342447;color:#fff;padding:7px"><b>Total</b></td></tr><tr><td><small>Paid Amount</small><br>${totalPaidAmt}</td><td><small>${(result.simpleRate * 100).toFixed(2)}% Interest</small><br>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr><tr><td><small>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</small><br>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td><small>0.8% Interest</small><br>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr><tr><td><small>0.9% Interest</small><br>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td><small>1% Interest</small><br>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr><tr><td colspan="2"><small>1.25% Interest</small><br>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
       const recip = backendServices.resolveProfitMailRecipients(ownerEmail);
       const bucketKey = JSON.stringify([recip.to,recip.cc || ""]);
       if (!buckets.has(bucketKey)) buckets.set(bucketKey,{...recip,consentTarget:ownerEmail,html:"",rows:[]});
@@ -2391,7 +2391,7 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
     const color = c.change >= 0 ? "#10b981" : "#ef4444";
     const bg = c.change >= 0 ? "rgba(16, 185, 129, 0.1)" : "rgba(239, 68, 68, 0.1)";
     const arrow = c.change >= 0 ? "▲" : "▼";
-    return `<span style="color:${color}; font-size:11.5px; font-weight:bold; background:${bg}; padding:2px 6px; border-radius:4px; white-space:nowrap;">(${fmt(Math.abs(c.change))} ${arrow})</span>`;
+    return `<span style="color:${color}; font-size:11.5px; font-weight:bold; background:${bg}; padding:2px 6px; border-radius:4px; white-space:normal;">(${fmt(Math.abs(c.change))} ${arrow})</span>`;
   };
 
   const todayStr = Utilities.formatDate(now, tz, "MMMM d, yyyy");
@@ -2426,7 +2426,7 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
       <td style="padding:9px 14px; border:1px solid #e2e8f0; font-weight:bold; text-align:left;">${escapeHtml(gramLabel)}</td>
       <td style="padding:9px 14px; border:1px solid #e2e8f0; text-align:right; font-weight:600;">
         <span style="color:#0f172a; font-weight:bold; margin-right:6px;">${escapeHtml(today)}</span>
-        <span style="color:${chgColor}; font-size:11.5px; font-weight:bold; background:${chgBg}; padding:2px 6px; border-radius:4px; white-space:nowrap;">
+        <span style="color:${chgColor}; font-size:11.5px; font-weight:bold; background:${chgBg}; padding:2px 6px; border-radius:4px; white-space:normal;">
           (${escapeHtml(chg)} ${arrow})
         </span>
       </td>
@@ -2438,7 +2438,7 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
   const body = `
       <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 520px; color:#1e293b;">
           <!-- Gold Rates Section -->
-          <div style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px;">
               <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Gold Rates - ${todayStr}</h2>
           </div>
           <table style="border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 24px;">
@@ -2460,7 +2460,7 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
           </table>
 
           <!-- Silver Rates Section -->
-          <div style="display:flex; align-items:center; gap:8px; margin-bottom:10px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px;">
               <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Silver Rates - ${todayStr}</h2>
           </div>
           <table style="border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 12px;">
@@ -2640,7 +2640,7 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
     qualifyingIpos.forEach(ipo => {
       ipoCardsHtml += `
         <div style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.04);">
-          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+          <div style="display: flex; flex-wrap:wrap; justify-content: space-between; align-items: center; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
             <div style="font-size: 16px; font-weight: 800; color: #0f172a;">${escapeHtml(ipo.company)}</div>
             <div style="display: inline-block; background: #ecfdf5; border: 1px solid #a7f3d0; color: #059669; font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 14px;">
               Subscription: ${escapeHtml(ipo.sub)}
@@ -2785,13 +2785,13 @@ backendServices.sendDailyTaskReminders = function sendDailyTaskReminders(allowed
           <div style="padding: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 8px 8px;">
             <p style="font-size: 14px; margin-top: 0;">Good morning,</p>
             <p style="font-size: 14px;">Here is your summary of active tasks pending in the system as of today (<b>${todayStr}</b>):</p>
-            <div style="width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 16px 0;">
+            <div style="width: 100%; max-width: 100%; margin: 16px 0;">
             <table style="width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid #e2e8f0;">
               <thead>
                 <tr style="background: #f8fafc; text-align: left; border-bottom: 2px solid #e2e8f0;">
-                  <th style="padding: 10px 12px; width: 80px;">Priority</th>
+                  <th style="padding: 10px 12px; width: 26%;">Priority</th>
                   <th style="padding: 10px 12px;">Task Description</th>
-                  <th style="padding: 10px 12px; width: 140px; text-align: left;">Due Date</th>
+                  <th style="padding: 10px 12px; width: 31%; text-align: left;">Due Date</th>
                 </tr>
               </thead>
               <tbody>

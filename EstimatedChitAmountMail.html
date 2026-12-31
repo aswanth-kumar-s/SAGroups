@@ -12,6 +12,11 @@
     <title>Estimated Chit Amount - <?= currMonth ?></title>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
     <style>
+      body, div, table, td, span, h3 { box-sizing: border-box; overflow-wrap: anywhere; word-break: break-word; }
+      .report-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 12px 0 18px; font-size: 14px; }
+      .report-table td { padding: 8px; border: 1px solid #e2e8f0; vertical-align: top; }
+      .report-table small { font-size: 12px; color: #475569; }
+      .record td { background: #342447; color: white; font-weight: 700; }
       body {
         margin: 0;
         padding: 0;
@@ -35,14 +40,7 @@
         border: 1px solid #e2e8f0;
         box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.06);
       }
-      .table-responsive {
-        width: 100%;
-        overflow-x: auto;
-        -webkit-overflow-scrolling: touch;
-        margin: 12px 0 18px;
-        border: 1px solid #e2e8f0;
-        border-radius: 8px;
-      }
+
       .email-header {
         background: #342447; border-bottom: 2px solid #d7bef7;
         padding: 22px 28px;
@@ -51,36 +49,7 @@
       .email-body {
         padding: 26px 28px;
       }
-      .report-table {
-        min-width: 580px;
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 13px;
-        margin: 0;
-      }
-      .report-table th {
-        background-color: #1e293b;
-        color: #ffffff;
-        padding: 10px 12px;
-        font-weight: 600;
-        text-align: left;
-        border: 1px solid #334155;
-        white-space: nowrap;
-      }
-      .report-table td {
-        padding: 8px 10px;
-        border: 1px solid #e2e8f0;
-        text-align: left;
-        white-space: nowrap;
-      }
-      .report-table tr:nth-child(even) td {
-        background-color: #f8fafc;
-      }
-      .report-table tr.total-row td {
-        background-color: #f1f5f9;
-        font-weight: 700;
-        border-top: 2px solid #cbd5e1;
-      }
+
       .badge-due {
         background-color: #fee2e2;
         color: #991b1b;
@@ -134,24 +103,7 @@
         .email-footer {
           padding: 14px 10px !important;
         }
-        .table-responsive {
-          border-radius: 6px !important;
-          margin: 10px 0 14px !important;
-        }
-        .report-table {
-          min-width: 100% !important;
-          width: 100% !important;
-          table-layout: fixed !important;
-          font-size: 12px !important;
-        }
-        .report-table th,
-        .report-table td {
-          white-space: normal !important;
-          word-break: break-word !important;
-          padding: 7px 4px !important;
-          font-size: 11.5px !important;
-          line-height: 1.35 !important;
-        }
+
         .owner-card {
           padding: 12px 14px !important;
           font-size: 14px !important;
@@ -188,7 +140,7 @@
 
         <div class="email-body">
           <p style="margin-top: 0; font-size: 14px; color: #334155; line-height: 1.5;">
-            Hello,<br><br>Please find below the detailed estimated chit amounts and payable balances for <strong><?= currMonth ?></strong>.
+            <!--APP_MAIL_GREETING-->Dear,<br><br>Please find below the detailed estimated chit amounts and payable balances for <strong><?= currMonth ?></strong>.
           </p>
 
           <? for(let owner in ownersData) {
@@ -196,7 +148,7 @@
               const ownerData = ownersData[owner];
           ?>
             <div style="margin-top: 24px; padding-bottom: 6px; border-bottom: 2px solid #7953a5;">
-              <h3 style="margin: 0; font-size: 15px; font-weight: 700; color: #1e1b4b; text-transform: uppercase; letter-spacing: 0.5px;">
+              <h3 align="center" style="text-align:center; margin: 0; font-size: 15px; font-weight: 700; color: #1e1b4b; text-transform: uppercase; letter-spacing: 0.5px;">
                 <?= owner.toUpperCase() ?>
               </h3>
             </div>
@@ -208,47 +160,19 @@
                 Organiser: <?= organiser.charAt(0).toUpperCase() + organiser.slice(1) ?>
               </h4>
 
-              <div class="table-responsive" style="width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box;">
-              <table class="report-table" role="presentation">
-                <thead>
-                  <tr>
-                    <th>Term</th>
-                    <th style="background-color: #334155;"><?= lastMonth ?> Chit</th>
-                    <th><?= currMonth.charAt(0).toUpperCase() + currMonth.slice(1).toLowerCase() ?> Chit</th>
-                    <th>Interest</th>
-                    <th>Payable Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <? orgData.chitsData.forEach(cell => { ?>
-                    <tr>
-                      <td style="font-weight: 600;"><?= cell.currChitTerm ?></td>
-                      <td style="color: #64748b;"><?= cell.lastChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                      <td style="font-weight: 600; color: #1e293b;"><?= cell.currChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                      <td><?= cell.interestDisplay ? cell.interestDisplay : cell.interestAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                      <td style="font-weight: 600;"><?= cell.payableAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                    </tr>
-                  <? }); ?>
-
-                  <tr class="total-row">
-                    <td>Sub Total</td>
-                    <td><?= orgData.lastChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                    <td><?= orgData.currChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                    <td><?= orgData.interestAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                    <? if (orgData.payableAmountTotal < 0) { ?>
-                      <td class="badge-advance"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                    <? } else if (orgData.payableAmountTotal > 0) { ?>
-                      <td class="badge-due"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                    <? } else { ?>
-                      <td class="badge-cleared"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                    <? } ?>
-                  </tr>
-                </tbody>
+              <table class="report-table" width="100%" style="width:100%;table-layout:fixed;word-break:break-word" role="presentation">
+                <? orgData.chitsData.forEach(cell => { ?>
+                  <tr class="record"><td colspan="2">Term <?= cell.currChitTerm ?></td></tr>
+                  <tr><td><small><?= lastMonth ?> Chit</small><br><?= cell.lastChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td><td><small><?= currMonth.charAt(0).toUpperCase() + currMonth.slice(1).toLowerCase() ?> Chit</small><br><?= cell.currChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td></tr>
+                  <tr><td><small>Interest</small><br><?= cell.interestDisplay ? cell.interestDisplay : cell.interestAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td><td><small>Payable Amount</small><br><?= cell.payableAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td></tr>
+                <? }); ?>
+                <tr class="record"><td colspan="2">Sub Total</td></tr>
+                  <tr><td><small><?= lastMonth ?> Chit</small><br><?= orgData.lastChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td><td><small><?= currMonth.charAt(0).toUpperCase() + currMonth.slice(1).toLowerCase() ?> Chit</small><br><?= orgData.currChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td></tr>
+                  <tr><td><small>Interest</small><br><?= orgData.interestAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td><td class="<?= orgData.payableAmountTotal < 0 ? 'badge-advance' : orgData.payableAmountTotal > 0 ? 'badge-due' : 'badge-cleared' ?>"><small>Payable Amount</small><br><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td></tr>
               </table>
-              </div>
             <? } ?>
 
-            <div class="owner-card">
+            <div class="owner-card" style="text-align:center;">
               <span style="color: #64748b;"><?= owner ?>'s Expected Total Payable:</span>
               <span style="color: #1e1b4b; font-size: 15px; font-weight: 700; margin-left: 6px;">
                 <?= ownerData.total.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?>

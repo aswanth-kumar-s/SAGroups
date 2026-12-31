@@ -1218,6 +1218,53 @@ run("daily briefings resume the matching Gmail thread after the cache expires", 
     assert.equal(payloads[1].threadId, undefined);
 });
 
+run("Mail greets the actual To recipient once and never guesses a name from an address", () => {
+    const {context:c,emails}=makeServer();
+    const b=c.backendServices;
+    b.getAllUserNameEmailPairs=()=>[["A & B","name@example.test"],["Manager","copy@example.test"]];
+    const known="name@example.test";
+    for(const body of ["<!DOCTYPE html><html><body><p><!--APP_MAIL_GREETING-->Dear,<br><br>Report</p></body></html>",
+        "<p>Dear <b>Owner</b>,</p>Report","<h2>Status</h2><p>Hello Owner,</p>Report","Dear,<br>Report","Report"]){
+        assert(b.sendMail("Monthly Finance Report",known,body,null,"copy@example.test"));
+        const sent=emails[emails.length-1];
+        assert.equal((sent[3].htmlBody.match(/Dear /g)||[]).length,1);
+        assert(sent[3].htmlBody.includes("Dear A &amp; B,"));
+        assert(sent[2].startsWith("Dear A & B,"));
+    }
+    for (const to of ["unknown.person@example.test",known+",copy@example.test"]) {
+        assert(b.sendMail("Notice",to,"<p>Hello Owner,</p>Report"));
+        assert(emails[emails.length-1][3].htmlBody.includes("Dear,</p>Report"));
+    }
+});
+
+run("Live Gold & Silver recovers a matching conversation after a missed search without resending", () => {
+    const {context:c}=makeServer();
+    const subject="Live Gold & Silver Update", recipients="alice@example.test,bob@example.test";
+    const payloads=[];
+    c.GmailApp={search:()=>[]};
+    c.Gmail={Users:{Messages:{
+        list:(_,args)=>{
+            assert(args.q.includes("subject:Gold subject:Silver"));
+            return {messages:[{id:"wrong"},{id:"right"}]};
+        },
+        get:(_,id,args)=>{
+            assert.equal(args.format,"metadata");
+            const headers={Subject:subject,From:"app@example.test",To:"Bob <bob@example.test>, Alice <alice@example.test>",
+                "Message-Id":"<gold@example.test>",Cc:id==="wrong"?"other@example.test":"",References:"<first@example.test>"};
+            return {threadId:id,payload:{headers:Object.entries(headers).map(([name,value])=>({name,value}))}};
+        },
+        send:payload=>({id:String(payloads.push(payload))})
+    }}};
+    assert(c.backendServices.sendMail(subject,recipients,"Today"));
+    assert.equal(payloads[0].threadId,"right");
+    const raw=Buffer.from(payloads[0].raw,"base64").toString();
+    assert(raw.includes("References: <first@example.test> <gold@example.test>"));
+    assert(raw.includes("In-Reply-To: <gold@example.test>"));
+    assert(c.backendServices.sendMail(subject,"alice@example.test","Changed audience"));
+    assert.equal(payloads.length,2);
+    assert.equal(payloads[1].threadId,undefined);
+});
+
 run("only active managers are used for replies and no implicit recipients are added", () => {
     const { context, emails, users } = makeServer();
     users.push(["Current user", "person@example.test", "", "Active", "User"]);
@@ -4218,6 +4265,53 @@ function runBrowserFixture(name, html) {
     return JSON.parse(output[1].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"));
 }
 
+function buildMailFixture() {
+    const vm = require("vm");
+    const read = name => fs.readFileSync(path.join(__dirname,name),"utf8").replace(/\r\n/g,"\n");
+    const long = "Record".repeat(18);
+    const value = 12345678.90;
+    const totals = { totalPrinciple:value,totalActualInterestAmount:value,totalPreviousMonthBalance:value,
+        totalInterestAmountReceived:value,totalChitType:value,totalChitAmount:value,totalInterestCurrentBalance:-20,totalChitAmountPaid:value };
+    const cell = { name:long,transactiondate:"Dec 15, 2026",principle:value,interest:2,actualinterestamount:200,
+        previousmonthbalance:-10,interestamountreceived:100,chitmonth:12,chittype:500000,chitamount:4321,currentbalance:-20 };
+    const org = { chitsData:[{currChitTerm:12,lastChitAmount:value,currChitAmount:value,interestAmount:200,payableAmount:value}],
+        lastChitAmountTotal:value,currChitAmountTotal:value,interestAmountTotal:200,payableAmountTotal:value };
+    const archive = { userName:long,reason:long,timestamp:"Dec 15" };
+    for(const key of ["parties","ledger","gold","events","tasks"]) archive[key]=[{partyId:long,description:long,desc:long}];
+    function render(name) {
+        const parts=read(name+".html").replace(/<link[^>]+>/g,"").split(/<\?([\s\S]*?)\?>/);
+        const code=parts.map((part,i)=>i%2===0 ? "out+="+JSON.stringify(part)+";" :
+            part.startsWith("=") ? "out+=("+part.slice(1)+");" : part).join("\n");
+        return vm.runInNewContext('let out="";\n'+code+'\nout',{...totals,archive,appName:"SA Groups",monthName:"December",
+            currMonth:"December",lastMonth:"November",dateAndTime:"Dec 15",ownerDataArr:[{owner:"Sample",monthData:{...totals,interest:[cell]}}],
+            ownersData:{Sample:{total:value,organisers:{[long]:org}},grandTotal:value}},{timeout:1000});
+    }
+    const handler=read("WebPageAndTriggerHandler.gs");
+    const wrap=vm.runInNewContext(handler.match(/function wrapModernEmailTemplate\([\s\S]*?\n\}/)[0]+"\nwrapModernEmailTemplate",
+        {getDynamicAppName:()=>"SA Groups",getDynamicAppVersion:()=>"Test"});
+    const samples=[render("OwnerMonthlyReportMail"),render("EstimatedChitAmountMail"),render("UserDataPurgeArchiveMail"),
+        wrap("Example","<table><tr><td>Details</td><td>"+long+"</td></tr></table>")];
+    return '<pre id="results"></pre><script>const samples='+JSON.stringify(samples)+`;
+        const checks=[];
+        for(const width of [320,360,390,768,1024]){
+            samples.forEach((html,i)=>{
+                const frame=document.createElement("iframe");
+                frame.width=width; frame.height=1600;
+                document.body.append(frame);
+                const doc=frame.contentDocument;
+                doc.open();doc.write(html);doc.close();
+                const root=doc.documentElement;
+                const fit=root.scrollWidth<=root.clientWidth+1 && [...doc.querySelectorAll("table,td,div")].every(el=>el.scrollWidth<=el.clientWidth+1);
+                const heading=doc.querySelector("h3");
+                const centered=i>=2 || (heading.textContent.trim()==="SAMPLE" && frame.contentWindow.getComputedStyle(heading).textAlign==="center");
+                const fields=i!==0 || ["Chit Month","Chit Type","Chit Amount","4321","500000","Owner Total"].every(v=>doc.body.innerText.includes(v));
+                checks.push([["Monthly","Estimate","Archive","Notification"][i]+" mail fits "+width+"px",fit&&centered&&fields]);
+            });
+        }
+        document.getElementById("results").textContent=JSON.stringify(checks);
+    </script>`;
+}
+
 function buildFullPageFixture(prefilled, sessionTest = "") {
     const bulletinWeekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
     const marketKey = "liveGolld&SilverMarketHours";
@@ -5191,6 +5285,7 @@ function buildSessionFixture() {
 try {
     const results = process.argv.includes("--session-only") ? [] : ["component", "cold", "prefilled"].flatMap(name =>
         runBrowserFixture(name, name === "component" ? fixture : buildFullPageFixture(name === "prefilled")));
+    if (!process.argv.includes("--session-only")) results.push(...runBrowserFixture("mail",buildMailFixture()));
     results.push(...runBrowserFixture("session", buildSessionFixture()));
     for (const [name, passed] of results) console.log((passed ? "PASS " : "FAIL ") + name);
     assert(results.every(([, passed]) => passed), "One or more browser scenarios failed.");

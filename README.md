@@ -21,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (131 simulated checks and 242 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (133 simulated checks and 262 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -137,3 +137,11 @@ Sign in once with Remember Me selected. The browser stores encrypted email and a
 Run `node regression-tests.cjs` and `node regression-tests.cjs --browser`. Local tests use simulated services and cover 312 ledger rows, 250 tasks and grouped Home requests. Deploy WebPage.html and WebPageAndTriggerHandler.gs together. Update AutomatedSelfTest.gs for QA timing reports.
 
 Measure cold and warm loads through visible results on a test deployment. Check browser console warnings for slow views and tile requests and inspect the Apps Script QA summary's `slowTests` list. Five seconds is a target. Service delays, locks and network time vary.
+
+## Email layout and delivery
+
+Publish the three Mail HTML templates together with TriggersAndSchedules.gs and WebPageAndTriggerHandler.gs. For one To address, the greeting uses the matching Users name. Unknown or multiple recipients receive a generic greeting. CC and BCC do not determine the greeting.
+
+Monthly reports show chit month, type and amount in paired fields. Chrome automation renders the monthly report, estimated chit amounts, archive and shared notification wrapper at 320, 360, 390, 768 and 1024 pixels. Confirm the result in the target email client after deployment.
+
+Enable the Advanced Gmail service for threading. The sender checks cached and sent messages, then tries Gmail header metadata if needed. Thread reuse requires a matching sender, subject, audience and conversation key. Changed recipients and missing matches start separate conversations. The MailApp fallback cannot set thread headers. QA uses simulated delivery.
