@@ -1213,7 +1213,7 @@
         border: 1px solid var(--border);
         background: var(--surface-card);
         box-shadow: var(--glass-shadow);
-        transition: all var(--transition-smooth);
+        transition: transform var(--transition-smooth);
       }
 
       .dashboard-card::before {
@@ -1272,7 +1272,7 @@
         background: var(--card-accent-glow, var(--surface-hover));
         border: 1px solid var(--border);
         flex-shrink: 0;
-        transition: all var(--transition-fast);
+        transition: box-shadow var(--transition-fast);
       }
 
       .dashboard-card:hover .card-icon-wrap {
@@ -8468,7 +8468,13 @@
         :root[data-theme] body :is(.dashboard-card, .summary-card) {
           border: 1px solid var(--border) !important;
         }
-        :root[data-theme] body :is(.dashboard-card, .summary-card, .modal-content, #account-dropdown-menu) {
+        :root[data-theme] body .dashboard-card {
+          background-color: var(--surface) !important;
+          background-image: var(--glass-sheen) !important;
+          backdrop-filter: none !important;
+          -webkit-backdrop-filter: none !important;
+        }
+        :root[data-theme] body :is(.summary-card, .modal-content, #account-dropdown-menu) {
           background-color: var(--glass-panel-fill) !important;
           background-image: var(--glass-sheen) !important;
           backdrop-filter: blur(10px) saturate(85%) !important;

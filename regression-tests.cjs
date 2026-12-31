@@ -4567,6 +4567,19 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             window.finishSave();
             const savedVisible = !document.body.classList.contains("loading") && !savingDialog.classList.contains("loading") &&
                 monthOverview.textContent.includes("Updated ledger") && !monthOverview.currentMonthPending;
+            const initialTheme = document.documentElement.dataset.theme;
+            const interestTile = document.getElementById("card-total-principal").closest(".dashboard-card");
+            const tileText = interestTile.textContent;
+            let stableThemeTiles = true;
+            for (const theme of ["dark","light","dark","light",initialTheme]) {
+                if (document.documentElement.dataset.theme !== theme) themeButton.click();
+                await new Promise(resolve=>setTimeout(resolve,16));
+                const style = getComputedStyle(interestTile);
+                stableThemeTiles = stableThemeTiles && document.documentElement.dataset.theme===theme &&
+                    interestTile.isConnected && interestTile.textContent===tileText &&
+                    interestTile.getBoundingClientRect().height>0 && style.visibility==="visible" &&
+                    style.opacity==="1" && style.backdropFilter==="none" && style.transitionProperty!=="all";
+            }
             const homeGold = document.querySelector("#home-gold-rates-container .welcome-rate-grid");
             const homeSilver = document.querySelector("#home-silver-rates-container .welcome-rate-grid");
             const sharedGold = homeGold?.innerHTML === quoteCards.innerHTML &&
@@ -4942,6 +4955,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                     " (" + [filterRadii, buttonRadii].join("; ") + ")"), filterRadiusMatches && buttonRadiusMatches],
                 ["The Previous Month Balance formula and edit icons share the same dimensions", balanceIconsMatch],
                 ["Ending chits waits for fresh data and handles cached JSON and empty lists",waitedForChits && chitsReady && cachedChitsReady && emptyChitsReady],
+                ["Interest tile stays visible through repeated dark and light switches", stableThemeTiles],
                 ["Finance save stays busy until the returned overview replaces the old rows", savingVisible && savedVisible],
                 ["Finance amount shortcut handles interest, chit, net, missing and zero",interestFilled && missingChit && netFilled && acceptsZero && chitOnly],
                 ["Previous Month Balance uses the shared formula color and restores the balance" + (formulaRestored ? "" :
