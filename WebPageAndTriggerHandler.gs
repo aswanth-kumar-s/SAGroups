@@ -778,7 +778,11 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
       .email-subtitle { color: #ffffff !important; }
       .email-footer-note { color: #cbd5e1 !important; }
     }
-    .email-body-cell { overflow-wrap: anywhere; }
+    .email-main-card, .email-outer-wrap, .email-main-card table { table-layout: fixed; width: 100%; }
+    .email-main-card td, .email-main-card th, .email-main-card div, .email-main-card a {
+      box-sizing: border-box; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;
+    }
+    .email-main-card img { max-width: 100%; height: auto; }
     .email-body-cell th, .email-body-cell td { text-align: left !important; }
     @media only screen and (max-width: 640px) {
       .email-outer-wrap { padding: 0 !important; }
@@ -790,11 +794,11 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
   </style>
 </head>
 <body style="margin:0; padding:0; background-color:#f1f5f9; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; -webkit-font-smoothing:antialiased; color:#1e293b;">
-  <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-outer-wrap" style="background-color:#f1f5f9; padding:0;">
+  <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-outer-wrap" style="table-layout:fixed;word-break:break-word;background-color:#f1f5f9; padding:0;">
     <tr>
       <td align="center">
         <!-- Main Card Container -->
-        <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-main-card" style="max-width:100%; width:100%; background-color:#ffffff; border-radius:0; overflow:visible; border:1px solid #e2e8f0; box-shadow:0 4px 6px -1px rgba(0,0,0,0.06);">
+        <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-main-card" style="table-layout:fixed;word-break:break-word;max-width:100%; width:100%; background-color:#ffffff; border-radius:0; overflow:visible; border:1px solid #e2e8f0; box-shadow:0 4px 6px -1px rgba(0,0,0,0.06);">
           <!-- Header -->
           <tr>
             <td class="email-card-cell" style="background:#342447; padding:22px 28px; text-align:left; border-bottom: 2px solid #d7bef7;">
@@ -1002,26 +1006,66 @@ backendServices.encodeMimePart = function encodeMimePart(value) {
 backendServices.findMailThreadMessage = function findMailThreadMessage(subject, mail, sender, conversation, legacyConversation, providedMessages) {
   const key = addresses => [...addresses].sort().join(",");
   const toKey = key(mail.to);
-  const matches = message => {
-    if (!message || extractCleanEmail(message.getFrom()) !== sender) return false;
-    if (message.getSubject().replace(/^re:\s*/i, "") !== subject) return false;
-    if (backendServices.mailboxes(message.getTo()).sort().join(",") !== toKey) return false;
-    const marker = message.getHeader("X-App-Conversation");
-    if (marker === conversation) return true;
-    if (marker ? marker !== legacyConversation : mail.requireMarker) return false;
-    return key(backendServices.mailboxes(message.getHeader("Cc"))) === key(mail.cc) &&
-      key(backendServices.mailboxes(message.getHeader("Bcc"))) === key(mail.bcc);
+  const match = message => {
+    try {
+      if (!message || extractCleanEmail(message.getFrom()) !== sender) return null;
+      if (message.getSubject().replace(/^(?:re:\s*)+/i, "").trim() !== subject) return null;
+      if (key(backendServices.mailboxes(message.getTo())) !== toKey) return null;
+      const marker = String(message.getHeader("X-App-Conversation") || "").trim();
+      if (marker !== conversation) {
+        if (marker ? marker !== legacyConversation : mail.requireMarker) return null;
+        if (key(backendServices.mailboxes(message.getHeader("Cc"))) !== key(mail.cc) ||
+            key(backendServices.mailboxes(message.getHeader("Bcc"))) !== key(mail.bcc)) return null;
+      }
+      const messageId = String(message.getHeader("Message-ID") || message.getHeader("Message-Id") || "").trim();
+      if (!/^<[^<>\s]+>$/.test(messageId)) return null;
+      const threadId = message.getThread().getId();
+      return threadId ? {messageId,threadId,references:message.getHeader("References") || ""} : null;
+    } catch (err) {
+      return null;
+    }
   };
-  if (providedMessages?.length) {
-    const match = [...providedMessages].reverse().find(matches);
-    if (match) return match;
-  }
+  const recent = messages => {
+    for (const message of [...(messages || [])].reverse()) {
+      const found = match(message);
+      if (found) return found;
+    }
+    return null;
+  };
+  const cached = recent(providedMessages);
+  if (cached) return cached;
   const querySubject = subject.replace(/["\\]/g, " ").trim();
   if (!querySubject) return null;
-  const threads = GmailApp.search('in:sent to:"' + mail.to[0] + '" subject:"' + querySubject + '"', 0, 20);
-  for (const thread of threads) {
-    const match = thread.getMessages().reverse().find(matches);
-    if (match) return match;
+  const query = 'in:sent to:"' + mail.to[0] + '" subject:"' + querySubject + '"';
+  try {
+    for (const thread of GmailApp.search(query, 0, 20)) {
+      try {
+        const found = recent(thread.getMessages());
+        if (found) return found;
+      } catch (err) { continue; }
+    }
+  } catch (err) {
+    console.warn("Sent thread search unavailable. Checking Gmail message headers.");
+  }
+  const api = Gmail.Users.Messages;
+  if (!api.list || !api.get) return null;
+  const terms = querySubject.match(/[a-z0-9]+/gi) || [];
+  const q = 'in:sent to:"' + mail.to[0] + '" ' + terms.slice(0,6).map(term => "subject:" + term).join(" ");
+  const page = api.list("me",{q,maxResults:10});
+  const checked = new Set();
+  for (const ref of page.messages || []) {
+    if (checked.has(ref.threadId)) continue;
+    try {
+      const item = api.get("me",ref.id,{format:"metadata",metadataHeaders:[
+        "Subject","From","To","Cc","Bcc","X-App-Conversation","Message-ID","References"
+      ]});
+      const headers = new Map(item.payload.headers.map(h => [h.name.toLowerCase(),h.value]));
+      const getHeader = name => headers.get(name.toLowerCase()) || "";
+      const found = match({getHeader,getFrom:()=>getHeader("From"),getTo:()=>getHeader("To"),
+        getSubject:()=>getHeader("Subject"),getThread:()=>({getId:()=>item.threadId})});
+      if (found) return found;
+      if (ref.threadId && item.threadId && getHeader("Message-ID")) checked.add(ref.threadId);
+    } catch (err) { continue; }
   }
   return null;
 };
@@ -1049,9 +1093,7 @@ backendServices.sendGmailMessage = function sendGmailMessage(subject, mail, send
   } catch (err) {
     console.error("Could not look up the Gmail conversation");
   }
-  const messageId = previous?.getHeader("Message-ID")?.trim();
-  const canThread = /^<[^<>\s]+>$/.test(messageId || "");
-  const threadId = canThread ? previous.getThread().getId() : "";
+  const {messageId, threadId} = previous || {};
   const encoded = value => "=?UTF-8?B?" + Utilities.base64Encode(value) + "?=";
   const boundary = "mail-" + Utilities.getUuid();
   const alternative = boundary + "-alt";
@@ -1067,7 +1109,7 @@ backendServices.sendGmailMessage = function sendGmailMessage(subject, mail, send
   if (mail.bcc.length) headers.push("Bcc: " + mail.bcc.join(", "));
   if (mail.replyTo.length) headers.push("Reply-To: " + mail.replyTo.join(", "));
   if (threadId) {
-    const references = String(previous.getHeader("References") || "").match(/<[^<>\s]+>/g) || [];
+    const references = String(previous.references || "").match(/<[^<>\s]+>/g) || [];
     headers.push("In-Reply-To: " + messageId, "References: " + [...references.slice(-6), messageId].join(" "));
   }
   const parts = [
@@ -1133,17 +1175,29 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
       ? "<" + name + attrs.replace(/(\bstyle\s*=\s*["'])/, "$1" + spacing) + ">"
       : "<" + name + attrs + ' style="' + spacing + '">';
   });
-  const hasGreeting = /^\s*(?:<[^>]+>\s*)*(?:Dear|Hello|Hi)\b/i.test(tightenedBody) || /^\s*<(?:!DOCTYPE|html)\b/i.test(tightenedBody);
-  let bodyWithGreeting = tightenedBody.replace(/^(\s*(?:<[^>]+>\s*)*)Hello(\s*[^,<]*,)/i, "$1Dear$2");
-  if (!hasGreeting) {
-    let resolvedRecipientName = "";
-    if (to.length === 1 && !mailMeta?.unverifiedContent) {
-      const lookedUp = backendServices.getUserNameByEmail(to[0]);
-      const cleanLookedUp = String(lookedUp || "").split("(")[0].trim();
-      if (cleanLookedUp && !cleanLookedUp.includes("@")) resolvedRecipientName = cleanLookedUp;
+  let recipientName = "";
+  if (to.length === 1) {
+    try {
+      const record = backendServices.getAllUserNameEmailPairs().find(row => extractCleanEmail(row[1]) === to[0]);
+      const name = String(record?.[0] || "").split("(")[0].trim();
+      if (name && !name.includes("@")) recipientName = name;
+    } catch (err) {
+      console.warn("Recipient name unavailable. Using a generic greeting.");
     }
-    const greetingLine = resolvedRecipientName ? `Dear ${escapeHtml(resolvedRecipientName)},` : "Dear,";
-    bodyWithGreeting = `<p style="margin:0 0 12px; font-weight:600;">${greetingLine}</p>${bodyWithGreeting}`;
+  }
+  const greeting = recipientName ? "Dear " + escapeHtml(recipientName) + "," : "Dear,";
+  const greetingParagraph = '<p style="margin:0 0 12px;font-weight:600;">' + greeting + '</p>';
+  const marker = "<!--APP_MAIL_GREETING-->Dear,";
+  const existing = /(<p\b[^>]*>\s*|^\s*)(?:Dear|Hello|Hi|Good morning)\b(?:\s*<(?:strong|b)>[^<]*<\/(?:strong|b)>|[^<\n]*?)?,(?=\s*(?:<\/p>|<br\s*\/?>|$))/i;
+  let bodyWithGreeting;
+  if (tightenedBody.includes(marker)) {
+    bodyWithGreeting = tightenedBody.replace(marker, () => greeting);
+  } else if (existing.test(tightenedBody)) {
+    bodyWithGreeting = tightenedBody.replace(existing, (_,prefix) => prefix + greeting);
+  } else if (/<body\b[^>]*>/i.test(tightenedBody)) {
+    bodyWithGreeting = tightenedBody.replace(/<body\b[^>]*>/i, tag => tag + greetingParagraph);
+  } else {
+    bodyWithGreeting = greetingParagraph + tightenedBody;
   }
   const wrappedBody = wrapModernEmailTemplate(cleanSubject, bodyWithGreeting)
     .replace(/href\s*=\s*(["\x27])mailto:[\s\S]*?\1/gi, "")
@@ -1163,7 +1217,7 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
   const htmlBody = masked.includes(securityMarker) ? masked.replace(securityMarker, () => securityDetails)
     : (!securityDetails ? masked : (/<\/body>/i.test(masked) ? masked.replace(/<\/body>/i, () => fallbackNotice + "</body>") : masked + fallbackNotice));
   const plainChange = changeNote ? "Your sign-in email changed from " + emailChange.previous + " to " + emailChange.next + ". Use the new address to sign in.\n\n" : "";
-  const plainBody = plainChange + (loginNote ? "Use " + loginEmail + " and your PIN to sign in.\n\n" : "") + MAIL_CONTACT_NOTE;
+  const plainBody = (recipientName ? "Dear " + recipientName + "," : "Dear,") + "\n\n" + plainChange + (loginNote ? "Use " + loginEmail + " and your PIN to sign in.\n\n" : "") + MAIL_CONTACT_NOTE;
   const senderName = getEmailSenderDisplayName(cleanSubject);
   const attachments = attachment ? (Array.isArray(attachment) ? attachment : [attachment]) : [];
 
@@ -1187,6 +1241,7 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
     if (typeof Gmail !== "undefined" && Gmail.Users?.Messages) {
       backendServices.sendGmailMessage(cleanSubject, mail, senderName, plainBody, htmlBody, attachments, previousMessages);
     } else {
+      console.warn("Advanced Gmail service is unavailable. MailApp cannot set conversation headers.");
       const options = { name: senderName, htmlBody };
       if (replyTo.length) options.replyTo = replyTo[0];
       if (cc.length) options.cc = cc.join(",");
@@ -8768,36 +8823,16 @@ function deleteFinanceSheet(sheetName, authToken) {
         colCount = rowCount > 0 ? displayValues[0].length : 0;
 
         if (rowCount > 0 && colCount > 0) {
-          let headerRowHtml = '<th style="padding: 6px 8px; background: #e2e8f0; border: 1px solid #cbd5e1; font-size: 11px; color: #475569; text-align: center; width: 36px;">#</th>';
-          for (let c = 0; c < colCount; c++) {
-            headerRowHtml += `<th style="padding: 6px 8px; background: #f1f5f9; border: 1px solid #cbd5e1; font-size: 11.5px; color: #334155; font-weight: 700; text-align: center;">${getColumnLetter(c + 1)}</th>`;
-          }
-
           let bodyRowsHtml = "";
-          const textFormulaLines = [];
-
           for (let r = 0; r < rowCount; r++) {
-            const rowNum = r + 1;
-            let rowCellsHtml = `<td style="padding: 6px 8px; background: #f8fafc; border: 1px solid #cbd5e1; font-size: 11px; color: #64748b; font-weight: 700; text-align: center;">${rowNum}</td>`;
             const rowParts = [];
-
             for (let c = 0; c < colCount; c++) {
-              const rawVal = displayValues[r][c];
-              const val = (rawVal !== null && rawVal !== undefined && rawVal !== "") ? String(rawVal) : "";
-              const cellCoord = `${getColumnLetter(c + 1)}${rowNum}`;
-              const cellContentHtml = val
-                ? `<span style="font-size: 11.5px; color: #0f172a;">${escapeHtml(val)}</span>`
-                : `<span style="color: #cbd5e1;">-</span>`;
-              if (val) rowParts.push(`${cellCoord}: ${val}`);
-
-              const bg = (r % 2 === 0) ? "#ffffff" : "#fcfcfd";
-              rowCellsHtml += `<td style="padding: 5px 8px; background: ${bg}; border: 1px solid #e2e8f0; vertical-align: top; word-break: break-word;">${cellContentHtml}</td>`;
+              const value = displayValues[r][c];
+              const cell = getColumnLetter(c + 1) + (r + 1);
+              rowParts.push("<b>" + cell + "</b> " + (value == null || value === "" ? "-" : escapeHtml(String(value))));
             }
-
-            bodyRowsHtml += `<tr>${rowCellsHtml}</tr>`;
-            if (rowParts.length > 0) {
-              textFormulaLines.push(`Row ${rowNum}: ` + rowParts.join(" | "));
-            }
+            const bg = r % 2 === 0 ? "#ffffff" : "#f1f5f9";
+            bodyRowsHtml += '<div style="padding:8px;background:' + bg + ';word-break:break-word">' + rowParts.join(" &nbsp; ") + '</div>';
           }
 
           tableHtml = `
@@ -8805,12 +8840,7 @@ function deleteFinanceSheet(sheetName, authToken) {
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
                 <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: #0f172a;">Complete Sheet Data</h3>
               </div>
-              <div style="overflow-x: auto; -webkit-overflow-scrolling: touch; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); max-width: 100%;">
-                <table style="width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; min-width: 500px;">
-                  <thead><tr>${headerRowHtml}</tr></thead>
-                  <tbody>${bodyRowsHtml}</tbody>
-                </table>
-              </div>
+              <div style="font-size:13px;border:1px solid #cbd5e1">${bodyRowsHtml}</div>
             </div>
           `;
         }
@@ -8869,7 +8899,7 @@ function deleteFinanceSheet(sheetName, authToken) {
           <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 18px; margin: 16px 0;">
             <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
               <tr>
-                <td style="padding: 5px 0; color: #64748b; font-weight: 600; width: 140px;">Deleted Sheet:</td>
+                <td style="padding: 5px 0; color: #64748b; font-weight: 600; width: 38%;">Deleted Sheet:</td>
                 <td style="padding: 5px 0; color: #0f172a; font-weight: 700;">${escapeHtml(cleanSheetName)}</td>
               </tr>
               <tr>
@@ -11557,8 +11587,8 @@ backendServices.notifyAppDetailChange = function notifyAppDetailChange(action, k
     '<p style="font-size: 14px; line-height: 1.6; color: #334155; margin: 0 0 16px 0;">' +
     'An application configuration setting in <strong>App Details</strong> has been <strong>' + actionBadge.toLowerCase() + '</strong> by <strong>' + escapeHtml(performedByDisplay) + '</strong>:' +
     '</p>' +
-    '<div style="width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; margin-bottom:12px;">' +
-    '<table style="border-collapse: collapse; width: 100%; font-size: 13px; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">' +
+    '<div style="width:100%; max-width:100%; margin-bottom:12px;">' +
+    '<table style="border-collapse: collapse; width: 100%; font-size: 13px; border-radius: 8px; table-layout:fixed; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">' +
     '<tr style="background: #f8fafc;">' +
     '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; font-weight: 700; color: #475569; width: 35%;">Configuration Key</td>' +
     '<td style="padding: 10px 14px; border: 1px solid #e2e8f0; font-weight: 800; color: #0f172a; font-size: 13.5px;">' + escapeHtml(key) + '</td>' +
