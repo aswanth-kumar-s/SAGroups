@@ -2331,6 +2331,53 @@ run("temporary editor helpers have been removed", () => {
     assert.equal(context.tempRepairIndumathiEmailLinks_, undefined);
 });
 
+run("Manager deactivation transfers only the affected team and queues one notice per member", () => {
+    for (const mode of ["manual","scheduled","closure"]) {
+        const {context:c,users}=makeServer();
+        const b=c.backendServices, old="leaving@example.test",a="manager@example.test",d="other@example.test";
+        const jobs=[],messages=[];
+        const older=new Date(Date.now()-45*86400000).toISOString();
+        users.push(["Leaving",old,"","Active","Manager","id","",older,older,a,"Finance"],
+            ["A",a,"","Active","Manager","","","","",d],
+            ["B",d,"","Active","Manager","","","","",a],
+            ["Member","m@example.test","","Active","User","","","","",old,"Finance"],
+            ["Inactive","i@example.test","","Inactive","User","","","","",old+", "+a,"Gold"],
+            ["Other","z@example.test","","Active","User","","","","",a],
+            ["Former","former@example.test","","Inactive","Manager","","","","",a]);
+        b.enqueueAsyncAppDetailNotification=job=>{jobs.push(job);return true;};
+        b.getUserManagers=email=>b.parseUserManagers(users.find(r=>r[1]===email)?.[9]).filter(v=>[a,d].includes(v));
+        if(mode==="scheduled") assert.match(b.processInactiveUsers(new Set([old])),/Actions taken: 1/);
+        if(mode==="manual") assert.match(c.updateUser(JSON.stringify({sessionToken:"admin",email:old,status:"Inactive"})),/^Success/);
+        if(mode==="closure"){
+            c.requireAuthSession=()=>({email:old,roleLower:"manager"});
+            c.backendServices.revokeAuthSession=()=>{};
+            assert.match(c.requestAccountClosure("session"),/^Success/);
+        }
+        assert.equal(users[1][3],"Inactive");
+        assert.equal(users[4][9],a+", "+d);
+        assert.equal(users[5][9],a+", "+d);
+        assert.equal(users[6][9],a);
+        b.removeManagerFromAllUsers(old,true);
+        const transfers=jobs.filter(job=>job.managerTransfer);
+        assert.equal(transfers.length,2);
+        c.GmailApp={search:()=>[]};
+        c.Gmail={Users:{Messages:{send:payload=>{
+            messages.push(Buffer.from(payload.raw,"base64").toString().split("\r\n\r\n")[0]);
+            return {id:String(messages.length)};
+        }}}};
+        transfers.forEach(job=>assert(b.processAccountUpdateNotice(job)));
+        assert.equal(messages.length,2);
+        assert(messages[0].includes("To: m@example.test\r\n"));
+        assert(messages[0].includes("Cc: "+a+", "+d));
+        assert(messages[1].includes("To: "+a+", "+d));
+        assert(!messages[1].includes("i@example.test"));
+        assert(messages.every(h=>h.includes("Reply-To: "+a+", "+d)));
+        users[4][9]=a;
+        assert(b.processAccountUpdateNotice(transfers[0]));
+        assert.equal(messages.length,2);
+    }
+});
+
 run("the inactivity scan ignores accounts already inactive and warns or deactivates eligible active accounts once", () => {
     const { context, users, emails } = makeServer();
     const daysAgo = days => new Date(Date.now() - days * 86400000).toISOString();
@@ -3091,6 +3138,29 @@ run("auction email uses the preceding month before the overview and subtracts in
     grid[2][9] = "";
     svc.estimatedChitAmount();
     assert.equal(templates[3].ownersData.Owner.organisers.alpha.chitsData[0].currChitAmount,"");
+    svc.findUserRowByIdentifier=()=>({row:["Inactive"],cols:{statusCol:0}});
+    svc.getUserManagers=()=>["other@example.test","manager@example.test"];
+    const delivered=[];
+    svc.sendMail=(subject,to)=>delivered.push(to);
+    svc.estimatedChitAmount();
+    assert.deepEqual(delivered,["manager@example.test,other@example.test"]);
+});
+
+run("Inactive reports combine identical manager audiences without mixing unrelated owners", () => {
+    const {context:c}=makeServer();
+    const b=c.backendServices, messages=[];
+    vm.runInContext("date.setMonth(2,10)",c);
+    const pairs=["One","Two","Three"].map(name=>[name,name.toLowerCase()+"@example.test"]);
+    b.getAllUserNameEmailPairs=()=>pairs;
+    b.readDecryptedFinTab=()=>({rows:pairs.map(([name,email])=>[name,name,email])});
+    b.buildVirtualPartyGrid=()=>({grid:[[],[],["March","",100,2,2,0,1,1,500,200,0]]});
+    b.findUserRowByIdentifier=()=>({row:["Inactive"],cols:{statusCol:0}});
+    const a="manager@example.test",d="other@example.test";
+    b.getUserManagers=address=>address.startsWith("three")?[a]:address.startsWith("two")?[d,a]:[a,d];
+    c.HtmlService={createTemplateFromFile:()=>{const page={evaluate:()=>({getContent:()=>page.ownerDataArr.map(x=>x.owner).join(",")})};return page;}};
+    b.sendMail=(subject,to,body,attachment,cc)=>messages.push([to,body,cc]);
+    b.prepareOwnerMonthlyReport(true);
+    assert.deepEqual(messages,[[a+","+d,"One,Two",null],[a,"Three",null]]);
 });
 
 run("collected interest adds signed receipts to chit amounts only on combined accounts", () => {
@@ -4289,8 +4359,17 @@ function buildMailFixture() {
     const handler=read("WebPageAndTriggerHandler.gs");
     const wrap=vm.runInNewContext(handler.match(/function wrapModernEmailTemplate\([\s\S]*?\n\}/)[0]+"\nwrapModernEmailTemplate",
         {getDynamicAppName:()=>"SA Groups",getDynamicAppVersion:()=>"Test"});
+    const source=read("TriggersAndSchedules.gs");
+    function report(variable, heading) {
+        const lines=source.split("\n").filter(line=>line.includes(variable+" +=") && line.includes("<tr") && line.includes("<small")===false);
+        const start=source.split("\n").find(line=>line.includes(heading) && line.includes("report-grid"));
+        const header=start.slice(start.indexOf("<table"),start.indexOf("<tbody>")+7);
+        const body=lines.filter(line=>line.includes("padding:6px 2px;")).map(line=>line.slice(line.indexOf("<tr"),line.lastIndexOf("</tr>")+5)).join("");
+        return wrap(heading,(header+body+"</tbody></table>").replace(/\$\{[^}]+\}/g,"12345678.99"));
+    }
     const samples=[render("OwnerMonthlyReportMail"),render("EstimatedChitAmountMail"),render("UserDataPurgeArchiveMail"),
-        wrap("Example","<table><tr><td>Details</td><td>"+long+"</td></tr></table>")];
+        wrap("Example","<table><tr><td>Details</td><td>"+long+"</td></tr></table>"),
+        report("htmlBody","overview of interest"),report("sectionHtml","Imaginary Scenarios")];
     return '<pre id="results"></pre><script>const samples='+JSON.stringify(samples)+`;
         const checks=[];
         for(const width of [320,360,390,768,1024]){
@@ -4313,7 +4392,11 @@ function buildMailFixture() {
                         return el.innerText.trim()===v && rect.width>0 && rect.right<=width+1;
                     }) && table.innerText.includes("Owner Total") &&
                     table.innerText.includes(width<=900?"Amt.":"Amount"));
-                checks.push([["Monthly","Estimate","Archive","Notification"][i]+" mail fits "+width+"px",fit&&centered&&fields]);
+                const grid=doc.querySelector(".report-grid");
+                const columns=i===1 ? table.tHead.rows[0].cells.length===5 :
+                    i===2 ? doc.querySelectorAll("table thead").length===5 :
+                    i>=4 ? grid.tBodies[0].rows.length===2 && grid.tHead.rows[0].cells.length===(i===4?5:8) : true;
+                checks.push([["Monthly","Estimate","Archive","Notification","Annual","Chit profit"][i]+" mail fits "+width+"px",fit&&centered&&fields&&columns]);
             });
         }
         document.getElementById("results").textContent=JSON.stringify(checks);
