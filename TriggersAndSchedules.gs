@@ -2109,22 +2109,39 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
 
     let countSent = 0;
     const birthday = backendServices.getVipBirthdaySettings();
-    let specialSent = false;
-    if (birthday.email && birthday.date === formatDateIST(today, "MM-dd") &&
-        (!filterEmail || filterEmail === birthday.email) && (!allowedEmails || allowedEmails.has(birthday.email)) &&
-        backendServices.getAllActiveUserEmails().includes(birthday.email)) {
-      const name = birthday.name || backendServices.getUserNameByEmail(birthday.email);
-      const subject = backendServices.getRequiredAppDetail("vipBirthdaySubject");
-      const message = backendServices.getRequiredAppDetail("vipBirthdayMessage");
-      const body = "<h2>" + escapeHtml(subject) + "</h2><p>Hello " + escapeHtml(name) + ",</p><p>" +
-        escapeHtml(message) + "</p>";
-      const managers = backendServices.getNotificationManagers(birthday.email).join(",");
-      specialSent = backendServices.sendMail(subject, birthday.email, body, null, managers, null, null, { replyToAccount: birthday.email });
-      if (specialSent) countSent++;
+    let vipStatus = "not configured";
+    const due = birthday.date === formatDateIST(today, "MM-dd");
+    const inScope = (!filterEmail || filterEmail === birthday.email) &&
+      (!allowedEmails || allowedEmails.has(birthday.email));
+    const vipDue = due && inScope;
+    let failure = "";
+    if (vipDue) {
+      try {
+        if (!backendServices.isValidMailbox(birthday.email)) failure = "Check vipBirthdayEmail.";
+        else if (!birthday.subject || !birthday.message) failure = "Check vipBirthdaySubject and vipBirthdayMessage.";
+        else {
+          const name = birthday.name || backendServices.getUserNameByEmail(birthday.email);
+          const body = "<h2>" + escapeHtml(birthday.subject) + "</h2><p>Hello " + escapeHtml(name) + ",</p><p>" +
+            escapeHtml(birthday.message) + "</p>";
+          const managers = backendServices.getNotificationManagers(birthday.email).join(",");
+          const sent = backendServices.sendMail(birthday.subject, birthday.email, body, null, managers, null, null,
+            { explicitRecipients: true, replyToAccount: birthday.email });
+          if (sent) countSent++;
+          else failure = "VIP send was not confirmed. Check Sent before retrying.";
+        }
+      } catch (err) {
+        failure = "VIP birthday processing failed. Check Sent before retrying.";
+      }
+      vipStatus = failure ? "failed" : "sent";
+    } else if (birthday.email || birthday.date) {
+      if (!inScope) vipStatus = "outside scope";
+      else if (!/^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(birthday.date)) {
+        vipStatus = "invalid date";
+        failure = "Check vipBirthdayDate. Expected MM-DD.";
+      } else vipStatus = "not due";
     }
 
     const values = backendServices.getAllUsersSheetData();
-    if (!values || values.length <= 1) return;
     const bdayCols = getUsersColumnIndices(values[0] || []);
 
     for (let i = 1; i < values.length; i++) {
@@ -2138,7 +2155,7 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
       if (status !== "Active" || !email || !rawDob) continue;
       if (filterEmail && email !== filterEmail) continue;
       if (allowedEmails && !allowedEmails.has(email.toLowerCase())) continue;
-      if (specialSent && email === birthday.email) continue;
+      if (vipDue && email === birthday.email) continue;
 
       let decDob = rawDob;
       if (typeof rawDob === "string") {
@@ -2240,8 +2257,8 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
           `;
         }
 
-        backendServices.sendMail(subject, email, bodyContent, null, backendServices.getNotificationManagers(email).join(","));
-        countSent++;
+        if (backendServices.sendMail(subject, email, bodyContent, null, backendServices.getNotificationManagers(email).join(","))) countSent++;
+        else if (!failure) failure = "Birthday send was not confirmed. Check Sent before retrying.";
         try {
           if (!globalThis.birthdayTasksByManager) globalThis.birthdayTasksByManager = new Map();
           const bMgrs = backendServices.getUserManagers(email);
@@ -2263,7 +2280,13 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
       });
       delete globalThis.birthdayTasksByManager;
     }
+    const result = { vip: vipStatus, sent: countSent };
+    console.info("Birthday greetings " + JSON.stringify(result));
+    if (failure) throw new Error(failure);
+    return result;
   } catch (err) {
+    console.error("Birthday greetings did not complete.");
+    throw err;
   }
 };
 

@@ -21,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (136 simulated checks and 298 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (138 simulated checks and 298 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -155,3 +155,9 @@ Scheduled monthly Finance and estimated chit reports group inactive owners by th
 When a manager becomes inactive through User Management, the inactivity scan or account closure, team members assigned to that manager transfer to all remaining active Managers. This grants those Managers the usual team access. Existing unrelated teams stay unchanged. With no replacement available, review the Users directory and assign an active Manager before relying on team access.
 
 Each changed assignment queues a User Account Update. The worker checks the current assignment before sending. Active members receive the message with their assigned managers copied. For inactive members the managers receive it directly. Gmail Reply-To includes the assigned active managers. The MailApp fallback supports one reply address. No historical reassignment runs on deployment.
+
+## VIP birthday delivery
+
+Keep one daily time-driven trigger for `sendDailyBirthdayGreetings` on the deployment containing the fix. The scheduled VIP greeting uses `vipBirthdayEmail` and `vipBirthdayDate` (MM-DD text, India time), plus `vipBirthdaySubject` and `vipBirthdayMessage`. The VIP mailbox can be inactive or absent from Users. The usual manager CC and Reply-To rules apply, including the fallback to all active managers. Ordinary birthday greetings still require an active user. Manual manager runs retain team restrictions.
+
+Review the birthday result in Executions. The VIP status and total accepted send count are logged without addresses. A failed send raises an error. Check Sent before retrying because separate executions can send again. A run on a later date does not backfill earlier birthdays. QA suite 7 exercises an inactive VIP using the captured outbox.

@@ -2388,6 +2388,57 @@ run("Manager deactivation transfers only the affected team and queues one notice
     }
 });
 
+run("December 30 VIP delivery does not depend on Users membership and never falls through to an ordinary greeting",()=>{
+    for(const status of ["Inactive","Absent","Active"]){
+        const {context:c,users,config,emails}=makeServer();
+        const addr="vip@example.test";
+        Object.assign(config,{vipBirthdayEmail:addr,vipBirthdayDate:"12-30",vipBirthdaySubject:"VIP wish",vipBirthdayMessage:"Test wish"});
+        let instant=Date.parse("2026-12-30T00:54:33+05:30");
+        c.Date=class extends Date{constructor(...args){super(...(args.length?args:[instant]))}};
+        c.Utilities.formatDate=(day,zone,pattern)=>{
+            assert.equal(zone,"Asia/Kolkata");
+            assert.equal(pattern,"MM-dd");
+            return new Date(+day+19800000).toISOString().slice(5,10);
+        };
+        if(status!=="Absent")users.push(["VIP",addr,"1990-12-"+new Date(instant).getDate(),status,"User"]);
+        users.push(["Unrelated","unrelated@example.test","","Inactive","User"]);
+        c.backendServices.getAllActiveUserEmails=()=>assert.fail("VIP is independent of directory membership");
+        const event={triggerUid:"clock",authMode:clockAuth};
+        assert.equal(c.backendServices.sendDailyBirthdayGreetings(true,"",new Set(["other@example.test"])).vip,"outside scope");
+        assert.equal(emails.length,0);
+        const result=c.sendDailyBirthdayGreetings(event);
+        assert.equal(result.vip,"sent");
+        assert.equal(result.sent,1);
+        assert.equal(emails.length,1);
+        assert.equal(emails[0][0],addr);
+        assert.equal(emails[0][1],"VIP wish");
+        assert.equal(emails[0][3].cc,"manager@example.test");
+        assert.equal(emails[0][3].replyTo,"manager@example.test");
+        assert(emails[0][3].htmlBody.includes("Test wish"));
+        if(status==="Inactive")assert.equal(c.backendServices.sendMail("Ordinary",addr,"test"),false);
+        instant+=86400000;
+        assert.equal(c.sendDailyBirthdayGreetings(event).vip,"not due");
+        assert.equal(emails.length,1);
+    }
+});
+
+run("VIP configuration and delivery failures surface without a second birthday attempt",()=>{
+    const {context:c,users,config,emails}=makeServer();
+    const addr="vip@example.test",event={triggerUid:"clock",authMode:clockAuth};
+    const today=new Date();
+    users.push(["VIP",addr,"", "Active","User"]);
+    users[1][2]=today.getFullYear()+"-"+(today.getMonth()+1)+"-"+today.getDate();
+    c.formatDateIST=()=> "12-30";
+    Object.assign(config,{vipBirthdayEmail:addr,vipBirthdayDate:"12-30",vipBirthdaySubject:"VIP"});
+    assert.throws(()=>c.sendDailyBirthdayGreetings(event),/vipBirthdayMessage/);
+    assert.equal(emails.length,0);
+    config.vipBirthdayMessage="test";
+    let attempts=0;
+    c.MailApp.sendEmail=()=>{attempts++;throw Error("Provider unavailable");};
+    assert.throws(()=>c.sendDailyBirthdayGreetings(event),/not confirmed/);
+    assert.equal(attempts,1);
+});
+
 run("the inactivity scan ignores accounts already inactive and warns or deactivates eligible active accounts once", () => {
     const { context, users, emails } = makeServer();
     const daysAgo = days => new Date(Date.now() - days * 86400000).toISOString();
