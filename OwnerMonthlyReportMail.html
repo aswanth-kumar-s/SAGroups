@@ -13,7 +13,6 @@
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
     <style>
       body, div, table, td, span, h3 { box-sizing: border-box; overflow-wrap: anywhere; word-break: break-word; }
-      .summary-grid { table-layout: fixed; }
       .report-table { margin: 12px 0 18px; font: 13px/1.35 Arial, sans-serif; font-variant-numeric: tabular-nums; }
       .report-table th, .report-table td { padding: 8px 3px; border: 1px solid #e2e8f0; text-align: center; overflow-wrap: anywhere; }
       .report-table th { background: #342447; color: white; border-color: #655078; }
@@ -69,35 +68,6 @@
         color: #92400e;
         font-weight: 700;
       }
-      .summary-box {
-        background: #f8fafc;
-        border: 1.5px solid #e2e8f0;
-        border-radius: 10px;
-        padding: 18px 22px;
-        margin: 22px 0;
-      }
-      .summary-grid {
-        display: table;
-        width: 100%;
-      }
-      .summary-row {
-        display: table-row;
-      }
-      .summary-cell-label {
-        display: table-cell;
-        padding: 5px 12px 5px 0;
-        font-size: 13px;
-        color: #64748b;
-        font-weight: 500;
-      }
-      .summary-cell-value {
-        display: table-cell;
-        padding: 5px 0;
-        font-size: 14px;
-        color: #1e293b;
-        font-weight: 700;
-        text-align: right;
-      }
       .email-footer {
         background-color: #f8fafc;
         padding: 18px 28px;
@@ -135,13 +105,6 @@
 
       }
       @media only screen and (max-width: 640px) {
-        .summary-box {
-          padding: 14px !important;
-        }
-        .summary-cell-label,
-        .summary-cell-value {
-          font-size: 13.5px !important;
-        }
         .email-body p {
           font-size: 14.5px !important;
           line-height: 1.55 !important;
@@ -257,45 +220,47 @@
             <? }); ?>
           </div>
 
-          <div class="summary-box">
-            <div style="font-size: 14px; font-weight: 700; color: #1e1b4b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 6px;">
-              Overall Month Summary (<?= monthName ?>)
-            </div>
-            <div class="summary-grid">
-              <div class="summary-row">
-                <span class="summary-cell-label">Total Principal:</span>
-                <span class="summary-cell-value"><?= totalPrinciple.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
-              </div>
-              <div class="summary-row">
-                <span class="summary-cell-label">Total Actual Interest Amount:</span>
-                <span class="summary-cell-value"><?= totalActualInterestAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
-              </div>
-              <div class="summary-row">
-                <span class="summary-cell-label">Total Previous Month Balance:</span>
-                <span class="summary-cell-value"><?= totalPreviousMonthBalance.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
-              </div>
-              <div class="summary-row">
-                <span class="summary-cell-label">Total Interest Amount Received:</span>
-                <span class="summary-cell-value"><?= totalInterestAmountReceived.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
-              </div>
-              <div class="summary-row">
-                <span class="summary-cell-label">Total Chit Value / Type:</span>
-                <span class="summary-cell-value"><?= totalChitType.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
-              </div>
-              <div class="summary-row">
-                <span class="summary-cell-label">Total Chit Amount:</span>
-                <span class="summary-cell-value"><?= totalChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
-              </div>
-              <div class="summary-row">
-                <span class="summary-cell-label">Total Current Balance:</span>
-                <span class="summary-cell-value"><?= totalInterestCurrentBalance.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
-              </div>
-              <div class="summary-row" style="border-top: 1.5px dashed #cbd5e1;">
-                <span class="summary-cell-label" style="font-weight: 700; color: #1e1b4b; padding-top: 8px;">Total amount paid for chit from our pocket:</span>
-                <span class="summary-cell-value" style="font-size: 15px; color: #4338ca; padding-top: 8px;"><?= totalChitAmountPaid.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></span>
-              </div>
-            </div>
-          </div>
+          <table class="summary-grid" width="100%" cellpadding="0" cellspacing="0" style="width:100%;table-layout:fixed;border-collapse:collapse;margin:22px 0;word-break:break-word">
+            <thead>
+              <tr>
+                <th colspan="2" align="center" bgcolor="#342447" style="text-align:center;color:#ffffff;padding:10px 4px;font-size:14px;">Overall Month Summary (<?= monthName ?>)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr bgcolor="#f8fafc">
+                <th scope="row" align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:13px;font-weight:500;color:#475569;">Total Principal:</th>
+                <td align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:14px;font-weight:700;color:#1e293b;"><?= totalPrinciple.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+              </tr>
+              <tr bgcolor="#ffffff">
+                <th scope="row" align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:13px;font-weight:500;color:#475569;">Total Actual Interest Amount:</th>
+                <td align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:14px;font-weight:700;color:#1e293b;"><?= totalActualInterestAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+              </tr>
+              <tr bgcolor="#f8fafc">
+                <th scope="row" align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:13px;font-weight:500;color:#475569;">Total Previous Month Balance:</th>
+                <td align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:14px;font-weight:700;color:#1e293b;"><?= totalPreviousMonthBalance.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+              </tr>
+              <tr bgcolor="#ffffff">
+                <th scope="row" align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:13px;font-weight:500;color:#475569;">Total Interest Amount Received:</th>
+                <td align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:14px;font-weight:700;color:#1e293b;"><?= totalInterestAmountReceived.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+              </tr>
+              <tr bgcolor="#f8fafc">
+                <th scope="row" align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:13px;font-weight:500;color:#475569;">Total Chit Value / Type:</th>
+                <td align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:14px;font-weight:700;color:#1e293b;"><?= totalChitType.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+              </tr>
+              <tr bgcolor="#ffffff">
+                <th scope="row" align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:13px;font-weight:500;color:#475569;">Total Chit Amount:</th>
+                <td align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:14px;font-weight:700;color:#1e293b;"><?= totalChitAmount.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+              </tr>
+              <tr bgcolor="#f8fafc">
+                <th scope="row" align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:13px;font-weight:500;color:#475569;">Total Current Balance:</th>
+                <td align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:14px;font-weight:700;color:#1e293b;"><?= totalInterestCurrentBalance.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+              </tr>
+              <tr bgcolor="#f5f3ff">
+                <th scope="row" align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:13px;font-weight:700;color:#475569;">Total amount paid for chit from our pocket:</th>
+                <td align="center" style="text-align:center;padding:8px 4px;border:1px solid #e2e8f0;font-size:14px;font-weight:700;color:#4338ca;"><?= totalChitAmountPaid.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+              </tr>
+            </tbody>
+          </table>
 
           <p style="margin-bottom: 0; font-size: 14px; color: #64748b; line-height: 1.5;">
             <strong>Thanks,<br>Team <?= appName ?></strong>

@@ -4384,7 +4384,11 @@ function buildMailFixture() {
                 const heading=doc.querySelector("h3");
                 const centered=i>=2 || (heading.textContent.trim()==="SAMPLE" && frame.contentWindow.getComputedStyle(heading).textAlign==="center");
                 const table=doc.querySelector(".report-table");
-                const fields=i!==0 || (doc.querySelectorAll(".report-table").length===1 &&
+                const summary=doc.querySelector("table.summary-grid");
+                const fields=i!==0 || (summary && summary.tBodies[0].rows.length===8 &&
+                    Math.abs(summary.getBoundingClientRect().width-table.getBoundingClientRect().width)<=1 &&
+                    [...summary.querySelectorAll("th,td")].every(cell=>frame.contentWindow.getComputedStyle(cell).textAlign==="center") &&
+                    doc.querySelectorAll(".report-table").length===1 &&
                     table.tHead.rows[0].cells.length===11 && table.tBodies[0].rows[0].cells.length===11 &&
                     ["12","500000","4321","-20"].every((v,j)=>{
                         const el=table.tBodies[0].rows[0].cells[7+j];
