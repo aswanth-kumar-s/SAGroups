@@ -31,10 +31,10 @@
       .email-wrapper {
         width: 100%;
         background-color: #f1f5f9;
-        padding: 24px 8px;
+        padding: 24px 0;
       }
       .email-card {
-        max-width: 1180px;
+        max-width: 100%;
         width: 100%;
         margin: 0 auto;
         background-color: #ffffff;
@@ -50,7 +50,7 @@
         color: #ffffff;
       }
       .email-body {
-        padding: 26px 28px;
+        padding: 26px 8px;
       }
 
       .badge-due {
@@ -92,7 +92,7 @@
       }
       @media only screen and (min-width: 481px) and (max-width: 640px) {
         .email-wrapper {
-          padding: 8px 4px !important;
+          padding: 8px 0 !important;
         }
         .email-card {
           border-radius: 8px !important;
@@ -100,7 +100,7 @@
         .email-header,
         .email-body,
         .email-footer {
-          padding: 14px 10px !important;
+          padding: 14px 4px !important;
         }
 
       }
@@ -186,29 +186,29 @@
                     <? }); ?>
 
                     <tr class="total-row">
-                      <td colspan="2" style="text-align: left;">Owner Total</td>
-                      <td><?= ownerData.monthData.totalPrinciple.toLocaleString('en-IN') ?></td>
-                      <td></td>
-                      <td><?= ownerData.monthData.totalActualInterestAmount.toLocaleString('en-IN') ?></td>
-                      <td><?= ownerData.monthData.totalPreviousMonthBalance.toLocaleString('en-IN') ?></td>
-                      <td><?= ownerData.monthData.totalInterestAmountReceived.toLocaleString('en-IN') ?></td>
-                      <td></td>
-                      <td class="td-chit"><?= ownerData.monthData.totalChitType.toLocaleString('en-IN') ?></td>
-                      <td class="td-chit"><?= ownerData.monthData.totalChitAmount.toLocaleString('en-IN') ?></td>
+                      <td align="center" colspan="2" style="text-align: center;">Owner Total</td>
+                      <td align="center"><?= ownerData.monthData.totalPrinciple.toLocaleString('en-IN') ?></td>
+                      <td align="center"></td>
+                      <td align="center"><?= ownerData.monthData.totalActualInterestAmount.toLocaleString('en-IN') ?></td>
+                      <td align="center"><?= ownerData.monthData.totalPreviousMonthBalance.toLocaleString('en-IN') ?></td>
+                      <td align="center"><?= ownerData.monthData.totalInterestAmountReceived.toLocaleString('en-IN') ?></td>
+                      <td align="center"></td>
+                      <td align="center" class="td-chit"><?= ownerData.monthData.totalChitType.toLocaleString('en-IN') ?></td>
+                      <td align="center" class="td-chit"><?= ownerData.monthData.totalChitAmount.toLocaleString('en-IN') ?></td>
                       <? if(ownerData.monthData.totalInterestCurrentBalance === "" || ownerData.monthData.totalInterestCurrentBalance === undefined) { ?>
-                        <td></td>
+                        <td align="center"></td>
                       <? } else if(ownerData.monthData.totalInterestCurrentBalance > 0) { ?>
-                        <td class="badge-due"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                        <td align="center" class="badge-due"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
                       <? } else if(ownerData.monthData.totalInterestCurrentBalance == 0) { ?>
-                        <td class="badge-cleared"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                        <td align="center" class="badge-cleared"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
                       <? } else { ?>
-                        <td class="badge-advance"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
+                        <td align="center" class="badge-advance"><?= ownerData.monthData.totalInterestCurrentBalance.toLocaleString('en-IN') ?></td>
                       <? } ?>
                     </tr>
 
                     <tr class="pocket-row">
-                      <td colspan="6" style="text-align: left; padding-left: 10px;">Amount paid for chit from our pocket:</td>
-                      <td colspan="5" style="text-align: right; padding-right: 12px; font-weight: 700;">
+                      <td align="center" colspan="6" style="text-align: center;">Amount paid for chit from our pocket:</td>
+                      <td align="center" colspan="5" style="text-align: center; font-weight: 700;">
                         <?= Number(ownerData.monthData.totalChitAmountPaid).toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?>
                       </td>
                     </tr>

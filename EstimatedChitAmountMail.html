@@ -31,10 +31,10 @@
       .email-wrapper {
         width: 100%;
         background-color: #f1f5f9;
-        padding: 24px 8px;
+        padding: 24px 0;
       }
       .email-card {
-        max-width: 720px;
+        max-width: 100%;
         width: 100%;
         margin: 0 auto;
         background-color: #ffffff;
@@ -50,7 +50,7 @@
         color: #ffffff;
       }
       .email-body {
-        padding: 26px 28px;
+        padding: 26px 8px;
       }
 
       .badge-due {
@@ -96,7 +96,7 @@
       }
       @media only screen and (max-width: 640px) {
         .email-wrapper {
-          padding: 8px 4px !important;
+          padding: 8px 0 !important;
         }
         .email-card {
           border-radius: 8px !important;
@@ -104,7 +104,7 @@
         .email-header,
         .email-body,
         .email-footer {
-          padding: 14px 10px !important;
+          padding: 14px 4px !important;
         }
 
         .owner-card {
@@ -159,7 +159,7 @@
             <? for(let organiser in ownerData.organisers) {
                 const orgData = ownerData.organisers[organiser];
             ?>
-              <h4 style="margin: 14px 0 6px; font-size: 14px; font-weight: 600; color: #4338ca;">
+              <h4 style="text-align:center; margin: 14px 0 6px; font-size: 14px; font-weight: 600; color: #4338ca;">
                 Organiser: <?= organiser.charAt(0).toUpperCase() + organiser.slice(1) ?>
               </h4>
 
@@ -185,23 +185,23 @@
                   <? }); ?>
 
                   <tr class="total-row">
-                    <td>Sub Total</td>
-                    <td><?= orgData.lastChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                    <td><?= orgData.currChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
-                    <td><?= orgData.interestAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                    <td align="center">Sub Total</td>
+                    <td align="center"><?= orgData.lastChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                    <td align="center"><?= orgData.currChitAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                    <td align="center"><?= orgData.interestAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
                     <? if (orgData.payableAmountTotal < 0) { ?>
-                      <td class="badge-advance"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                      <td align="center" class="badge-advance"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
                     <? } else if (orgData.payableAmountTotal > 0) { ?>
-                      <td class="badge-due"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                      <td align="center" class="badge-due"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
                     <? } else { ?>
-                      <td class="badge-cleared"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
+                      <td align="center" class="badge-cleared"><?= orgData.payableAmountTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?></td>
                     <? } ?>
                   </tr>
                 </tbody>
               </table>
             <? } ?>
 
-            <div class="owner-card" style="text-align:center;">
+            <div class="owner-card" align="center" style="text-align:center;box-sizing:border-box;width:100%;">
               <span style="color: #64748b;"><?= owner ?>'s Expected Total Payable:</span>
               <span style="color: #1e1b4b; font-size: 15px; font-weight: 700; margin-left: 6px;">
                 <?= ownerData.total.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?>
@@ -209,7 +209,7 @@
             </div>
           <? } ?>
 
-          <div class="grand-total-card">
+          <div class="grand-total-card" align="center" style="text-align:center;box-sizing:border-box;width:100%;">
             <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.5px; color: #4338ca; margin-bottom: 4px;">Expected Grand Total Payable</div>
             <div style="font-size: 24px; font-weight: 800; color: #1e1b4b; letter-spacing: -0.02em;">
               <?= ownersData.grandTotal.toLocaleString('en-IN', {style: 'currency', currency: 'INR'}) ?>

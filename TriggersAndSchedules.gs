@@ -756,7 +756,7 @@ backendServices.enforceMonthlyBillPayments = function enforceMonthlyBillPayments
       if (!email || !backendServices.isActiveAccount(row[cols.statusCol]) || !bill.cents || isTruthyUserFlag(row[cols.internalEmployeeCol]) || (allowedEmails && !allowedEmails.has(email))) return;
       sheet.getRange(index + 2, cols.statusCol + 1).setValue(backendServices.encryptValue("Pending Bill Payment"));
       const cc = backendServices.getNotificationManagers(email).join(",");
-      const body = "<p>Your outstanding balance is <strong>₹" + (bill.cents / 100).toFixed(2) + "</strong>. Your sign-in is paused until payment is recorded.</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
+      const body = "<p align=\"center\" style=\"text-align:center;width:100%;\">Your outstanding balance is <strong>₹" + (bill.cents / 100).toFixed(2) + "</strong>. Your sign-in is paused until payment is recorded.</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
       backendServices.sendMailAsync("Payment Overdue", email, body, cc, false, null, { explicitRecipients: true, replyToAccount: email });
       blocked++;
     });
@@ -1793,7 +1793,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
     totalChitAmount = 0,
     totalCurrentBalance = 0;
 
-    let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${year}.<br><br><div style="width:100%; max-width:100%; margin:8px 0;"><table border='1' class='report-grid' style='table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; font-size: 12.5px;'><thead><tr><th style='font-weight: bold; padding:6px 2px;'>Name</th><th style='font-weight: bold; padding:6px 2px;'>Total Actual Interest Amount</th><th style='font-weight: bold; padding:6px 2px;'>Total Interest Amount</th><th style='font-weight: bold; padding:6px 2px;'>Total Chit Amount</th><th style='font-weight: bold; padding:6px 2px;'>Balance</th></tr></thead><tbody>`;
+    let htmlBody = `Dear,<br><br>Please find the overview of interest amount & chit amount for the year of ${year}.<br><br><div style="width:100%; max-width:100%; margin:8px 0;"><table border='1' class='report-grid' width='100%' style='table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; font-size: 12.5px;'><thead><tr><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Name</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Actual Interest Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Interest Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Chit Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Balance</th></tr></thead><tbody>`;
 
     partiesRows
     .filter((p) => !backendServices.isClosedFinanceParty(p))
@@ -1805,7 +1805,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
       const chitAmount = Number(totalRow[9]) || 0;
       const currentBalance = Number(totalRow[10]) || 0;
 
-      htmlBody += `<tr><td style='padding:6px 2px;'>${escapeHtml(p[1])}</td><td style='padding:6px 2px;'>${actualInterestAmount}</td><td style='padding:6px 2px;'>${amountReceived}</td><td style='padding:6px 2px;'>${chitAmount}</td><td style='padding:6px 2px;'>${currentBalance}</td></tr>`;
+      htmlBody += `<tr><td align='center' style='text-align:center;padding:6px 2px;'>${escapeHtml(p[1])}</td><td align='center' style='text-align:center;padding:6px 2px;'>${actualInterestAmount}</td><td align='center' style='text-align:center;padding:6px 2px;'>${amountReceived}</td><td align='center' style='text-align:center;padding:6px 2px;'>${chitAmount}</td><td align='center' style='text-align:center;padding:6px 2px;'>${currentBalance}</td></tr>`;
 
       totalActualInterestAmount += actualInterestAmount;
       totalAmountReceived += amountReceived;
@@ -1813,7 +1813,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
       totalCurrentBalance += currentBalance;
     });
 
-    htmlBody += `<tr><th style='font-weight: bold; padding:6px 2px;'>Total</th><th style='font-weight: bold; padding:6px 2px;'>${totalActualInterestAmount}</th><th style='font-weight: bold; padding:6px 2px;'>${totalAmountReceived}</th><th style='font-weight: bold; padding:6px 2px;'>${totalChitAmount}</th><th style='font-weight: bold; padding:6px 2px;'>${totalCurrentBalance}</th></tr></tbody></table></div><br><b>${year} Backup Sheet Url:</b> ${backup.getUrl()}`;
+    htmlBody += `<tr><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>${totalActualInterestAmount}</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>${totalAmountReceived}</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>${totalChitAmount}</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>${totalCurrentBalance}</th></tr></tbody></table></div><br><b>${year} Backup Sheet Url:</b> ${backup.getUrl()}`;
     htmlBody += `<br><br><b><center>✨ Advance Happy New Year ${year + 1}!!! ✨</center></b><br><br><span>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</span>`;
 
     const attachment = Utilities.newBlob(b.redactEmailAddresses(htmlBody,true),"text/html","Yearly Report.html")
@@ -2059,14 +2059,14 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
       const ownerNameRow = usersData.find((row) => row[1] === ownerEmail);
       const ownerName = ownerNameRow ? ownerNameRow[0] : ownerEmail;
 
-      let sectionHtml = `<b><i><u>${chitName}</u></i></b><br><br><div align="center" style="text-align:center"><b>Owner:</b> ${ownerName}</div><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b><br><div style='width:100%; max-width:100%; margin:8px 0;'><table class='report-grid' style='table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:left;'><tr><th style='padding:6px 2px; border:1px solid #334155;'>Chit Term</th><th style='padding:6px 2px; border:1px solid #334155;'>Paid Amount</th><th style='padding:6px 2px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th style='padding:6px 2px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th style='padding:6px 2px; border:1px solid #334155;'>0.8% Interest</th><th style='padding:6px 2px; border:1px solid #334155;'>0.9% Interest</th><th style='padding:6px 2px; border:1px solid #334155;'>1% Interest</th><th style='padding:6px 2px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
+      let sectionHtml = `<div align="center" style="width:100%;text-align:center;"><b><i><u>${chitName}</u></i></b><br><br><div align="center" style="text-align:center"><b>Owner:</b> ${ownerName}</div><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b></div><div style='width:100%; max-width:100%; margin:8px 0;'><table class='report-grid' width='100%' style='table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:center;'><tr><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Chit Term</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Paid Amount</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.8% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.9% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
 
       for (let i = 0; i < paidChitAmt.length; i++) {
         const bgColor = i % 2 === 0 ? "#ffffff" : "#f8fafc";
-        sectionHtml += `<tr style='background-color:${bgColor}; color:#1e293b;'><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${i + 1}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${paidChitAmt[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${result.simpleInterestArray[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${result.compoundInterestArray[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_008Per[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_009Per[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_100Per[i]}</td><td style='padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_125Per[i]}</td></tr>`;
+        sectionHtml += `<tr style='background-color:${bgColor}; color:#1e293b;'><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #e2e8f0;'>${i + 1}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #e2e8f0;'>${paidChitAmt[i]}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #e2e8f0;'>${result.simpleInterestArray[i]}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #e2e8f0;'>${result.compoundInterestArray[i]}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_008Per[i]}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_009Per[i]}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_100Per[i]}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #e2e8f0;'>${interestForChitAmt_125Per[i]}</td></tr>`;
       }
 
-      sectionHtml += `<tr style='background-color:#f1f5f9; color:#0f172a; font-weight:bold;'><td style='padding:6px 2px; border:1px solid #cbd5e1;'>Total</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${totalPaidAmt}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td style='padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
+      sectionHtml += `<tr style='background-color:#f1f5f9; color:#0f172a; font-weight:bold;'><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>Total</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${totalPaidAmt}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
       const recip = backendServices.resolveProfitMailRecipients(ownerEmail);
       const bucketKey = JSON.stringify([recip.to,recip.cc || ""]);
       if (!buckets.has(bucketKey)) buckets.set(bucketKey,{...recip,consentTarget:ownerEmail,html:"",rows:[]});
@@ -2423,8 +2423,8 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
       const gramLabel = gramNum === "1000" ? "1000g (1 kg)" : (String(gram).endsWith("g") ? gram : `${gram}g`);
 
       return `<tr>
-      <td style="padding:9px 14px; border:1px solid #e2e8f0; font-weight:bold; text-align:left;">${escapeHtml(gramLabel)}</td>
-      <td style="padding:9px 14px; border:1px solid #e2e8f0; text-align:right; font-weight:600;">
+      <td style="padding:9px 14px; border:1px solid #e2e8f0; font-weight:bold; text-align:center;">${escapeHtml(gramLabel)}</td>
+      <td style="padding:9px 14px; border:1px solid #e2e8f0; text-align:center; font-weight:600;">
         <span style="color:#0f172a; font-weight:bold; margin-right:6px;">${escapeHtml(today)}</span>
         <span style="color:${chgColor}; font-size:11.5px; font-weight:bold; background:${chgBg}; padding:2px 6px; border-radius:4px; white-space:normal;">
           (${escapeHtml(chg)} ${arrow})
@@ -2436,14 +2436,14 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
   if (!silverRowsHtml) silverRowsHtml = '<tr><td colspan="2" style="padding:10px;">Live silver rates are unavailable.</td></tr>';
 
   const body = `
-      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 520px; color:#1e293b;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; width:100%; color:#1e293b;">
           <!-- Gold Rates Section -->
-          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px;">
+          <div style="text-align:center; margin-bottom:10px;">
               <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Gold Rates - ${todayStr}</h2>
           </div>
-          <table style="border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 24px;">
+          <table class="summary-table" width="100%" style="text-align:center;border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 24px;">
               <tr style="background:#f1f5f9;">
-                  <th style="padding:10px; border:1px solid #e2e8f0; text-align:left;">Gold Purity</th>
+                  <th style="padding:10px; border:1px solid #e2e8f0; text-align:center;">Gold Purity</th>
                   <th style="padding:10px; border:1px solid #e2e8f0; text-align:center;">1 Gram</th>
                   <th style="padding:10px; border:1px solid #e2e8f0; text-align:center;">1 Sovereign (8g)</th>
               </tr>
@@ -2460,13 +2460,13 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
           </table>
 
           <!-- Silver Rates Section -->
-          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px;">
+          <div style="text-align:center; margin-bottom:10px;">
               <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Silver Rates - ${todayStr}</h2>
           </div>
-          <table style="border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 12px;">
+          <table class="summary-table" width="100%" style="text-align:center;border-collapse: collapse; width: 100%; font-size:13px; margin-bottom: 12px;">
               <tr style="background:#f1f5f9;">
-                  <th style="padding:10px 14px; border:1px solid #e2e8f0; text-align:left; width:40%;">Gram</th>
-                  <th style="padding:10px 14px; border:1px solid #e2e8f0; text-align:right; width:60%;">Today Price</th>
+                  <th style="padding:10px 14px; border:1px solid #e2e8f0; text-align:center; width:40%;">Gram</th>
+                  <th style="padding:10px 14px; border:1px solid #e2e8f0; text-align:center; width:60%;">Today Price</th>
               </tr>
               ${silverRowsHtml}
           </table>
@@ -2639,23 +2639,23 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
 
     qualifyingIpos.forEach(ipo => {
       ipoCardsHtml += `
-        <div style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.04);">
-          <div style="display: flex; flex-wrap:wrap; justify-content: space-between; align-items: center; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+        <div style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 18px 4px; margin-bottom: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.04);">
+          <div style="display: flex; flex-wrap:wrap; justify-content: center; text-align:center; align-items: center; border-bottom: 1px solid #f1f5f9; padding-bottom: 10px; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
             <div style="font-size: 16px; font-weight: 800; color: #0f172a;">${escapeHtml(ipo.company)}</div>
             <div style="display: inline-block; background: #ecfdf5; border: 1px solid #a7f3d0; color: #059669; font-size: 12px; font-weight: 800; padding: 3px 10px; border-radius: 14px;">
               Subscription: ${escapeHtml(ipo.sub)}
             </div>
           </div>
-          <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="font-size: 13px; line-height: 1.5;">
+          <table class="summary-table" role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="font-size: 13px; line-height: 1.5;">
             <tr>
-              <td style="padding: 5px 0; color: #64748b; width: 34%;"><strong>Price (&#8377;):</strong> <span style="color: #1e293b;">${escapeHtml(ipo.price)}</span></td>
-              <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>IPO Size:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.ipoSize)}</span></td>
-              <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>Lot:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.lot)}</span></td>
+              <td align="center" style="text-align:center;padding: 5px 0; color: #64748b; width: 34%;"><strong>Price (&#8377;):</strong> <span style="color: #1e293b;">${escapeHtml(ipo.price)}</span></td>
+              <td align="center" style="text-align:center;padding: 5px 6px 5px 0; color: #64748b;"><strong>IPO Size:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.ipoSize)}</span></td>
+              <td align="center" style="text-align:center;padding: 5px 6px 5px 0; color: #64748b;"><strong>Lot:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.lot)}</span></td>
             </tr>
             <tr>
-              <td style="padding: 5px 0; color: #64748b;"><strong>BOA Dt:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.boaDate)}</span></td>
-              <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>Open:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.openDate)}</span></td>
-              <td style="padding: 5px 6px 5px 0; color: #64748b;"><strong>Close:</strong> <span style="color: #dc2626; font-weight: 700;">${escapeHtml(ipo.closeDate)}</span></td>
+              <td align="center" style="text-align:center;padding: 5px 0; color: #64748b;"><strong>BOA Dt:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.boaDate)}</span></td>
+              <td align="center" style="text-align:center;padding: 5px 6px 5px 0; color: #64748b;"><strong>Open:</strong> <span style="color: #1e293b;">${escapeHtml(ipo.openDate)}</span></td>
+              <td align="center" style="text-align:center;padding: 5px 6px 5px 0; color: #64748b;"><strong>Close:</strong> <span style="color: #dc2626; font-weight: 700;">${escapeHtml(ipo.closeDate)}</span></td>
             </tr>
           </table>
         </div>
@@ -2777,21 +2777,21 @@ backendServices.sendDailyTaskReminders = function sendDailyTaskReminders(allowed
 
       const emailSubject = "Daily Plan My Day Briefing";
       const emailBody = `
-        <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 650px; margin: 0 auto; color: #334155; line-height: 1.5;">
+        <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; width:100%; margin: 0 auto; color: #334155; line-height: 1.5;">
           <div style="background: linear-gradient(135deg, #312e81 0%, #603884 50%, #7953a5 100%); padding: 24px; border-radius: 8px 8px 0 0; color: #ffffff; text-align: center;">
             <h2 style="margin: 0; font-size: 20px; font-weight: 700;">Daily Plan My Day Briefing</h2>
             <p style="margin: 6px 0 0; font-size: 13px; opacity: 0.9;">${escapeHtml(getDynamicAppTitle())}</p>
           </div>
-          <div style="padding: 24px; background: #ffffff; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 8px 8px;">
+          <div style="padding: 16px 4px; background: #ffffff; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 8px 8px;">
             <p style="font-size: 14px; margin-top: 0;">Good morning,</p>
-            <p style="font-size: 14px;">Here is your summary of active tasks pending in the system as of today (<b>${todayStr}</b>):</p>
+            <p style="font-size: 14px;text-align:center;">Here is your summary of active tasks pending in the system as of today (<b>${todayStr}</b>):</p>
             <div style="width: 100%; max-width: 100%; margin: 16px 0;">
-            <table style="width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid #e2e8f0;">
+            <table class="summary-table" width="100%" style="text-align:center;width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid #e2e8f0;">
               <thead>
-                <tr style="background: #f8fafc; text-align: left; border-bottom: 2px solid #e2e8f0;">
+                <tr style="background: #f8fafc; text-align: center; border-bottom: 2px solid #e2e8f0;">
                   <th style="padding: 10px 12px; width: 26%;">Priority</th>
                   <th style="padding: 10px 12px;">Task Description</th>
-                  <th style="padding: 10px 12px; width: 31%; text-align: left;">Due Date</th>
+                  <th style="padding: 10px 12px; width: 31%; text-align: center;">Due Date</th>
                 </tr>
               </thead>
               <tbody>
@@ -2877,7 +2877,7 @@ backendServices.sendMonthlyBills = function sendMonthlyBills(bypassDateCheck = f
       const internal = isTruthyUserFlag(row[cols.internalEmployeeCol]);
       const text = internal ? "You are listed as an internal employee. No payment action is needed." :
         "Please settle the outstanding balance by day " + getDynamicIntConfig("billingEnforcementDay") + " of next month.";
-      const body = "<p>Hello " + name + ",</p><p>Your outstanding balance at the end of " + escapeHtml(formatDateIST(now, "MMMM yyyy")) + " is <strong>₹" + (bill.cents / 100).toFixed(2) + "</strong>.</p><p>" + text + "</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
+      const body = "<p>Hello " + name + ",</p><p align=\"center\" style=\"text-align:center;width:100%;\">Your outstanding balance at the end of " + escapeHtml(formatDateIST(now, "MMMM yyyy")) + " is <strong>₹" + (bill.cents / 100).toFixed(2) + "</strong>.</p><p>" + text + "</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
       if (!backendServices.sendMailAsync("Monthly Bill", email, body, backendServices.getNotificationManagers(email).join(","), false, null, { replyToAccount: email })) return;
       sheet.getRange(index + 2, cols.billPaidCol + 1).setValue(backendServices.encodeBillAmount({ ...bill, invoiceMonth: month }));
       sent++;
@@ -3195,7 +3195,7 @@ backendServices.checkMaxSafeUsers = function checkMaxSafeUsers() {
     const mgrTarget = allMgrs.join(",");
     const body = `
       <p>The total number of users in <strong>${escapeHtml(getDynamicAppTitle())}</strong> has exceeded the configured <code>maxSafeUsers</code> threshold.</p>
-      <ul>
+      <ul style="list-style:none;padding:0;text-align:center;width:100%;">
         <li><strong>Current Users:</strong> ${userCount}</li>
         <li><strong>Max Safe Users:</strong> ${maxSafe}</li>
       </ul>
@@ -3300,10 +3300,10 @@ backendServices.sendNonAuctionUpdateEmails = function sendNonAuctionUpdateEmails
     const ccEmail = isActive ? mgrRecipients.join(",") : null;
     if (!toEmail) return;
 
-    const bodyHtml = `<div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b;">
+    const bodyHtml = `<div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; width:100%; color: #1e293b;">
       <p>Hello ${escapeHtml(isActive ? ownerName : "Manager")},</p>
       <p>The Non-Auction Chit <strong>${escapeHtml(task.organiser || "")}</strong> has been updated by <strong>${escapeHtml(actorName)}</strong> for sheet(s): <strong>${escapeHtml([...sheetSet].join(", "))}</strong>.</p>
-      ${changesList.length ? `<ul>${changesList.join("")}</ul>` : ""}
+      ${changesList.length ? `<ul style="list-style:none;padding:0;text-align:center;width:100%;">${changesList.join("")}</ul>` : ""}
       ${!isActive ? `<p style="color:#64748b; font-size:12.5px;">Note: Owner <strong>${escapeHtml(ownerName)}</strong> is currently inactive, so this notice was routed to their manager.</p>` : ""}
     </div>`;
 

@@ -4367,9 +4367,12 @@ function buildMailFixture() {
         const body=lines.filter(line=>line.includes("padding:6px 2px;")).map(line=>line.slice(line.indexOf("<tr"),line.lastIndexOf("</tr>")+5)).join("");
         return wrap(heading,(header+body+"</tbody></table>").replace(/\$\{[^}]+\}/g,"12345678.99"));
     }
+    const summaryTables=[handler,source].flatMap(code=>Array.from(code.matchAll(/<table class="summary-table"[^>]*>[\s\S]*?<\/table>/g),match=>
+        match[0].replace(/\$\{(?:bodyRowsHtml|taskRowsHtml|silverRowsHtml)\}/g,"<tr><td>Sample</td><td>123456.78</td></tr>").replace(/\$\{[^}]+\}/g,"123456.78")));
+    assert(summaryTables.length>=6);
     const samples=[render("OwnerMonthlyReportMail"),render("EstimatedChitAmountMail"),render("UserDataPurgeArchiveMail"),
         wrap("Example","<table><tr><td>Details</td><td>"+long+"</td></tr></table>"),
-        report("htmlBody","overview of interest"),report("sectionHtml","Imaginary Scenarios")];
+        report("htmlBody","overview of interest"),report("sectionHtml","Imaginary Scenarios"),wrap("Summary tables",summaryTables.join(""))];
     return '<pre id="results"></pre><script>const samples='+JSON.stringify(samples)+`;
         const checks=[];
         for(const width of [320,360,390,768,1024]){
@@ -4399,8 +4402,15 @@ function buildMailFixture() {
                 const grid=doc.querySelector(".report-grid");
                 const columns=i===1 ? table.tHead.rows[0].cells.length===5 :
                     i===2 ? doc.querySelectorAll("table thead").length===5 :
-                    i>=4 ? grid.tBodies[0].rows.length===2 && grid.tHead.rows[0].cells.length===(i===4?5:8) : true;
-                checks.push([["Monthly","Estimate","Archive","Notification","Annual","Chit profit"][i]+" mail fits "+width+"px",fit&&centered&&fields&&columns]);
+                    (i===4||i===5) ? grid.tBodies[0].rows.length===2 && grid.tHead.rows[0].cells.length===(i===4?5:8) : true;
+                const blocks=[...doc.querySelectorAll(".summary-grid,.report-table,.owner-card,.grand-total-card,.card table,.report-grid,.summary-table")];
+                const fullWidth=i===3 || (blocks.length>0 && blocks.every(el=>{
+                    const rect=el.getBoundingClientRect();
+                    return rect.width>=root.clientWidth-22 && Math.abs(rect.left+rect.right-root.clientWidth)<3;
+                }));
+                const totals=[...doc.querySelectorAll(".owner-card,.grand-total-card,.total-row td,.pocket-row td,.card th,.card td,.report-grid th,.report-grid td,.summary-table th,.summary-table td")];
+                const aligned=i===3 || (totals.length>0 && totals.every(el=>frame.contentWindow.getComputedStyle(el).textAlign==="center"));
+                checks.push([["Monthly","Estimate","Archive","Notification","Annual","Chit profit","Shared summaries"][i]+" mail fits "+width+"px",fit&&centered&&fields&&columns&&fullWidth&&aligned]);
             });
         }
         document.getElementById("results").textContent=JSON.stringify(checks);

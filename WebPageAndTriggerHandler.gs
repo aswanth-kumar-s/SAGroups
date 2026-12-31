@@ -796,11 +796,12 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
       box-sizing: border-box; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;
     }
     .email-main-card img { max-width: 100%; height: auto; }
-    .email-body-cell th, .email-body-cell td { text-align: left !important; }
+    .email-body-cell .report-grid th, .email-body-cell .report-grid td,
+    .email-body-cell .summary-table th, .email-body-cell .summary-table td { text-align: center !important; }
     @media only screen and (max-width: 640px) {
       .email-outer-wrap { padding: 0 !important; }
       .email-card-cell { padding: 14px 12px !important; }
-      .email-body-cell { padding: 14px 12px !important; font-size: 13px !important; }
+      .email-body-cell { padding: 14px 4px !important; font-size: 13px !important; }
       .email-body-cell table { width: 100% !important; min-width: 0 !important; max-width: 100% !important; font-size: 12px !important; }
       .email-body-cell th, .email-body-cell td { padding: 6px 4px !important; white-space: normal !important; overflow-wrap: anywhere; word-break: break-word !important; }
       .email-body-cell .report-grid th, .email-body-cell .report-grid td { padding:5px 0 !important; font-size:9px !important; text-align:center !important; }
@@ -829,7 +830,7 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
 
           <!-- Content Body -->
           <tr>
-            <td class="email-body-cell" style="padding:26px 28px; line-height:1.65; font-size:14px; color:#334155; word-break:break-word;">
+            <td class="email-body-cell" style="padding:26px 8px; line-height:1.65; font-size:14px; color:#334155; word-break:break-word;">
               ${trimmed}
             </td>
           </tr>
@@ -7070,16 +7071,16 @@ backendServices.sendInterestProfitMail = function sendInterestProfitMail(partyNa
     ).toFixed(2);
 
     let htmlBody = `Dear,<br><br>Please find <b><i>${String(party[1]).replace("Closed ", "")}'s </i></b>interest profit/loss details below.<br><br>`;
-    htmlBody += `<b>Transaction Date:</b> ${new Date(transactionDate).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })}<br>`;
+    htmlBody += `<div align="center" style="width:100%;text-align:center;"><b>Transaction Date:</b> ${new Date(transactionDate).toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" })}<br>`;
     htmlBody += `<b>Principal:</b> ${principal}<br><b>Amount to be received:</b> ${totalExpected}<br><b>Actual Amount received:</b> ${actualReceived}<br>`;
     htmlBody +=
     profitOrLoss > 0
     ? `<span style='color: red'><b>Loss Amount: `
     : `<span style='color: green'><b>Profit Amount: `;
-    htmlBody += `${profitOrLoss}</b></span><br><br><b>Imaginary Scenarios (Daywise):</b><br>`;
+    htmlBody += `${profitOrLoss}</b></span><br><br><b>Imaginary Scenarios (Daywise):</b></div>`;
 
-    htmlBody += `<table style="width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; font-size: 14px; margin-top: 10px;">
-      <thead><tr style="background-color: #f2f2f2;"><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Title</th><th style="padding: 10px; border: 1px solid #ddd; text-align: left;">Result</th></tr></thead>
+    htmlBody += `<table class="summary-table" width="100%" style="text-align:center;width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; font-size: 14px; margin-top: 10px;">
+      <thead><tr style="background-color: #f2f2f2;"><th style="padding: 10px; border: 1px solid #ddd; text-align: center;">Title</th><th style="padding: 10px; border: 1px solid #ddd; text-align: center;">Result</th></tr></thead>
       <tbody>
         <tr><td style="padding: 10px; border: 1px solid #ddd;">Total Days</td><td style="padding: 10px; border: 1px solid #ddd;">${totalDays}</td></tr>
         <tr><td style="padding: 10px; border: 1px solid #ddd;">Total Actual Interest Amount</td><td style="padding: 10px; border: 1px solid #ddd;">${interestAmount}</td></tr>
@@ -8871,7 +8872,7 @@ function deleteFinanceSheet(sheetName, authToken) {
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
                 <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: #0f172a;">Complete Sheet Data</h3>
               </div>
-              <table width="100%" style="table-layout:fixed;font-size:13px;word-break:break-word"><thead><tr><th width="15%">Row</th><th>Cells</th></tr></thead><tbody>${bodyRowsHtml}</tbody></table>
+              <table class="summary-table" width="100%" style="text-align:center;table-layout:fixed;font-size:13px;word-break:break-word"><thead><tr><th width="15%">Row</th><th>Cells</th></tr></thead><tbody>${bodyRowsHtml}</tbody></table>
             </div>
           `;
         }
