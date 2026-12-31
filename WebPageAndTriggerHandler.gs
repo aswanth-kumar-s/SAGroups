@@ -776,7 +776,6 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="color-scheme" content="light dark">
   <meta name="supported-color-schemes" content="light dark">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&amp;display=swap">
   <title>${titleText}</title>
   <style>
     :root {
@@ -927,27 +926,8 @@ backendServices.resolveManagerReplyTo = function resolveManagerReplyTo(emailAddr
   return assigned.length ? assigned : (addressedManagers.length === to.length ? addressedManagers : activeManagers);
 };
 
-/**
-* Resolves a clean, professional sender display name from the email subject.
-*/
-function getEmailSenderDisplayName(subject) {
-  const s = String(subject || "").trim().toLowerCase();
-  if (/maintenance|app configuration|pricing|user directory|system error|data archive/.test(s)) return "Portal Manager";
-  if (/\b(?:otp|verification|password|pin|security)\b|runtime error/.test(s)) return "Security Manager";
-  if (s.includes("birthday")) return "Relations Manager";
-  if (/account|welcome|reopen|user email/.test(s)) return "Account Manager";
-  if (/\b(?:gold|silver)\b/.test(s)) return "Bullion Manager";
-  if (/\b(?:gmp|ipo|market)\b/.test(s)) return "Market Manager";
-  if (/feedback|contact us/.test(s)) return "Support Manager";
-  if (/\btasks?\b|\bplan my day\b|\[tsk-/.test(s)) return "Task Manager";
-  if (/\bceremon|\bevents?\b/.test(s)) return "Event Manager";
-  if (/\b(?:finance|chits?|interest|bill|billing|payment|ledger|loan)\b/.test(s)) return "Finance Manager";
-  return "Portal Manager";
-}
+const APP_MAIL_SENDER_NAME = "SA Groups";
 
-/**
-* Dispatches HTML formatted emails with context-aware sender display names.
-*/
 backendServices.getDisposableEmailDomainsSet = function getDisposableEmailDomainsSet() {
   const domains = new Set();
   try {
@@ -1085,7 +1065,7 @@ backendServices.findMailThreadMessage = function findMailThreadMessage(subject, 
   return null;
 };
 
-backendServices.sendGmailMessage = function sendGmailMessage(subject, mail, senderName, plainBody, htmlBody, attachments, previousMessages) {
+backendServices.sendGmailMessage = function sendGmailMessage(subject, mail, plainBody, htmlBody, attachments, previousMessages) {
   const sender = executionCache.mailSender || (executionCache.mailSender = extractCleanEmail(
     Session.getEffectiveUser()?.getEmail() || Gmail.Users.getProfile("me").emailAddress
   ));
@@ -1113,7 +1093,7 @@ backendServices.sendGmailMessage = function sendGmailMessage(subject, mail, send
   const boundary = "mail-" + Utilities.getUuid();
   const alternative = boundary + "-alt";
   const headers = [
-    "From: " + encoded(senderName) + " <" + sender + ">",
+    "From: " + encoded(APP_MAIL_SENDER_NAME) + " <" + sender + ">",
     "To: " + mail.to.join(", "),
     "Subject: " + encoded(subject),
     "Date: " + new Date().toUTCString(),
@@ -1228,7 +1208,11 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
     bodyWithGreeting = before + greeting + after;
   }
   const wrappedBody = wrapModernEmailTemplate(cleanSubject, bodyWithGreeting)
-    .replace(/href\s*=\s*(["\x27])mailto:[\s\S]*?\1/gi, "")
+    .replace(/<a\b[^>]*>/gi, tag => tag.replace(/\s+href\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s>]+)/gi,
+      (attribute, doubleQuoted, singleQuoted) => {
+        const url = doubleQuoted || singleQuoted || "";
+        return /^https:\/\/[a-z0-9.-]+(?::\d+)?(?:[/?#][^\s<>"\\]*)?$/i.test(url) ? attribute : "";
+      }))
     .replace(/(<[^>]*>)|([^<]+)/g, (part, tag) => tag ? part : backendServices.stripMailTimezoneLabel(part));
   const masked = backendServices.redactEmailAddresses(wrappedBody, true, !mailMeta?.unverifiedContent);
   const loginEmail = mailMeta?.approvalLoginEmail;
@@ -1246,7 +1230,6 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
     : (!securityDetails ? masked : (/<\/body>/i.test(masked) ? masked.replace(/<\/body>/i, () => fallbackNotice + "</body>") : masked + fallbackNotice));
   const plainChange = changeNote ? "Your sign-in email changed from " + emailChange.previous + " to " + emailChange.next + ". Use the new address to sign in.\n\n" : "";
   const plainBody = (recipientName ? "Dear " + recipientName + "," : "Dear,") + "\n" + plainChange + (loginNote ? "Use " + loginEmail + " and your PIN to sign in.\n\n" : "") + MAIL_CONTACT_NOTE;
-  const senderName = getEmailSenderDisplayName(cleanSubject);
   const attachments = attachment ? (Array.isArray(attachment) ? attachment : [attachment]) : [];
 
   const delivery = queueDelivery;
@@ -1263,14 +1246,14 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
   }
   try {
     if (qaOutbox) {
-      qaOutbox.messages.push({ to: to.join(","), cc: cc.join(","), bcc: bcc.join(","), replyTo: replyTo.join(","), subject: cleanSubject, body: plainBody, htmlBody });
+      qaOutbox.messages.push({ name: APP_MAIL_SENDER_NAME, to: to.join(","), cc: cc.join(","), bcc: bcc.join(","), replyTo: replyTo.join(","), subject: cleanSubject, body: plainBody, htmlBody });
       return true;
     }
     if (typeof Gmail !== "undefined" && Gmail.Users?.Messages) {
-      backendServices.sendGmailMessage(cleanSubject, mail, senderName, plainBody, htmlBody, attachments, previousMessages);
+      backendServices.sendGmailMessage(cleanSubject, mail, plainBody, htmlBody, attachments, previousMessages);
     } else {
       console.warn("Advanced Gmail service is unavailable. MailApp cannot set conversation headers.");
-      const options = { name: senderName, htmlBody };
+      const options = { name: APP_MAIL_SENDER_NAME, htmlBody };
       if (replyTo.length) options.replyTo = replyTo[0];
       if (cc.length) options.cc = cc.join(",");
       if (bcc.length) options.bcc = bcc.join(",");
@@ -1289,7 +1272,7 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
       delete delivery.states[receipt];
       delivery.save();
     }
-    console.error("Mail delivery failed for " + getEmailSenderDisplayName(cleanSubject));
+    console.error("Mail delivery failed for " + APP_MAIL_SENDER_NAME);
     return false;
   }
 };
@@ -10605,7 +10588,7 @@ backendServices.updateTaskStatus = function updateTaskStatus(taskId, newStatus, 
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Assigned By</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${backendServices.getUserNameByEmail(taskCreator) || taskCreator}</td></tr>
           </table>
           <div style="margin: 20px 0; text-align: center;">
-            <a href="${getDynamicPortalUrl()}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
+            <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
           </div>
           <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
         `;
@@ -10833,7 +10816,7 @@ backendServices.editTask = function editTask(taskId, taskDataJson, session) {
             <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold; background: #f8fafc;">Status</td><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: bold;">${newStatus}</td></tr>
           </table>
           <div style="margin: 20px 0; text-align: center;">
-            <a href="${getDynamicPortalUrl()}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
+            <a href="${escapeHtml(getDynamicPortalUrl())}" style="background-color: #7953a5; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">View in Portal</a>
           </div>
           <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
         `;

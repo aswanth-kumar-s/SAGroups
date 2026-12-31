@@ -1109,21 +1109,24 @@ run("legacy account-update subjects normalize to User Account Update", () => {
     assert.deepEqual(emails.map(email => email[1]), Array(3).fill("User Account Update"));
 });
 
-run("outbound email uses a consistent Manager display name for each subject group", () => {
-    const { context, emails } = makeServer();
-    const groups = [
-        ["PIN Reset", "Security Manager"],
-        ["Account Updated", "Account Manager"],
-        ["Monthly Finance Report", "Finance Manager"],
-        ["Daily Plan My Day Briefing", "Task Manager"],
-        ["Live Gold and Silver", "Bullion Manager"],
-        ["Live IPO GMP", "Market Manager"],
-        ["Happy Birthday", "Relations Manager"],
-        ["Contact Us", "Support Manager"],
-        ["Maintenance Notice", "Portal Manager"]
-    ];
-    for (const [subject] of groups) assert(context.backendServices.sendMail(subject, "recipient@example.test", "<p>Update</p>"));
-    assert.deepEqual(emails.map(message => message[3].name), groups.map(([, name]) => name));
+run("Every notification category uses SA Groups and keeps its own subject", () => {
+    const {context,emails}=makeServer();
+    const subjects=["PIN Reset","User Account Update","Monthly Finance Report","Daily Plan My Day Briefing",
+        "Live Gold & Silver Update","Live IPO GMP","Happy Birthday","Contact Us","Scheduled Maintenance",
+        "Ceremony Update","New Notification"];
+    for(const subject of subjects) assert(context.backendServices.sendMail(subject,"recipient@example.test","<p>Update</p>"));
+    assert.deepEqual(emails.map(email=>email[1]),subjects);
+    assert(emails.every(email=>email[3].name==="SA Groups"));
+});
+
+run("Email buttons retain escaped HTTPS destinations and remove invalid links",()=>{
+    const {context,emails}=makeServer(),b=context.backendServices;
+    const link="https://script.google.com/macros/s/example/exec?a=1&b=2";
+    const body=b.portalMailButton(link,"Open SA Groups") + b.portalMailButton("http://example.test","Insecure") +
+        '<a href="https://name:password@example.test">Unexpected</a><a href="mailto:other@example.test">Email</a>';
+    assert(b.sendMail("Portal", "recipient@example.test",body));
+    const html=emails[0][3].htmlBody;
+    assert.deepEqual(html.match(/href="[^"]*"/g),['href="'+link.replace("&","&amp;")+'"']);
 });
 
 run("public Contact Us sends one message to assigned managers or all active managers", () => {
@@ -1171,7 +1174,7 @@ run("Gmail thread reuse checks the full audience and sets the current headers", 
     const message = {
         getSubject: () => "Finance Report",
         getTo: () => "person@example.test",
-        getFrom: () => "app@example.test",
+        getFrom: () => "Finance Manager <app@example.test>",
         getHeader: name => ({ "Message-ID": "<previous@example.test>", Cc: "actor@example.test", Bcc: "audit@example.test", "Reply-To": "unrelated@example.test" })[name] || "",
         getThread: () => ({ getId: () => "thread1" })
     };
@@ -1179,6 +1182,7 @@ run("Gmail thread reuse checks the full audience and sets the current headers", 
     assert(context.backendServices.replyMail("Finance Report", [message], "person@example.test", "Updated report", null, "actor@example.test", "audit@example.test"));
     assert.equal(payloads[0].threadId, "thread1");
     const raw = Buffer.from(payloads[0].raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+    assert(raw.includes("From: =?UTF-8?B?"+Buffer.from("SA Groups").toString("base64")+"?= <app@example.test>\r\n"));
     assert(raw.includes("To: person@example.test\r\n"));
     assert(raw.includes("Cc: actor@example.test\r\n"));
     assert(raw.includes("Bcc: audit@example.test\r\n"));

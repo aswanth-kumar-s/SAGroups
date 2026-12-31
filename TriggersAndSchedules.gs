@@ -1356,7 +1356,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
               If you wish to restore access to your account and records, please contact a manager or request account reactivation.
             </p>
             <div style="margin:22px 0; text-align:center;">
-              <a href="${portalUrl}" style="background-color:#7953a5; color:#ffffff; padding:12px 24px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">Open ${escapeHtml(getDynamicAppName())}</a>
+              <a href="${escapeHtml(portalUrl)}" style="background-color:#7953a5; color:#ffffff; padding:12px 24px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">Open ${escapeHtml(getDynamicAppName())}</a>
             </div>
             <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
           </div>
@@ -1379,7 +1379,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
               Your account will be deactivated tomorrow (in 1 day) if you do not sign in.
             </p>
             <div style="margin:22px 0; text-align:center;">
-              <a href="${portalUrl}" style="background-color:#7953a5; color:#ffffff; padding:12px 24px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">Sign In Now to Stay Active</a>
+              <a href="${escapeHtml(portalUrl)}" style="background-color:#7953a5; color:#ffffff; padding:12px 24px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">Sign In Now to Stay Active</a>
             </div>
             <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
           </div>
@@ -1402,7 +1402,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
               Accounts inactive for ${deactivateDays} days are automatically deactivated for security purposes. Please sign in within the next <strong>${Math.max(1, deactivateDays - warnDay1)} days</strong> to maintain active status.
             </p>
             <div style="margin:22px 0; text-align:center;">
-              <a href="${portalUrl}" style="background-color:#7953a5; color:#ffffff; padding:12px 24px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">Sign In to ${escapeHtml(getDynamicAppName())}</a>
+              <a href="${escapeHtml(portalUrl)}" style="background-color:#7953a5; color:#ffffff; padding:12px 24px; text-decoration:none; border-radius:6px; font-weight:600; display:inline-block;">Sign In to ${escapeHtml(getDynamicAppName())}</a>
             </div>
             <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
           </div>
@@ -1472,7 +1472,7 @@ backendServices.processSingleAsyncNotificationTask = function processSingleAsync
     const description = task.description;
     backendServices.appendSystemTasks(managers, description, task.dueDate, "System", description);
 
-    const portal = escapeHtml(getDynamicPortalUrl());
+    const portal = getDynamicPortalUrl();
     const applicant = task.applicantName || String(task.description || "").split(": ").slice(1).join(": ") || "the applicant";
     const reopened = task.reopened || /^Review account reopening/i.test(task.description || "");
     const reviewTitle = reopened ? "Account reopening review" : "New registration awaiting approval";
@@ -2800,7 +2800,7 @@ backendServices.sendDailyTaskReminders = function sendDailyTaskReminders(allowed
             </table>
             </div>
             <div style="text-align: center; margin: 24px 0 12px;">
-              <a href="${portalUrl}" style="background-color: #7953a5; color: #ffffff; padding: 10px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block; font-size: 13.5px;">Open Plan My Day</a>
+              <a href="${escapeHtml(portalUrl)}" style="background-color: #7953a5; color: #ffffff; padding: 10px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block; font-size: 13.5px;">Open Plan My Day</a>
             </div>
             <p style="font-size: 12px; color: #94a3b8; text-align: center; margin-top: 20px;">This automated daily notification keeps your tasks on schedule.</p>
           </div>

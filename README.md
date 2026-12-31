@@ -21,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (135 simulated checks and 298 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (136 simulated checks and 298 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -143,6 +143,8 @@ Measure cold and warm loads through visible results on a test deployment. Check 
 Publish the three Mail HTML templates together with TriggersAndSchedules.gs and WebPageAndTriggerHandler.gs. For one To address, the greeting uses the matching Users name. Unknown or multiple recipients receive a generic greeting. CC and BCC do not determine the greeting.
 
 Monthly reports retain all 11 columns in one table per owner with shorter headings on narrow screens. Chrome automation renders the monthly report, estimated chit amounts, archive, annual report, chit profit scenarios, shared summary tables and notification wrapper at 320, 360, 390, 768 and 1024 pixels. The checks cover centered totals, use of the available message width and horizontal overflow. At the three phone widths, a second pass removes embedded and linked stylesheets and checks that borders, header colors, text and width survive. Confirm the result with a newly delivered message in the target email client after deployment.
+
+All notifications use the SA Groups display name with the existing sending mailbox. The display name is independent of the thread key. Email buttons use HTTPS links. Keep appProdUrl set to the intended HTTPS deployment in App Details. Verify the sending account and authentication on a newly received message if Gmail displays a warning.
 
 Enable the Advanced Gmail service for threading. The sender checks cached and sent messages, then tries Gmail header metadata if needed. Thread reuse requires a matching sender, subject, audience and conversation key. Changed recipients and missing matches start separate conversations. The MailApp fallback cannot set thread headers. QA uses simulated delivery.
 
