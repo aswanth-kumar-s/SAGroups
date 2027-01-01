@@ -150,6 +150,8 @@ Enable the Advanced Gmail service for threading. The sender checks cached and se
 
 ## Manager changes and reports
 
+Estimated chit reports route by account email, even for managers and owners with identical names. Each chit deducts only its own actual interest. Yearly interest sums the ledger year only in the anniversary month. Other Interest Total includes interest-only sheets for the same organiser, matched by owner first. When just one owner holds the chits, their report includes other owners' interest-only amounts within the run scope. If multiple owners hold chits and none owns an interest-only entry, the script logs a warning and leaves that entry unallocated. Net Payable subtracts both kinds of interest once. Owner and grand totals sum these net amounts.
+
 Scheduled monthly Finance and estimated chit reports group inactive owners by the exact set of active assigned managers. Each set gets one shared message per report run. Groups with different audiences remain separate. Manual runs retain the existing team filter.
 
 When a manager becomes inactive through User Management, the inactivity scan or account closure, team members assigned to that manager transfer to all remaining active Managers. This grants those Managers the usual team access. Existing unrelated teams stay unchanged. With no replacement available, review the Users directory and assign an active Manager before relying on team access.

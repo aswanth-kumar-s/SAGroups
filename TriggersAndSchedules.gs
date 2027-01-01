@@ -442,7 +442,7 @@ backendServices.sendMaintenanceCancelledBroadcast = function sendMaintenanceCanc
   const activeUserEmails = backendServices.getAllActiveUserEmails();
 
   const body = `
-    <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+    <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; color:#1e293b; width:100%; margin:0 auto; padding:0; line-height:1.6;">
       <h3 style="margin-top:0; color:#10b981; font-size:18px;">Scheduled Maintenance Cancelled - Services Restored</h3>
       <p style="font-size:14px; color:#475569;">The scheduled maintenance window for ${escapeHtml(getDynamicAppName())} has been cancelled. All services and normal access for members have been fully restored.</p>
       <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin:20px 0; font-size:13.5px;">
@@ -776,157 +776,87 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
   const overview = backendServices.buildChitOverviewMatrix();
   const data = overview.values;
   const organiserRow = data[0];
-  const usersSheetValues = backendServices.getAllUserNameEmailPairs();
-  const ownersRow = data[6].map((value) => {
-    const cleanVal = extractCleanEmail(value);
-    const matchingRow = usersSheetValues.find((row) => row[1] === value || (cleanVal && extractCleanEmail(row[1]) === cleanVal));
-    return matchingRow ? matchingRow[0] : null;
-  });
-
-  const targetMonthIndex = (String(monthMode || "").toLowerCase() === "last")
-  ? (date.getMonth() === 0 ? 11 : date.getMonth() - 1)
-  : date.getMonth();
-  const prevMonthIndex = (targetMonthIndex - 1 + 12) % 12;
+  const users = new Map(backendServices.getAllUserNameEmailPairs().map(([name, address]) =>
+    [extractCleanEmail(address), String(name || "").split("(")[0].trim()]));
+  const targetMonthIndex = (date.getMonth() + (String(monthMode).toLowerCase() === "last" ? 11 : 0)) % 12;
+  const prevMonthIndex = (targetMonthIndex + 11) % 12;
   const currentMonth = monthNames[targetMonthIndex];
-  const currentMonthLower = currentMonth.toLowerCase();
-
-  const chitSheetData = new Map();
-  const ownerInterestSheetsMap = {};
-
-  const resolveOwnerNameFromEmail = (rawEmailVal) => {
-    const cleanVal = extractCleanEmail(rawEmailVal);
-    const matchingRow = usersSheetValues.find((row) => row[1] === rawEmailVal || (cleanVal && extractCleanEmail(row[1]) === cleanVal));
-    return matchingRow ? matchingRow[0] : null;
-  };
-
-  backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows
-  .filter((p) => !backendServices.isClosedFinanceParty(p))
-  .forEach((p) => {
-    if (allowedEmails) {
-      const pEm = extractCleanEmail(p[2]) || String(p[2] || "").trim().toLowerCase();
-      if (!allowedEmails.has(pEm)) return;
-    }
-    const sheetName = p[1];
-    const { grid } = backendServices.buildVirtualPartyGrid(p);
-    const rowIndex = grid.findIndex((r, i) => i >= 2 && i < 14 && String(r[0] || "").trim().toLowerCase() === currentMonthLower);
-    if (rowIndex < 0) return;
-    const row = grid[rowIndex];
-    chitSheetData.set(overview.chitRows && p[0] ? p[0] : sheetName, { row, nonAuctionId:p[backendServices.partyCols(p).nonAuctionId], history: grid.slice(2, rowIndex).map(month => month[9]) });
-
-    const ownerName = resolveOwnerNameFromEmail(p[2]);
-    if (!ownerName) return;
-
-    const cleanInterestType = String(p[6] || "").trim().toLowerCase();
-    const interestAmt = Number(row[4]) || 0;
-    if (interestAmt <= 0) return;
-
-    let includeInterest = false;
-    if (cleanInterestType === "monthly") {
-      includeInterest = true;
-    } else if (cleanInterestType === "yearly") {
-      let txDateObj = null;
-      if (row[1]) {
-        const d = new Date(row[1]);
-        if (!isNaN(d.getTime())) txDateObj = d;
-      }
-      if (!txDateObj) {
-        for (let rIdx = 2; rIdx < 14; rIdx++) {
-          if (grid[rIdx] && grid[rIdx][1]) {
-            const d = new Date(grid[rIdx][1]);
-            if (!isNaN(d.getTime())) {
-              txDateObj = d;
-              break;
-            }
-          }
-        }
-      }
-      if (txDateObj && txDateObj.getMonth() === targetMonthIndex) {
-        includeInterest = true;
-      }
-    }
-
-    if (includeInterest) {
-      if (!ownerInterestSheetsMap[ownerName]) ownerInterestSheetsMap[ownerName] = [];
-      ownerInterestSheetsMap[ownerName].push({ sheetName, amount: interestAmt });
-    }
-  });
-
-  let ownersData = { grandTotal: 0 };
-  const appliedOwnerExtraInterest = new Set();
-
+  const organiserKey = name => String(name || "").split("-")[0].trim().toLowerCase();
+  const parties = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter(p =>
+    !backendServices.isClosedFinanceParty(p) && (!allowedEmails || allowedEmails.has(extractCleanEmail(p[2]))));
+  const chits = new Map();
   for (let col = 1; col < organiserRow.length; col++) {
-    const fullOrganiser = organiserRow[col];
-    const owner = ownersRow[col];
-    if (!owner || !fullOrganiser) continue;
-    if (allowedEmails) {
-      const colEm = extractCleanEmail(data[6][col]) || String(data[6][col] || "").trim().toLowerCase();
-      if (!allowedEmails.has(colEm)) continue;
+    const email = extractCleanEmail(data[6][col]);
+    if (!email || !users.has(email) || (allowedEmails && !allowedEmails.has(email))) continue;
+    const party = backendServices.matchParty(parties, overview.chitRows?.[col - 1]?.[0], organiserRow[col]);
+    if (party && extractCleanEmail(party[2]) === email && !chits.has(party)) chits.set(party, col);
+  }
+
+  const owners = new Map();
+  const otherInterest = [];
+  for (const p of parties) {
+    const email = extractCleanEmail(p[2]);
+    if (!email || !users.has(email)) continue;
+    const { grid } = backendServices.buildVirtualPartyGrid(p);
+    const months = grid.slice(2, 14);
+    const index = months.findIndex(r => String(r[0]).trim().toLowerCase() === currentMonth.toLowerCase());
+    if (index < 0) continue;
+    const row = months[index];
+    const col = chits.get(p);
+    const organiser = organiserKey(col ? organiserRow[col] : p[1]);
+    if (!organiser) continue;
+    let interest = Number(row[4]) || 0;
+    if (String(p[6] || "").trim().toLowerCase() === "yearly") {
+      const tx = months.find(r => r[1] && Number.isFinite(new Date(r[1]).getTime()));
+      interest = tx && new Date(tx[1]).getMonth() === targetMonthIndex
+        ? months.reduce((sum, r) => sum + (Number(r[4]) || 0), 0) : 0;
     }
-
-    const organiser = fullOrganiser.toLowerCase().split("-")[0].trim();
-    const sheet = chitSheetData.get(overview.chitRows?.[col-1]?.[0] || fullOrganiser);
-    if (!sheet) continue;
-    const currChitRow = sheet.row;
-
-    const chitTerm = currChitRow[7];
-    const { lastChitAmount, currChitAmount } = backendServices.estimateChitTerm(data, col, chitTerm, currChitRow[8], sheet.history, sheet.nonAuctionId);
-
-    const ownChitInterest = Number(currChitRow[4]) || 0;
-    let interestParts = ownChitInterest > 0 ? [{ sheetName: fullOrganiser, amount: ownChitInterest }] : [];
-
-    if (!appliedOwnerExtraInterest.has(owner)) {
-      appliedOwnerExtraInterest.add(owner);
-      const ownerEligible = ownerInterestSheetsMap[owner] || [];
-      ownerEligible.forEach((item) => {
-        if (item.sheetName !== fullOrganiser) {
-          interestParts.push(item);
-        }
-      });
+    if (!col) {
+      const hasChit = months.some(r => Number(r[7]) > 0 || Number(r[8]) > 0 || Math.abs(Number(r[9])) > 0);
+      if (interest && !hasChit) {
+        otherInterest.push({ email, organiser, interest });
+      }
+      continue;
     }
-
-    const interestTotal = interestParts.reduce((sum, p) => sum + p.amount, 0);
-    const interest = interestTotal > 0 ? interestTotal : "";
-    let interestDisplay = "";
-    if (interestParts.length > 1) {
-      const fmtPart = (n) => Number(n).toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
-      interestDisplay = interestParts.map((p) => fmtPart(p.amount)).join(" + ") + " = " + fmtPart(interestTotal);
-    } else if (interestTotal > 0) {
-      interestDisplay = interestTotal.toLocaleString("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 });
-    }
-
-    const payableAmount = Number(currChitAmount) - interestTotal;
-    const chitEntry = {
-      currChitTerm: chitTerm,
-      lastChitAmount,
-      currChitAmount,
-      interestAmount: interest,
-      interestDisplay,
-      payableAmount,
+    const { lastChitAmount, currChitAmount } = backendServices.estimateChitTerm(data, col, row[7], row[8],
+      months.slice(0, index).map(r => r[9]), p[backendServices.partyCols(p).nonAuctionId]);
+    if (!owners.has(email)) owners.set(email, { name: users.get(email) || "Owner", total: 0, organisers: Object.create(null) });
+    const entry = owners.get(email);
+    if (!entry.organisers[organiser]) entry.organisers[organiser] = {
+      chitsData: [], lastChitAmountTotal: 0, currChitAmountTotal: 0,
+      interestAmountTotal: 0, payableAmountTotal: 0, otherInterestTotal: 0
     };
-
-    const cleanOwner = extractCleanEmail(owner) || String(owner || "").trim().toLowerCase();
-    if (!ownersData[owner]) ownersData[owner] = { total: 0, organisers: {}, ownerEmail: cleanOwner };
-    if (!ownersData[owner].organisers[organiser]) {
-      ownersData[owner].organisers[organiser] = {
-        chitsData: [],
-        lastChitAmountTotal: 0,
-        currChitAmountTotal: 0,
-        interestAmountTotal: 0,
-        payableAmountTotal: 0,
-      };
-    }
-    const org = ownersData[owner].organisers[organiser];
-    org.chitsData.push(chitEntry);
+    const org = entry.organisers[organiser];
+    const payableAmount = Number(currChitAmount) - interest;
+    org.chitsData.push({ currChitTerm: row[7], lastChitAmount, currChitAmount, interestAmount: interest || "", payableAmount });
     org.lastChitAmountTotal += Number(lastChitAmount);
     org.currChitAmountTotal += Number(currChitAmount);
-    org.interestAmountTotal += Number(interest);
-    org.payableAmountTotal += Number(payableAmount);
-    ownersData[owner].total += Number(payableAmount);
-    ownersData.grandTotal += Number(payableAmount);
+    org.interestAmountTotal += interest;
+    org.payableAmountTotal += payableAmount;
+  }
+
+  for (const { email, organiser, interest } of otherInterest) {
+    const own = owners.get(email)?.organisers[organiser];
+    const matches = [...owners.values()].map(entry => entry.organisers[organiser]).filter(Boolean);
+    const target = own || (matches.length === 1 ? matches[0] : null);
+    if (target) target.otherInterestTotal += interest;
+    else if (matches.length > 1) console.warn("Shared interest has multiple possible chit owners. Check allocation.");
+  }
+  for (const entry of owners.values()) {
+    for (const org of Object.values(entry.organisers)) {
+      org.netPayable = org.payableAmountTotal - org.otherInterestTotal;
+      entry.total += org.netPayable;
+    }
   }
 
   const allMgrs = backendServices.getAllActiveManagerEmails();
   const inactiveByAudience = new Map();
+  const addOwner = (group, entry) => {
+    let key = entry.name;
+    for (let i = 2; Object.prototype.hasOwnProperty.call(group, key); i++) key = entry.name + " (" + i + ")";
+    group[key] = entry;
+    group.grandTotal += entry.total;
+  };
   const dispatchEstChit = (subsetOwners, toAddr, ccAddr) => {
     const htmlPage = HtmlService.createTemplateFromFile("EstimatedChitAmountMail");
     htmlPage.appName = getDynamicAppName();
@@ -934,33 +864,27 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     htmlPage.currMonth = currentMonth.toLowerCase();
     htmlPage.ownersData = subsetOwners;
     const htmlContent = htmlPage.evaluate().getContent();
-    backendServices.sendMail("Estimated Chit Amount", toAddr, htmlContent, null, ccAddr);
+    if (!backendServices.sendMail("Estimated Chit Amount", toAddr, htmlContent, null, ccAddr)) failures++;
   };
 
-  Object.keys(ownersData).forEach((ownerKey) => {
-    if (ownerKey === "grandTotal") return;
-    const entry = ownersData[ownerKey];
-    const ownerEm = entry.ownerEmail || extractCleanEmail(ownerKey) || "";
-    const found = ownerEm ? backendServices.findUserRowByIdentifier(ownerEm) : null;
-    const isActive = found && found.row && String(found.row[found.cols.statusCol] || "").trim().toLowerCase() === "active";
-    const mgrs = ownerEm ? backendServices.getUserManagers(ownerEm) : [];
-    const effMgrs = mgrs.length > 0 ? mgrs : allMgrs;
-
-    if (isActive && ownerEm) {
-      const sub = { grandTotal: entry.total || 0 };
-      sub[ownerKey] = entry;
-      dispatchEstChit(sub, ownerEm, effMgrs.join(",") || null);
-    } else {
-      const audience = [...new Set(effMgrs)].sort().join(",");
-      if (!audience) return;
-      if (!inactiveByAudience.has(audience)) inactiveByAudience.set(audience, { grandTotal: 0 });
-      const group = inactiveByAudience.get(audience);
-      group[ownerKey] = entry;
-      group.grandTotal += Number(entry.total) || 0;
-    }
-  });
-
+  let failures = 0;
+  for (const [email, entry] of owners) {
+    const found = backendServices.findUserRowByIdentifier(email);
+    const active = found?.row && backendServices.isActiveAccount(found.row[found.cols.statusCol]);
+    const mgrs = backendServices.getUserManagers(email);
+    const audience = [...new Set(mgrs.length ? mgrs : allMgrs)].filter(addr => addr !== email).sort().join(",");
+    if (active) {
+      const group = Object.create(null);
+      group.grandTotal = 0;
+      addOwner(group, entry);
+      dispatchEstChit(group, email, audience || null);
+    } else if (audience) {
+      if (!inactiveByAudience.has(audience)) inactiveByAudience.set(audience, Object.assign(Object.create(null), { grandTotal: 0 }));
+      addOwner(inactiveByAudience.get(audience), entry);
+    } else failures++;
+  }
   inactiveByAudience.forEach((group, audience) => dispatchEstChit(group, audience, null));
+  if (failures) throw new Error("Estimated chit delivery unconfirmed for " + failures + " report(s). Check Sent before retrying.");
 };
 
 /**
@@ -1344,7 +1268,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
         });
         if (!deactivated) return;
         const body = `
-          <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+          <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; color:#1e293b; width:100%; margin:0 auto; padding:0; line-height:1.6;">
             <h3 style="margin-top:0; color:#ef4444; font-size:18px;">Account Deactivated Due to Inactivity</h3>
             <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
             <p style="font-size:14px; color:#475569;">
@@ -1367,7 +1291,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
       const propKey = "inactivity_warn_1day_" + userEmail;
       if (!props.getProperty(propKey)) {
         const body = `
-          <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+          <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; color:#1e293b; width:100%; margin:0 auto; padding:0; line-height:1.6;">
             <h3 style="margin-top:0; color:#f59e0b; font-size:18px;">Urgent: Account Deactivation in 1 Day</h3>
             <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
             <p style="font-size:14px; color:#475569;">
@@ -1390,7 +1314,7 @@ backendServices.processInactiveUsers = function processInactiveUsers(allowedEmai
       const propKey = "inactivity_warn_1week_" + userEmail;
       if (!props.getProperty(propKey)) {
         const body = `
-          <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+          <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; color:#1e293b; width:100%; margin:0 auto; padding:0; line-height:1.6;">
             <h3 style="margin-top:0; color:#f59e0b; font-size:18px;">Notice: Account Inactivity Warning (7 Days Remaining)</h3>
             <p style="font-size:14px; color:#475569;">Hello ${userName.split("(")[0].trim()},</p>
             <p style="font-size:14px; color:#475569;">
@@ -2420,7 +2344,7 @@ backendServices.sendDailyGoldPriceEmail = function sendDailyGoldPriceEmail(bypas
   if (!silverRowsHtml) silverRowsHtml = '<tr><td colspan="2" style="padding:10px;">Live silver rates are unavailable.</td></tr>';
 
   const body = `
-      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; width:100%; color:#1e293b;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; width:100%; color:#1e293b;">
           <!-- Gold Rates Section -->
           <div style="text-align:center; margin-bottom:10px;">
               <h2 style="color:#0f172a; margin:0; font-size:17px; font-weight:700;">Today's Gold Rates - ${todayStr}</h2>
@@ -2757,7 +2681,7 @@ backendServices.sendDailyTaskReminders = function sendDailyTaskReminders(allowed
 
       const emailSubject = "Daily Plan My Day Briefing";
       const emailBody = `
-        <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; width:100%; margin: 0 auto; color: #334155; line-height: 1.5;">
+        <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; width:100%; margin: 0 auto; color: #334155; line-height: 1.5;">
           <div style="background: linear-gradient(135deg, #312e81 0%, #603884 50%, #7953a5 100%); padding: 24px; border-radius: 8px 8px 0 0; color: #ffffff; text-align: center;">
             <h2 style="margin: 0; font-size: 20px; font-weight: 700;">Daily Plan My Day Briefing</h2>
             <p style="margin: 6px 0 0; font-size: 13px; opacity: 0.9;">${escapeHtml(getDynamicAppTitle())}</p>
@@ -2932,7 +2856,7 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
   const endFmt = Utilities.formatDate(new Date(endTs), tz, "dd MMM yyyy, hh:mm a");
 
   const body = `
-    <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color:#1e293b; max-width:600px; margin:0 auto; padding:20px; line-height:1.6;">
+    <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; color:#1e293b; width:100%; margin:0 auto; padding:0; line-height:1.6;">
       <h3 style="margin-top:0; color:#4338ca; font-size:18px;">${milestoneTitle}</h3>
       <p style="font-size:14px; color:#475569;">${milestoneMessage}</p>
       <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin:20px 0; font-size:13.5px;">
@@ -3280,7 +3204,7 @@ backendServices.sendNonAuctionUpdateEmails = function sendNonAuctionUpdateEmails
     const ccEmail = isActive ? mgrRecipients.join(",") : null;
     if (!toEmail) return;
 
-    const bodyHtml = `<div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; width:100%; color: #1e293b;">
+    const bodyHtml = `<div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; width:100%; color: #1e293b;">
       <p>Hello ${escapeHtml(isActive ? ownerName : "Manager")},</p>
       <p>The Non-Auction Chit <strong>${escapeHtml(task.organiser || "")}</strong> has been updated by <strong>${escapeHtml(actorName)}</strong> for sheet(s): <strong>${escapeHtml([...sheetSet].join(", "))}</strong>.</p>
       ${changesList.length ? `<ul style="list-style:none;padding:0;text-align:center;width:100%;">${changesList.join("")}</ul>` : ""}

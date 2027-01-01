@@ -496,7 +496,7 @@ function reportRuntimeError(source, errorMsg, actorEmail, requestDetails) {
     const appTitle = getDynamicAppTitle();
     const ts = Utilities.formatDate(new Date(), "Asia/Kolkata", "dd MMM yyyy, hh:mm:ss a");
     const body = `
-      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto; padding: 20px;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; color: #1e293b; width:100%; margin: 0 auto; padding:0;">
         <h3 style="margin-top: 0; color: #dc2626;">Runtime Error Alert - ${escapeHtml(appTitle)}</h3>
         <table border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 14px 0;">
           <tr><td style="padding: 8px; border: 1px solid #e2e8f0; font-weight: 700; width: 32%;">Time</td><td style="padding: 8px; border: 1px solid #e2e8f0;">${escapeHtml(ts)}</td></tr>
@@ -775,13 +775,13 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
       supported-color-schemes: light dark;
     }
     @media (prefers-color-scheme: dark) {
-      body, .email-outer-wrap { background-color: #000 !important; }
-      .email-main-card { background-color: #17141b !important; border-color: #39343e !important; }
+      body { background-color: #000 !important; }
+      .email-main-card { background-color: #17141b !important; }
       .email-body-cell { color: #f0f1f3 !important; }
       .email-title { color: #ffffff !important; }
       .email-subtitle { color: #ffffff !important; }
     }
-    .email-main-card, .email-outer-wrap, .email-main-card table { table-layout: fixed; width: 100%; }
+    .email-main-card, .email-main-card table { table-layout: fixed; width: 100%; }
     .email-main-card td, .email-main-card th, .email-main-card div, .email-main-card a {
       box-sizing: border-box; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;
     }
@@ -789,7 +789,6 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
     .email-body-cell .report-grid th, .email-body-cell .report-grid td,
     .email-body-cell .summary-table th, .email-body-cell .summary-table td { text-align: center !important; }
     @media only screen and (max-width: 640px) {
-      .email-outer-wrap { padding: 0 !important; }
       .email-card-cell { padding: 14px 12px !important; }
       .email-body-cell { padding: 14px 4px !important; font-size: 13px !important; }
       .email-body-cell table { width: 100% !important; min-width: 0 !important; max-width: 100% !important; font-size: 12px !important; }
@@ -798,12 +797,8 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
     }
   </style>
 </head>
-<body style="margin:0; padding:0; background-color:#f1f5f9; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; -webkit-font-smoothing:antialiased; color:#1e293b;">
-  <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-outer-wrap" style="table-layout:fixed;word-break:break-word;background-color:#f1f5f9; padding:0;">
-    <tr>
-      <td align="center">
-        <!-- Main Card Container -->
-        <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-main-card" style="table-layout:fixed;word-break:break-word;max-width:100%; width:100%; background-color:#ffffff; border-radius:0; overflow:visible; border:1px solid #e2e8f0; box-shadow:0 4px 6px -1px rgba(0,0,0,0.06);">
+<body style="margin:0; padding:0; background-color:#fff; font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; -webkit-font-smoothing:antialiased; color:#1e293b;">
+        <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" class="email-main-card" style="table-layout:fixed;word-break:break-word;max-width:100%; width:100%; background-color:#ffffff; border:0;">
           <!-- Header -->
           <tr>
             <td class="email-card-cell" bgcolor="#342447" style="background-color:#342447; padding:22px 28px; text-align:left; border-bottom: 2px solid #d7bef7;">
@@ -826,9 +821,6 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
           </tr>
 
         </table>
-      </td>
-    </tr>
-  </table>
 </body>
 </html>`;
 }
@@ -3579,7 +3571,7 @@ function adminSendResetPasswordEmail(targetEmail, authToken) {
   const portalUrl = getDynamicPortalUrl();
   const subject = PIN_RESET_SUBJECT;
   const body = `
-    <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b; max-width: 600px; margin: 0 auto;">
+    <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; color: #1e293b; width:100%; margin: 0 auto;">
       <p style="margin: 0 0 10px;">Dear <b>${escapeHtml(userName)}</b>,</p>
       <p style="margin: 0 0 12px;">Your PIN has been reset by a manager for <strong>${escapeHtml(appTitle)}</strong>.</p>
       <p style="margin: 0 0 14px;">Please sign in to the portal; you will be prompted to set a new PIN:</p>
@@ -6104,7 +6096,7 @@ function submitFeedback(rating, category, comments, authToken) {
     const ratingLabel = emojiMap[numRating] || (numRating + "/5");
 
     const feedbackMailBody = `
-      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; color: #1e293b;">
         <h3 style="color: #0f172a; margin-top: 0; border-bottom: 2px solid #7953a5; padding-bottom: 8px;">New User Feedback Submitted</h3>
         <p style="font-size: 14px; margin-bottom: 8px;"><strong>Submitted By:</strong> ${escapeHtml(callerName || "User")}</p>
         <p style="font-size: 14px; margin-bottom: 8px;"><strong>Submission Time:</strong> ${nowStr}</p>
@@ -7049,7 +7041,7 @@ backendServices.sendInterestProfitMail = function sendInterestProfitMail(partyNa
     : `<span style='color: green'><b>Profit Amount: `;
     htmlBody += `${profitOrLoss}</b></span><br><br><b>Imaginary Scenarios (Daywise):</b></div>`;
 
-    htmlBody += `<table class="summary-table" border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="text-align:center;width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; font-size: 14px; margin-top: 10px;">
+    htmlBody += `<table class="summary-table" border="1" bordercolor="#cbd5e1" cellspacing="0" width="100%" style="text-align:center;width: 100%; border-collapse: collapse; font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; font-size: 14px; margin-top: 10px;">
       <thead><tr style="background-color: #f2f2f2;"><th style="padding: 10px; border: 1px solid #ddd; text-align: center;">Title</th><th style="padding: 10px; border: 1px solid #ddd; text-align: center;">Result</th></tr></thead>
       <tbody>
         <tr><td style="padding: 10px; border: 1px solid #ddd;">Total Days</td><td style="padding: 10px; border: 1px solid #ddd;">${totalDays}</td></tr>
@@ -8891,7 +8883,7 @@ function deleteFinanceSheet(sheetName, authToken) {
 
       const emailSubject = "Finance Sheet Deleted Alert";
       const emailBody = `
-        <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; color: #1e293b;">
+        <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; color: #1e293b;">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 16px; border-bottom: 2px solid #ef4444; padding-bottom: 12px;">
             <h2 style="margin: 0; color: #ef4444; font-size: 18px; font-weight: 700;">Finance Sheet Deleted &bull; Complete Audit Backup</h2>
           </div>
@@ -11028,7 +11020,7 @@ backendServices.triggerEmergencyMaintenanceLock = function triggerEmergencyMaint
     const ts = Utilities.formatDate(now, "Asia/Kolkata", "dd MMM yyyy, hh:mm:ss a");
 
     const alertHtml = `
-      <div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif;">
+      <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif;">
         <div style="background: #dc2626; color: #ffffff; padding: 14px 16px; font-weight: 800; font-size: 16px; border-radius: 8px 8px 0 0;">SECURITY ALERT: Malicious Activity Detected — App Locked</div>
         <div style="padding: 14px 0; color: #1e293b; font-size: 13.5px; line-height: 1.6;">
           <p>The application has automatically entered <b>Under Maintenance</b> mode (<code>${escapeHtml(maintStr)}</code>) to block further access.</p>
@@ -11585,7 +11577,7 @@ backendServices.notifyAppDetailChange = function notifyAppDetailChange(action, k
       '</tr>';
     }
 
-    const bodyHtml = '<div style="font-family: Plus Jakarta Sans, Segoe UI, Arial, sans-serif; max-width: 560px; color: #1e293b; margin: 0 auto;">' +
+    const bodyHtml = '<div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; width:100%; color: #1e293b; margin: 0 auto;">' +
     '<p style="font-size: 14px; line-height: 1.6; color: #334155; margin: 0 0 16px 0;">' +
     'An application configuration setting in <strong>App Details</strong> has been <strong>' + actionBadge.toLowerCase() + '</strong> by <strong>' + escapeHtml(performedByDisplay) + '</strong>:' +
     '</p>' +

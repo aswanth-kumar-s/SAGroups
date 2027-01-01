@@ -3154,6 +3154,63 @@ run("failed task reads raise an error instead of returning a cacheable empty lis
     assert.throws(()=>context.getTasks("owner",{refresh:true}),/Could not load Plan My Day/);
 });
 
+run("Estimated chits route by account, deduct sheet and other interest once and respect manual scope", () => {
+    const {context:c}=makeServer(), b=c.backendServices, sent=[];
+    const mgr="manager@example.test", member="member@example.test", other="other@example.test";
+    vm.runInContext("date.setMonth(2,10)",c);
+    const party=(id,name,email,type="Monthly")=>[id,name,email,"","","",type];
+    const parties=[party("A","XYZ - 1",mgr),party("B","XYZ - 2",mgr),party("C","XYZ - 3",mgr,"Yearly"),
+        party("D","XYZ - 4",mgr),party("E","XYZ - 5",member),party("F","ABC - 1",member),party("G","Other - 1",mgr)];
+    const amounts={A:100,B:0,C:30,D:40,E:50,F:10,G:900};
+    const chitIds=["A","B","C","F"];
+    const matrix=[["","XYZ - 1","XYZ - 2","XYZ - 3","ABC - 1"],[],[],["",true,true,true,true],[],[],["",mgr,mgr,mgr,member]];
+    b.buildChitOverviewMatrix=()=>({values:matrix,chitRows:chitIds.map(id=>[id])});
+    b.readDecryptedFinTab=()=>({rows:parties});
+    b.getAllUserNameEmailPairs=()=>[["Same",mgr],["Same",member],["Other",other]];
+    b.getAllActiveManagerEmails=()=>[mgr];
+    b.getUserManagers=()=>[mgr];
+    b.findUserRowByIdentifier=email=>[mgr,member,other].includes(email)?{row:["Active"],cols:{statusCol:0}}:null;
+    b.buildVirtualPartyGrid=([id])=>({grid:[[],[],...["January","February","March"].map((m,i)=>
+        [m,new Date(2026,2,1),"","",id==="C"?(i+1)*10:amounts[id],"","",chitIds.includes(id)?i+1:"",chitIds.includes(id)?10000:"",chitIds.includes(id)?750:""])]});
+    c.HtmlService={createTemplateFromFile(){return {evaluate(){return {getContent:()=>this.ownersData}}}}};
+    b.sendMail=(subject,to,body,attachment,cc)=>{sent.push({to,body,cc});return true};
+    b.estimatedChitAmount();
+    assert.equal(sent.length,2);
+    const manager=sent.find(x=>x.to===mgr), team=sent.find(x=>x.to===member);
+    assert.equal(manager.cc,null);
+    assert.equal(team.cc,mgr);
+    assert.equal(team.body.grandTotal,990);
+    const xyz=manager.body.Same.organisers.xyz;
+    assert.deepEqual(Array.from(xyz.chitsData,r=>r.interestAmount),[100,"",60]);
+    assert.equal(xyz.payableAmountTotal,2840);
+    assert.equal(xyz.otherInterestTotal,90);
+    assert.equal(xyz.netPayable,2750);
+    assert.equal(manager.body.grandTotal,2750);
+    sent.length=0;
+    b.estimatedChitAmount("last",new Set([mgr]));
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].body.Same.organisers.xyz.interestAmountTotal,100);
+    assert.equal(sent[0].body.Same.organisers.xyz.otherInterestTotal,40);
+    sent.length=0;
+    parties.push(party("H","XYZ - 6",member));
+    amounts.H=80;
+    chitIds.push("H");
+    matrix[0].push("XYZ - 6");
+    matrix[3].push(true);
+    matrix[6].push(member);
+    b.estimatedChitAmount();
+    const abc=sent.find(x=>x.to===mgr).body.Same.organisers.xyz;
+    const abc1=sent.find(x=>x.to===member).body.Same.organisers.xyz;
+    assert.equal(abc.otherInterestTotal,40);
+    assert.equal(abc.netPayable,2800);
+    assert.equal(abc1.interestAmountTotal,80);
+    assert.equal(abc1.otherInterestTotal,50);
+    assert.equal(abc1.netPayable,870);
+    assert.equal(sent.find(x=>x.to===member).body.grandTotal,1860);
+    b.sendMail=()=>false;
+    assert.throws(()=>b.estimatedChitAmount(),/delivery unconfirmed/);
+});
+
 run("auction email uses the preceding month before the overview and subtracts interest only from payable", () => {
     const {context} = makeServer();
     const svc = context.backendServices;
@@ -4406,7 +4463,7 @@ function buildMailFixture() {
     const cell = { name:long,transactiondate:"Dec 15, 2026",principle:value,interest:2,actualinterestamount:200,
         previousmonthbalance:-10,interestamountreceived:100,chitmonth:12,chittype:500000,chitamount:4321,currentbalance:-20 };
     const org = { chitsData:[{currChitTerm:12,lastChitAmount:value,currChitAmount:value,interestAmount:200,payableAmount:value}],
-        lastChitAmountTotal:value,currChitAmountTotal:value,interestAmountTotal:200,payableAmountTotal:value };
+        lastChitAmountTotal:value,currChitAmountTotal:value,interestAmountTotal:200,payableAmountTotal:value,otherInterestTotal:150,netPayable:value-150 };
     const archive = { userName:long,reason:long,timestamp:"Dec 15" };
     for(const key of ["parties","ledger","gold","events","tasks"]) archive[key]=[{partyId:long,description:long,desc:long}];
     function render(name) {
@@ -4451,6 +4508,8 @@ function buildMailFixture() {
                 doc.open();doc.write(html);doc.close();
                 const root=doc.documentElement;
                 const fit=root.scrollWidth<=root.clientWidth+1 && [...doc.querySelectorAll("table,td,div")].every(el=>el.scrollWidth<=el.clientWidth+1);
+                const header=doc.querySelector(".email-header,.email-card-cell").getBoundingClientRect();
+                const flushHeader=header.top<=1 && header.left<=1 && header.width>=root.clientWidth-2;
                 const heading=doc.querySelector("h3");
                 const centered=i>=2 || (heading.textContent.trim()==="SAMPLE" && frame.contentWindow.getComputedStyle(heading).textAlign==="center");
                 const table=doc.querySelector(".report-table");
@@ -4468,7 +4527,7 @@ function buildMailFixture() {
                     }) && table.innerText.includes("Owner Total") &&
                     table.innerText.includes(width<=900?"Amt.":"Amount"));
                 const grid=doc.querySelector(".report-grid");
-                const columns=i===1 ? table.tHead.rows[0].cells.length===5 :
+                const columns=i===1 ? table.tHead.rows[0].cells.length===5 && table.rows[3].cells[0].colSpan===3 && table.rows[3].innerText.includes("Other Interest Total") && table.rows[4].innerText.includes("Net Payable") :
                     i===2 ? doc.querySelectorAll("table thead").length===5 :
                     i===4 ? !grid && doc.querySelector(".email-body-cell a").textContent===doc.querySelector(".email-body-cell a").href :
                     i===5 ? grid.tBodies[0].rows.length===2 && grid.tHead.rows[0].cells.length===8 : true;
@@ -4479,7 +4538,7 @@ function buildMailFixture() {
                 }));
                 const totals=[...doc.querySelectorAll(".owner-card,.grand-total-card,.total-row td,.pocket-row td,.card th,.card td,.report-grid th,.report-grid td,.summary-table th,.summary-table td")];
                 const aligned=i===3 || i===4 || (totals.length>0 && totals.every(el=>frame.contentWindow.getComputedStyle(el).textAlign==="center"));
-                checks.push([labels[i]+" mail fits "+width+"px",fit&&centered&&fields&&columns&&fullWidth&&aligned&&compactGreeting]);
+                checks.push([labels[i]+" mail fits "+width+"px",flushHeader&&fit&&centered&&fields&&columns&&fullWidth&&aligned&&compactGreeting]);
                 if(width<=390) {
                     const before=doc.body.textContent;
                     doc.querySelectorAll("style,link").forEach(node=>node.remove());
