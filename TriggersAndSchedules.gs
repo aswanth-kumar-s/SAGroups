@@ -933,7 +933,6 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     htmlPage.lastMonth = monthNames[prevMonthIndex];
     htmlPage.currMonth = currentMonth.toLowerCase();
     htmlPage.ownersData = subsetOwners;
-    htmlPage.dateAndTime = date.toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
     const htmlContent = htmlPage.evaluate().getContent();
     backendServices.sendMail("Estimated Chit Amount", toAddr, htmlContent, null, ccAddr);
   };
@@ -1221,7 +1220,6 @@ backendServices.prepareOwnerMonthlyReport = function prepareOwnerMonthlyReport(b
     });
     const htmlPage = HtmlService.createTemplateFromFile("OwnerMonthlyReportMail");
     htmlPage.appName = getDynamicAppName();
-    htmlPage.dateAndTime = date.toLocaleString("en-US", { timeZone: "Asia/Kolkata" });
     htmlPage.totalPrinciple = tP;
     htmlPage.ownerDataArr = arr;
     htmlPage.totalActualInterestAmount = tA;
@@ -1788,37 +1786,9 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
       if (!rows || !rows.has(11)) throw new Error("Missing December ledger for an active party.");
       return monthNames.map((month,i)=>rows.get(i) || [p[0],String(year),month,...Array(11).fill("")]);
     };
-    let totalActualInterestAmount = 0,
-    totalAmountReceived = 0,
-    totalChitAmount = 0,
-    totalCurrentBalance = 0;
-
-    let htmlBody = `Dear,<br>Please find the overview of interest amount & chit amount for the year of ${year}.<br><br><div style="width:100%; max-width:100%; margin:8px 0;"><table border='1' class='report-grid' width='100%' style='table-layout:fixed;word-break:break-word;width: 100%; border-collapse: collapse; font-size: 12.5px;'><thead><tr><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Name</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Actual Interest Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Interest Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total Chit Amount</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Balance</th></tr></thead><tbody>`;
-
-    partiesRows
-    .filter((p) => !backendServices.isClosedFinanceParty(p))
-    .forEach((p) => {
-      const { grid } = backendServices.buildVirtualPartyGrid(p,monthsFor(p));
-      const totalRow = grid.find((r) => String(r[0] || "").trim().toLowerCase() === "total") || grid[14] || [];
-      const actualInterestAmount = Number(totalRow[4]) || 0;
-      const amountReceived = Number(totalRow[6]) || 0;
-      const chitAmount = Number(totalRow[9]) || 0;
-      const currentBalance = Number(totalRow[10]) || 0;
-
-      htmlBody += `<tr><td align='center' style='text-align:center;padding:6px 2px;'>${escapeHtml(p[1])}</td><td align='center' style='text-align:center;padding:6px 2px;'>${actualInterestAmount}</td><td align='center' style='text-align:center;padding:6px 2px;'>${amountReceived}</td><td align='center' style='text-align:center;padding:6px 2px;'>${chitAmount}</td><td align='center' style='text-align:center;padding:6px 2px;'>${currentBalance}</td></tr>`;
-
-      totalActualInterestAmount += actualInterestAmount;
-      totalAmountReceived += amountReceived;
-      totalChitAmount += chitAmount;
-      totalCurrentBalance += currentBalance;
-    });
-
-    htmlBody += `<tr><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>Total</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>${totalActualInterestAmount}</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>${totalAmountReceived}</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>${totalChitAmount}</th><th align='center' style='text-align:center;font-weight: bold; padding:6px 2px;'>${totalCurrentBalance}</th></tr></tbody></table></div><br><b>${year} Backup Sheet Url:</b> ${backup.getUrl()}`;
-    htmlBody += `<br><br><b><center>✨ Advance Happy New Year ${year + 1}!!! ✨</center></b><br><br><span>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</span>`;
-
-    const attachment = Utilities.newBlob(b.redactEmailAddresses(htmlBody,true),"text/html","Yearly Report.html")
-      .getAs(MimeType.PDF).setName(year+" - Yearly Report.pdf");
-    if (!attachment || !attachment.getBytes().length) throw new Error("Empty annual PDF. Ledger unchanged.");
+    const backupUrl = backup.getUrl();
+    if (!backupUrl || backupUrl.match(/^https:\/\/docs\.google\.com\/spreadsheets\/d\/([\w-]+)(?:[/?#]|$)/)?.[1] !== record.backup) throw new Error("Invalid annual backup URL. Ledger unchanged.");
+    const htmlBody = `<p><a href="${escapeHtml(backupUrl)}">${escapeHtml(backupUrl)}</a></p>`;
     const mgrTarget = b.getAllActiveManagerEmails().join(",");
     if (!mgrTarget) throw new Error("No active managers for annual report.");
     const nextLedgerRows = allLedgerRows.filter(r=>!active.has(r[0]) || Number(r[1])!==year);
@@ -1886,7 +1856,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
     if (originalSpreadsheet.getName() !== nextYearWbName) DriveApp.getFileById(id).setName(nextYearWbName);
     b.invalidateFinCache();
     checkpoint("sending");
-    if (!b.sendMail("Yearly Finance Report",mgrTarget,htmlBody,[attachment])) {
+    if (!b.sendMail("Yearly Finance Report",mgrTarget,htmlBody,null,null,null,null,{ backupUrl })) {
       checkpoint("review");
       throw new Error("Annual delivery uncertain. Check Sent mail before retrying.");
     }
@@ -2125,7 +2095,7 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
             escapeHtml(birthday.message) + "</p>";
           const managers = backendServices.getNotificationManagers(birthday.email).join(",");
           const sent = backendServices.sendMail(birthday.subject, birthday.email, body, null, managers, null, null,
-            { explicitRecipients: true, replyToAccount: birthday.email });
+            { explicitRecipients: true, replyToAccount: birthday.email, greetingName: name });
           if (sent) countSent++;
           else failure = "VIP send was not confirmed. Check Sent before retrying.";
         }
@@ -2220,12 +2190,7 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
             <p style="font-size: 14px; line-height: 1.65; color: #334155; margin: 0 0 20px 0;">
               May your year ahead be blessed with good health, continued success, immense happiness, and great personal accomplishments!
             </p>
-            <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 20px;">
-              <p style="margin: 0; font-size: 13px; color: #64748b;">
-                With highest regards and endless gratitude,<br>
-                <strong style="color: #1e293b;">Team ${escapeHtml(getDynamicAppName())}</strong>
-              </p>
-            </div>
+
           `;
         } else {
           bodyContent = `
@@ -2248,16 +2213,12 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
                 &#127800; &ldquo;On your special day and in every chapter ahead, know from the bottom of my heart: I'm there for you always! Have an unforgettable celebration! &#127881;&rdquo;
               </p>
             </div>
-            <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 20px;">
-              <p style="margin: 0; font-size: 13px; color: #64748b;">
-                Warmest regards and love,<br>
-                <strong style="color: #1e293b;">Team ${escapeHtml(getDynamicAppName())}</strong>
-              </p>
-            </div>
+
           `;
         }
 
-        if (backendServices.sendMail(subject, email, bodyContent, null, backendServices.getNotificationManagers(email).join(","))) countSent++;
+        const closing = isAdminOrManager ? "With highest regards and endless gratitude" : "Warmest regards and love";
+        if (backendServices.sendMail(subject, email, bodyContent, null, backendServices.getNotificationManagers(email).join(","), null, null, { closing })) countSent++;
         else if (!failure) failure = "Birthday send was not confirmed. Check Sent before retrying.";
         try {
           if (!globalThis.birthdayTasksByManager) globalThis.birthdayTasksByManager = new Map();
@@ -2697,10 +2658,6 @@ backendServices.sendDailyIpoGmpEmail = function sendDailyIpoGmpEmail(allowedEmai
         <strong>Reference:</strong> Subscription data from <em>investorgain.com</em>.
       </div>
 
-      <div style="border-top: 1px solid #e2e8f0; padding-top: 16px; margin-top: 22px; font-size: 13px; color: #475569;">
-        Thanks,<br>
-        <strong style="color: #1e293b;">Team ${escapeHtml(getDynamicAppName())}</strong>
-      </div>
     `;
 
     if (!backendServices.sendMail(emailSubject, activeEmails.join(","), emailBody, null, null, false, null, { replyToAllManagers: true })) return "Error - Failed to send the IPO Subscription Alert.";

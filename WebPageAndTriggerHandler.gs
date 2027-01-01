@@ -760,14 +760,6 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
   }
 
   const titleText = subject ? subject.toString().replace(/</g, "&lt;").replace(/>/g, "&gt;") : getDynamicAppName() + " Notification";
-  const dateStr = new Intl.DateTimeFormat("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit"
-  }).format(new Date());
-
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -784,11 +776,10 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
     }
     @media (prefers-color-scheme: dark) {
       body, .email-outer-wrap { background-color: #000 !important; }
-      .email-main-card, .email-footer { background-color: #17141b !important; border-color: #39343e !important; }
+      .email-main-card { background-color: #17141b !important; border-color: #39343e !important; }
       .email-body-cell { color: #f0f1f3 !important; }
       .email-title { color: #ffffff !important; }
       .email-subtitle { color: #ffffff !important; }
-      .email-footer-note { color: #cbd5e1 !important; }
     }
     .email-main-card, .email-outer-wrap, .email-main-card table { table-layout: fixed; width: 100%; }
     .email-main-card td, .email-main-card th, .email-main-card div, .email-main-card a {
@@ -834,28 +825,6 @@ function wrapModernEmailTemplate(subject, body, options = {}) {
             </td>
           </tr>
 
-          <!-- Security Callout -->
-          <tr>
-            <td class="email-card-cell" style="padding:0 28px 20px 28px;">
-              <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0" style="background-color:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px 14px;">
-                <tr>
-                  <td style="font-size:11.5px; color:#475569; line-height:1.5;">
-                    <strong style="color:#1e293b;">Security Notice:</strong> This is an automated communication. Never share your security PIN, OTP, or account credentials with anyone.
-                    <!--APP_MAIL_SECURITY_DETAILS-->
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
-
-          <!-- Footer -->
-          <tr>
-            <td class="email-footer" style="background-color:#f8fafc; padding:18px 28px; border-top:1px solid #e2e8f0; text-align:center;">
-              <p class="email-footer-note" style="margin:0 0 4px; font-size:11.5px; color:#475569 !important; font-weight:600;">
-                Generated on ${dateStr}
-              </p>
-            </td>
-          </tr>
         </table>
       </td>
     </tr>
@@ -1163,18 +1132,18 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
   } else if (/^(?:pin reset(?: otp)?|reset pin|security pin updated)$/i.test(suppliedSubject)) {
     cleanSubject = PIN_RESET_SUBJECT;
   }
-  const compactBody = String(body || "").replace(/(?:<br\s*\/?>(?:\s|&nbsp;)*)+(?=<(?:p|b|strong)\b[^>]*>(?:\s*<(?:b|strong|i)\b[^>]*>)*\s*(?:Thanks|Thank you|Best regards|Warm regards)\b)/gi, "");
-  const tightenedBody = compactBody.replace(/<(p|div|span)(\b[^>]*)>(?=\s*(?:<(?:b|strong|i|em)\b[^>]*>\s*)*(?:Thanks|Best regards|Warmest regards)\b)/gi, (tag, name, attrs) => {
-    const spacing = "margin-top:6px !important;padding-top:0 !important;";
-    return /\bstyle\s*=\s*(["'])/.test(attrs)
-      ? "<" + name + attrs.replace(/(\bstyle\s*=\s*["'])/, "$1" + spacing) + ">"
-      : "<" + name + attrs + ' style="' + spacing + '">';
-  });
+  const closing = mailMeta?.closing || "Thanks";
+  const tightenedBody = String(body || "")
+    .replace(/(?:<br\s*\/?>\s*)*<(b|strong)>(?:<i>)?Thanks,<br>Team [^<]+(?:<\/i>)?<\/\1>/gi, "")
+    .replace(/<(p|div|span|li|a|strong|b|em|i)\b[^>]*>/gi, tag =>
+      tag.replace(/(\sstyle\s*=\s*)(["'])(.*?)\2/i, (_, attr, quote, css) =>
+        attr + quote + css.replace(/font-size\s*:\s*[\d.]+px\s*(?:!important)?/gi, "font-size:inherit") + quote));
   let recipientName = "";
   if (to.length === 1) {
     try {
-      const record = backendServices.getAllUserNameEmailPairs().find(row => extractCleanEmail(row[1]) === to[0]);
-      const name = String(record?.[0] || "").split("(")[0].trim();
+      const configured = mailMeta?.greetingName;
+      const name = String(configured || backendServices.getAllUserNameEmailPairs()
+        .find(row => extractCleanEmail(row[1]) === to[0])?.[0] || "").split("(")[0].trim();
       if (name && !name.includes("@")) recipientName = name;
     } catch (err) {
       console.warn("Recipient name unavailable. Using a generic greeting.");
@@ -1207,6 +1176,12 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
         (_, closing, tag) => closing + styleGap(tag, "margin-top:0!important;"));
     bodyWithGreeting = before + greeting + after;
   }
+  const closingMarker = "<!--APP_MAIL_CLOSING-->";
+  if (!bodyWithGreeting.includes(closingMarker)) {
+    bodyWithGreeting = /<\/body>/i.test(bodyWithGreeting)
+      ? bodyWithGreeting.replace(/<\/body>/i, closingMarker + "</body>")
+      : bodyWithGreeting + closingMarker;
+  }
   const wrappedBody = wrapModernEmailTemplate(cleanSubject, bodyWithGreeting)
     .replace(/<a\b[^>]*>/gi, tag => tag.replace(/\s+href\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s>]+)/gi,
       (attribute, doubleQuoted, singleQuoted) => {
@@ -1218,18 +1193,17 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
   const loginEmail = mailMeta?.approvalLoginEmail;
   const loginNote = loginEmail && to.length === 1 && loginEmail === to[0] && !cc.length && !bcc.length
     ? "<p><strong>Email for login:</strong> " + escapeHtml(loginEmail) + "</p>" : "";
-  const contactNote = masked.includes(MAIL_CONTACT_NOTE) ? "" : '<p style="margin:6px 0 0;">' + MAIL_CONTACT_NOTE + "</p>";
   const emailChange = mailMeta?.emailChange;
   const changeNote = emailChange && to.length === 1 && to[0] === emailChange.next && !bcc.length &&
     backendServices.isValidMailbox(emailChange.previous) && backendServices.isValidMailbox(emailChange.next)
     ? "<p>Your sign-in email changed from <strong>" + escapeHtml(emailChange.previous) + "</strong> to <strong>" + escapeHtml(emailChange.next) + "</strong>. Use the new address to sign in.</p>" : "";
-  const securityDetails = loginNote + changeNote + contactNote;
-  const securityMarker = "<!--APP_MAIL_SECURITY_DETAILS-->";
-  const fallbackNotice = '<div style="max-width:600px;margin:12px auto;padding:12px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;color:#475569;font-size:12px;"><strong>Security Notice</strong>' + securityDetails + "</div>";
-  const htmlBody = masked.includes(securityMarker) ? masked.replace(securityMarker, () => securityDetails)
-    : (!securityDetails ? masked : (/<\/body>/i.test(masked) ? masked.replace(/<\/body>/i, () => fallbackNotice + "</body>") : masked + fallbackNotice));
+  const signature = '<p style="margin:12px 0 0;line-height:1.5;"><strong><em>' + escapeHtml(closing) +
+    ',<br>Team SA Groups</em></strong></p>';
+  const footer = '<p style="margin:12px 0 0;color:#6b7280;text-align:center;">' + MAIL_CONTACT_NOTE + '</p>';
+  const htmlBody = masked.replace(closingMarker, () => loginNote + changeNote + signature + footer);
   const plainChange = changeNote ? "Your sign-in email changed from " + emailChange.previous + " to " + emailChange.next + ". Use the new address to sign in.\n\n" : "";
-  const plainBody = (recipientName ? "Dear " + recipientName + "," : "Dear,") + "\n" + plainChange + (loginNote ? "Use " + loginEmail + " and your PIN to sign in.\n\n" : "") + MAIL_CONTACT_NOTE;
+  const plainBackup = mailMeta?.backupUrl ? mailMeta.backupUrl + "\n\n" : "";
+  const plainBody = (recipientName ? "Dear " + recipientName + "," : "Dear,") + "\n" + plainBackup + plainChange + (loginNote ? "Use " + loginEmail + " and your PIN to sign in.\n\n" : "") + closing + ",\nTeam SA Groups\n\n" + MAIL_CONTACT_NOTE;
   const attachments = attachment ? (Array.isArray(attachment) ? attachment : [attachment]) : [];
 
   const delivery = queueDelivery;

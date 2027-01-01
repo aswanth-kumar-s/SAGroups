@@ -85,14 +85,6 @@
         margin: 22px 0;
         text-align: center;
       }
-      .email-footer {
-        background-color: #f8fafc;
-        padding: 18px 28px;
-        border-top: 1px solid #e2e8f0;
-        text-align: center;
-        font-size: 12px;
-        color: #94a3b8;
-      }
       @media only screen and (max-width: 640px) {
         .email-wrapper {
           padding: 8px 0 !important;
@@ -101,8 +93,7 @@
           border-radius: 8px !important;
         }
         .email-header,
-        .email-body,
-        .email-footer {
+        .email-body {
           padding: 14px 4px !important;
         }
 
@@ -111,7 +102,7 @@
           font-size: 14px !important;
         }
         .email-body p {
-          font-size: 14.5px !important;
+          font-size: 13px !important;
           line-height: 1.55 !important;
         }
         .grand-total-card {
@@ -215,21 +206,9 @@
             </div>
           </div>
 
-          <p style="margin-bottom: 0; font-size: 14px; color: #64748b; line-height: 1.5;">
-            <strong>Thanks,<br>Team <?= appName ?></strong>
-          </p>
-        </div>
-
-        <div class="email-footer" style="box-sizing:border-box;background-color:#f8fafc;color:#64748b;text-align:center;padding:14px 8px;font-size:12px;">
-          <p style="margin: 0 0 4px; font-weight: 600; color: #64748b;">
-            <?= appName ?>
-          </p>
-          <p style="margin: 0;">
-            Report generated as of <?= dateAndTime ?>
-          </p>
+          <!--APP_MAIL_CLOSING-->
         </div>
       </div>
     </div>
-      <p style="font-size:13px;color:#475569;text-align:center;">This mailbox is not monitored. Use Contact Us in the app for help.</p>
 </body>
 </html>

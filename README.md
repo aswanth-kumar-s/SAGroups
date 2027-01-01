@@ -104,7 +104,7 @@ Allow separate time windows for dependent jobs. The Manager Portal can run eithe
 
 ## Annual reset and retry recovery
 
-Keep one daily resetSheets trigger after the month-end work in India time. On December 31 the script locks the reset, checks the backup against Parties and MonthlyLedger, prepares a nonempty PDF and verifies the next ledger before mailing managers. Current active rows roll into January. Closed parties and other years are retained. A completed run skips repeats. Leave annual_rollover_<workbook ID> in Script Properties. It holds one rolling checkpoint per Finance workbook.
+Keep one daily resetSheets trigger after the month-end work in India time. On December 31 the script locks the reset, checks the backup against Parties and MonthlyLedger, validates the backup URL and verifies the next ledger before mailing managers only the backup link. Drive permissions are unchanged. Current active rows roll into January. Closed parties and other years are retained. A completed run skips repeats. Leave annual_rollover_<workbook ID> in Script Properties. It holds one rolling checkpoint per Finance workbook.
 
 If a run stops, pause edits and inspect Executions, Drive, the checkpoint and Sent mail. Check the backup ID and the December rows before any recovery. A repeat December 31 run can resume a verified backup or ledger write. An interrupted copy, conflicting data, an unfinished previous year or uncertain delivery needs manual reconciliation. Never clear the checkpoint to force another run. After December 31 the daily trigger does not catch up automatically.
 
@@ -140,7 +140,7 @@ Measure cold and warm loads through visible results on a test deployment. Check 
 
 ## Email layout and delivery
 
-Publish the three Mail HTML templates together with TriggersAndSchedules.gs and WebPageAndTriggerHandler.gs. For one To address, the greeting uses the matching Users name. Unknown or multiple recipients receive a generic greeting. CC and BCC do not determine the greeting.
+Publish the three Mail HTML templates together with TriggersAndSchedules.gs and WebPageAndTriggerHandler.gs. For one To address, the greeting uses the matching Users name. Unknown or multiple recipients receive a generic greeting. CC and BCC do not determine the greeting. VIP greetings prefer vipBirthdayName. Body text follows the yearly email (14px desktop, 13px mobile), with compact mobile tables. A bold italic closing and Team SA Groups precede the gray mailbox note. Login and email-change details remain restricted to their intended recipients.
 
 Monthly reports retain all 11 columns in one table per owner with shorter headings on narrow screens. Chrome automation renders the monthly report, estimated chit amounts, archive, annual report, chit profit scenarios, shared summary tables and notification wrapper at 320, 360, 390, 768 and 1024 pixels. The checks cover centered totals, use of the available message width and horizontal overflow. At the three phone widths, a second pass removes embedded and linked stylesheets and checks that borders, header colors, text and width survive. Confirm the result with a newly delivered message in the target email client after deployment.
 
