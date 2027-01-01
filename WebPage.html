@@ -11428,9 +11428,13 @@
                   </div>
               </div>
               <div class="trigger-action-grid">
+                  ${isAdminUser() ? `<button type="button" class="btn trigger-action-btn" onclick="reviewAnnualFinanceBackups()">
+                      <span>Review Annual Backups</span>
+                      <span>Review past Finance backups before moving them to Drive trash. The live workbook stays in place.</span>
+                  </button>` : ""}
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualAction('executeManualAccrueDailyBills', 'Run daily bill accrual now?', 'Daily bill accrual completed.', 'Error running daily bill accrual')">
                       <span>Accrue Daily Bills</span>
-                      <span>Calculates and accrues today's app and email access bills for active users.</span>
+                      <span>Calculates and accrues today's app and email access bills for active non-internal users.</span>
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualAction('executeManualCheckMaxSafeUsers', 'Check total user count against maxSafeUsers now?', 'Max safe users check completed.', 'Error checking max safe users')">
                       <span>Check Max Safe Users</span>
@@ -11490,11 +11494,11 @@
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualMonthlyBills()">
                       <span>Send Monthly Bills</span>
-                      <span>Emails monthly access bills to active users (CC: group) and resets unpaid flags.</span>
+                      <span>Emails monthly bills to active non-internal users.</span>
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualEnforceBillPayments()">
                       <span>Enforce Monthly Bill Payments</span>
-                      <span>Moves unpaid non-internal users to Pending Bill Payment or resets paid flags.</span>
+                      <span>Moves unpaid non-internal users to Pending Bill Payment.</span>
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="openMonthTriggerPrompt('executeManualEstimatedChitEmail', 'Send Estimated Chit Email')">
                       <span>Send Estimated Chit Email</span>
@@ -17172,7 +17176,28 @@
       }
 
 
-      // Executes a server-side manual trigger endpoint with confirmation, loading state, and error handling.
+      function reviewAnnualFinanceBackups(confirmation = "") {
+          if (!isAdminUser() || !document.getElementById("modal") || !document.getElementById("modal-body")) return;
+          const epoch = window.appAuthEpoch;
+          beginLoad();
+          google.script.run.withFailureHandler(err => {
+              endLoad();
+              showToast(err.message || "Unable to review annual backups.");
+          }).withSuccessHandler(result => {
+              endLoad();
+              if (epoch !== window.appAuthEpoch || !isAdminUser()) return;
+              if (result.message) return showToast(result.message);
+              if (!result.names.length) return showToast("No verified past-year backups available." + result.note);
+              if (!document.getElementById("modal") || !document.getElementById("modal-body")) return;
+              const message = "Keep " + result.kept + ".\n\nMove these files to Drive trash?\n" +
+                  result.names.map(name => "• " + name).join("\n") +
+                  "\n\nLinks in past yearly emails may stop working. This cannot be undone in the app." + result.note;
+              showCustomConfirmModal("Review annual backups", message,
+                  () => reviewAnnualFinanceBackups(result.signature), "Move to trash");
+              document.getElementById("modal-body").firstElementChild.style.whiteSpace = "pre-line";
+          }).reviewAnnualFinanceBackups(getAuthToken(), confirmation);
+      }
+
       function triggerManualAction(serverFn, confirmMsg, defaultSuccessMsg, errorPrefix, onDone) {
           const execAction = () => {
               document.body.classList.add("loading");
@@ -17712,7 +17737,7 @@
       function triggerManualMonthlyBills() {
           triggerManualAction(
               "executeManualMonthlyBills",
-              "Send monthly bill emails to all active users now? Non-internal users will have Bill Paid? reset to unchecked.",
+              "Send monthly bills to active non-internal users now?",
               "Monthly bill emails processed",
               "Error sending monthly bills"
           );
@@ -17722,7 +17747,7 @@
       function triggerManualEnforceBillPayments() {
           triggerManualAction(
               "executeManualEnforceBillPayments",
-              "Enforce monthly bill payments now? Unpaid non-internal paid users will be set to Pending Bill Payment, and paid users will have Bill Paid? unchecked.",
+              "Enforce monthly bill payments now? Unpaid non-internal users will move to Pending Bill Payment.",
               "Bill payment enforcement completed",
               "Error enforcing bill payments",
               () => {

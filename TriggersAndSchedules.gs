@@ -1648,6 +1648,67 @@ backendServices.reminderForAssigningZero = function reminderForAssigningZero(all
   });
 };
 
+backendServices.completedFinanceBackups = function completedFinanceBackups(record) {
+  if (!record || record.stage !== "complete") return [];
+  const backups = [...(record.history || [])];
+  if (record.backup && !record.trashed) {
+    const { year, original, backup } = record;
+    const base = original.replace(/\b\d{4}\b/g, "").replace(/\s{2,}/g, " ").trim();
+    const name = (original.includes(String(year)) ? original : base + " " + year) + " Backup";
+    backups.push({ year, backup, name });
+  }
+  return backups;
+};
+
+function reviewAnnualFinanceBackups(authToken, confirmation = "") {
+  const session = requireAuthSession(authToken, { requireAdmin: true });
+  if (!session) throw new Error("Admin access required.");
+  return withScriptLock(() => {
+    const live = backendServices.getSpreadsheet();
+    const liveId = live.getId();
+    const store = PropertiesService.getScriptProperties();
+    const key = "annual_rollover_" + liveId;
+    const record = JSON.parse(store.getProperty(key) || "null");
+    if (record && record.stage !== "complete") throw new Error("Finish the annual rollover before cleaning up backups.");
+    const year = Number(formatDateIST(new Date(), "yyyy-MM-dd").slice(0, 4));
+    const files = new Map();
+    const skipped = [];
+    for (const item of backendServices.completedFinanceBackups(record)) {
+      if (!Number.isInteger(item.year) || item.year >= year || !item.backup || item.backup === liveId) continue;
+      try {
+        const file = DriveApp.getFileById(item.backup);
+        if (file.isTrashed()) continue;
+        if (file.getId() !== item.backup || file.getMimeType() !== MimeType.GOOGLE_SHEETS ||
+            file.getName() !== item.name || !item.name.endsWith(" Backup")) {
+          skipped.push(item.year);
+          continue;
+        }
+        files.set(item.backup, { file, name: item.name, modified: file.getLastUpdated().getTime() });
+      } catch (err) { skipped.push(item.year); }
+    }
+    const kept = live.getName();
+    const names = [...files.values()].map(entry => entry.name);
+    const signature = computeSha256Hex(JSON.stringify([session.email, liveId, kept, year,
+      [...files].map(([id, entry]) => [id, entry.name, entry.modified])]));
+    const note = skipped.length ? " Skipped unverified backups for " + skipped.join(", ") + "." : "";
+    if (!confirmation) return { names, kept, signature, note };
+    if (!files.size || confirmation !== signature) throw new Error("Backup list changed. Review it again.");
+    let moved = 0;
+    for (const [id, entry] of files) {
+      try {
+        entry.file.setTrashed(true);
+      } catch (err) {
+        throw new Error("Moved " + moved + " backup(s). Check Drive permissions and review the remaining files.");
+      }
+      moved++;
+      if (id === record.backup) record.trashed = true;
+      record.history = (record.history || []).filter(item => item.backup !== id);
+      store.setProperty(key, JSON.stringify(record));
+    }
+    return { message: "Moved " + moved + " annual backup(s) to Drive trash." + note };
+  });
+}
+
 /**
 * Annual trigger that archives and resets finance sheets for the new calendar year.
 */
@@ -1670,7 +1731,7 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
     if (previous && (previous.year > year || (previous.year < year && previous.stage !== "complete")))
       throw new Error("Review the previous annual rollover before proceeding.");
     const record = previous && previous.year === year ? previous :
-      {year,original:originalSpreadsheet.getName().trim()};
+      {year,original:originalSpreadsheet.getName().trim(),history:b.completedFinanceBackups(previous)};
     if (["sending","review"].includes(record.stage)) throw new Error("Check Sent mail and the annual rollover checkpoint. Automatic resend blocked.");
     const checkpoint = stage => {
       record.stage = stage;

@@ -3497,6 +3497,48 @@ run("synthetic sorting keeps owners aligned and profit reports respect 12 and 24
     assert.equal(sent.length,2);
 });
 
+run("annual backup cleanup checks permissions, completed rollover IDs, live workbook and preview freshness", () => {
+    const {context:c, properties}=makeServer(), b=c.backendServices;
+    const key="annual_rollover_live", moved=[];
+    c.requireAuthSession=(token,opts)=>{assert.equal(opts.requireAdmin,true);return token==="admin"?{email:"test@example.test",roleLower:token}:null;};
+    b.getSpreadsheet=()=>({getId:()=>"live",getName:()=>"Finance 2027"});
+    c.formatDateIST=()=>"2027-01-01";
+    c.MimeType={GOOGLE_SHEETS:"sheet"};
+    let modified=10;
+    c.DriveApp={getFileById(id){
+        assert(!["live","current"].includes(id));
+        return {getId:()=>id,getName:()=>id==="older"?"Finance 2025 Backup":id==="old"?"Finance 2026 Backup":"Unrelated",
+            getMimeType:()=>"sheet",isTrashed:()=>moved.includes(id),getLastUpdated:()=>new Date(modified),
+            setTrashed(flag){assert.equal(flag,true);moved.push(id)}};
+    }};
+    const review=c.reviewAnnualFinanceBackups;
+    assert.throws(()=>review("manager"),/Admin access/);
+    assert.equal(review("admin").names.length,0);
+    const record={year:2026,original:"Finance 2026",backup:"old",stage:"written",history:[
+        {year:2025,backup:"older",name:"Finance 2025 Backup"},
+        {year:2027,backup:"current",name:"Finance 2027 Backup"},
+        {year:2024,backup:"live",name:"Finance 2024 Backup"},
+        {year:2023,backup:"renamed",name:"Finance 2023 Backup"}]};
+    properties.set(key,JSON.stringify(record));
+    assert.throws(()=>review("admin"),/Finish the annual/);
+    record.stage="complete";
+    properties.set(key,JSON.stringify(record));
+    const preview=review("admin");
+    assert.deepEqual(Array.from(preview.names),["Finance 2025 Backup","Finance 2026 Backup"]);
+    assert.match(preview.note,/2023/);
+    modified++;
+    assert.throws(()=>review("admin",preview.signature),/changed/);
+    assert.throws(()=>review("admin","live"),/changed/);
+    assert.deepEqual(moved,[]);
+    const next=review("admin");
+    assert.match(review("admin",next.signature).message,/Moved 2/);
+    assert.deepEqual(moved,["older","old"]);
+    assert.equal(JSON.parse(properties.get(key)).stage,"complete");
+    assert.equal(review("admin").names.length,0);
+    assert.throws(()=>review("admin",next.signature),/changed/);
+    assert.equal(moved.length,2);
+});
+
 run("resetSheets dummy-workbook test: skips closed parties, rolls over chit terms, and sends yearly report", () => {
     const { context, users, emails } = makeServer();
     const services = context.backendServices;
