@@ -92,7 +92,7 @@ Use Asia/Kolkata for the project and timers. Install one trigger per handler. Re
 | checkMaxSafeUsersScheduled | Day timer, daily | Alerts managers above maxSafeUsers |
 | notifyChitsEndingInTwoMonths | Day timer, daily | First day of the month |
 | estimatedChitAmount | Month timer, 25th | Runs on every invocation |
-| enforceMonthlyBillPayments | Day timer, daily | Configured day, capped at month-end |
+| enforceMonthlyBillPayments | Day timer, daily | Configured day, capped at month-end. Internal employees are exempt. |
 | reminderForAssigningZero | Month timer, 27th | Queue one email per new consolidated Plan My Day task for the owner or assigned manager |
 | assignZeros | Month timer, 28th | Fill missing entries and carry balances forward |
 | prepareOwnerMonthlyReport, sendMonthlyBills, sendChitProfitMail | Separate daily timers | Last calendar day, after zero assignment and daily accrual |
@@ -103,6 +103,8 @@ For January through November, assignZeros recalculates changed parties and saves
 Allow separate time windows for dependent jobs. The Manager Portal can run either alert check on demand. Annual reset is scheduled only.
 
 ## Annual reset and retry recovery
+
+Internal employees accrue no daily charges, receive no monthly bill or overdue notices (including copies), and retain their account status during billing enforcement. Existing balances are preserved. Scheduled and manual billing use the same exemption. Queued bills recheck the employee flag before delivery.
 
 Keep one daily resetSheets trigger after the month-end work in India time. On December 31 the script locks the reset, checks the backup against Parties and MonthlyLedger, validates the backup URL and verifies the next ledger before mailing managers only the backup link. Drive permissions are unchanged. Current active rows roll into January. Closed parties and other years are retained. A completed run skips repeats. Leave annual_rollover_<workbook ID> in Script Properties. It holds one rolling checkpoint per Finance workbook.
 

@@ -107,7 +107,7 @@ function executeManualTaskReminders(authToken) {
 }
 
 /**
-* Manually dispatches monthly bill emails to all active users.
+* Manually dispatches monthly bills to active non-internal users.
 */
 function executeManualMonthlyBills(authToken) {
   return backendServices.executeManualTriggerAction((s) => backendServices.sendMonthlyBills(true, backendServices.getManualTriggerScopeSet(s)), "Success - Monthly bill emails processed", authToken, "executeManualMonthlyBills");
@@ -659,9 +659,10 @@ backendServices.cleanupOldClosedTasks = function cleanupOldClosedTasks(daysOverr
   }
 };
 
-/**
-* Runs on the 15th of each month: sets unpaid non-internal users to Pending Bill Payment, or unchecks Mark Bill Paid if already paid.
-*/
+backendServices.isBillableUser = function isBillableUser(row, cols) {
+  return backendServices.isActiveAccount(row[cols.statusCol]) && !isTruthyUserFlag(row[cols.internalEmployeeCol]);
+};
+
 backendServices.billCents = function billCents(value) {
   if (!/^\d+(?:\.\d{1,2})?$/.test(String(value ?? "").trim())) return null;
   const cents = Math.round(Number(value) * 100);
@@ -714,9 +715,10 @@ backendServices.accrueDailyBills = function accrueDailyBills(allowedEmails = nul
     if (!backendServices.isMonetaryBillHeader(rows[0][cols.billPaidCol])) return 0;
     let updated = 0;
     const amounts = rows.slice(1).map((row, index) => {
+      if (!backendServices.isBillableUser(row, cols)) return [raw[index + 1][cols.billPaidCol]];
       const email = extractCleanEmail(row[cols.emailCol]);
       const bill = backendServices.readBillAmount(row[cols.billPaidCol]);
-      if (!email || !backendServices.isActiveAccount(row[cols.statusCol]) || (allowedEmails && !allowedEmails.has(email)) || isTruthyUserFlag(row[cols.internalEmployeeCol]) || bill.day >= day) return [raw[index + 1][cols.billPaidCol]];
+      if (!email || (allowedEmails && !allowedEmails.has(email)) || bill.day >= day) return [raw[index + 1][cols.billPaidCol]];
       const dailyCharge = backendServices.normalizeCurrentAccess(row[cols.moduleAccessCol]).reduce((total, item) => total + (rates.get(item) || 0), 0);
       if (dailyCharge === 0) return [raw[index + 1][cols.billPaidCol]];
       const cents = bill.cents + dailyCharge;
@@ -751,9 +753,10 @@ backendServices.enforceMonthlyBillPayments = function enforceMonthlyBillPayments
     const cols = getUsersColumnIndices(rows[0]);
     let blocked = 0;
     rows.slice(1).forEach((row, index) => {
+      if (!backendServices.isBillableUser(row, cols)) return;
       const email = extractCleanEmail(row[cols.emailCol]);
       const bill = backendServices.readBillAmount(row[cols.billPaidCol]);
-      if (!email || !backendServices.isActiveAccount(row[cols.statusCol]) || !bill.cents || isTruthyUserFlag(row[cols.internalEmployeeCol]) || (allowedEmails && !allowedEmails.has(email))) return;
+      if (!email || !bill.cents || (allowedEmails && !allowedEmails.has(email))) return;
       sheet.getRange(index + 2, cols.statusCol + 1).setValue(backendServices.encryptValue("Pending Bill Payment"));
       const cc = backendServices.getNotificationManagers(email).join(",");
       const body = "<p align=\"center\" style=\"text-align:center;width:100%;\">Your outstanding balance is <strong>₹" + (bill.cents / 100).toFixed(2) + "</strong>. Your sign-in is paused until payment is recorded.</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
@@ -1417,6 +1420,15 @@ backendServices.processSingleAsyncNotificationTask = function processSingleAsync
     return backendServices.sendEmailChangeRequestedNotice(task);
   } else if (task.type === "sendMail" && task.toEmail) {
     try {
+      if (task.subject === "Monthly Bill" || task.subject === "Payment Overdue") {
+        const users = backendServices.getAllUsersSheetData();
+        const cols = getUsersColumnIndices(users[0]);
+        const internal = new Set(users.slice(1).filter(row => isTruthyUserFlag(row[cols.internalEmployeeCol]))
+          .map(row => extractCleanEmail(row[cols.emailCol])));
+        if (internal.has(extractCleanEmail(task.toEmail))) return true;
+        const excludeInternal = list => backendServices.mailboxes(list).filter(email => !internal.has(email)).join(",");
+        task = { ...task, ccEmail: excludeInternal(task.ccEmail), bccEmail: excludeInternal(task.bccEmail) };
+      }
       let attachment = null;
       if (task.icsSpec && task.icsSpec.content) {
         const calendar = task.icsSpec.content.split(/\r?\n/).map(line => {
@@ -2779,13 +2791,12 @@ backendServices.sendMonthlyBills = function sendMonthlyBills(bypassDateCheck = f
     const month = formatDateIST(now, "yyyy-MM");
     let sent = 0;
     rows.slice(1).forEach((row, index) => {
+      if (!backendServices.isBillableUser(row, cols)) return;
       const email = extractCleanEmail(row[cols.emailCol]);
       const bill = backendServices.readBillAmount(row[cols.billPaidCol]);
-      if (!email || !backendServices.isActiveAccount(row[cols.statusCol]) || (allowedEmails && !allowedEmails.has(email)) || bill.invoiceMonth === month) return;
+      if (!email || (allowedEmails && !allowedEmails.has(email)) || bill.invoiceMonth === month) return;
       const name = escapeHtml(String(row[cols.nameCol] || "Portal user").split("(")[0].trim());
-      const internal = isTruthyUserFlag(row[cols.internalEmployeeCol]);
-      const text = internal ? "You are listed as an internal employee. No payment action is needed." :
-        "Please settle the outstanding balance by day " + getDynamicIntConfig("billingEnforcementDay") + " of next month.";
+      const text = "Please settle the outstanding balance by day " + getDynamicIntConfig("billingEnforcementDay") + " of next month.";
       const body = "<p>Hello " + name + ",</p><p align=\"center\" style=\"text-align:center;width:100%;\">Your outstanding balance at the end of " + escapeHtml(formatDateIST(now, "MMMM yyyy")) + " is <strong>₹" + (bill.cents / 100).toFixed(2) + "</strong>.</p><p>" + text + "</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
       if (!backendServices.sendMailAsync("Monthly Bill", email, body, backendServices.getNotificationManagers(email).join(","), false, null, { replyToAccount: email })) return;
       sheet.getRange(index + 2, cols.billPaidCol + 1).setValue(backendServices.encodeBillAmount({ ...bill, invoiceMonth: month }));

@@ -2087,6 +2087,41 @@ run("PIN history stores only the previous three PIN hashes and rejects reuse", (
     assert.match(change("8461", "4829"), /^Success/);
 });
 
+run("internal employees keep their balances and access without billing mail, including queued copies", () => {
+    const {context:c,users,config}=makeServer(), b=c.backendServices;
+    const staff="staff@example.test", customer="customer@example.test", manager="manager@example.test";
+    users[0]=users[0].map(h=>h==="Bill Paid"?"Bill Amount":h);
+    config.billingEnforcementDay="15";
+    config.appsList=JSON.stringify([{name:"Finance",price:1}]);
+    config.emailList=JSON.stringify([{role:"GMP",name:"5"}]);
+    users.push(["Staff",staff,"","Active","Manager","","","","","","Finance","","80.00","Yes"]);
+    users.push(["Customer",customer,"","Active","User","","","","","","Finance","","40.00","No"]);
+    const original=users[1].slice(), queue=[], delivered=[];
+    b.getNotificationManagers=()=>[staff,manager];
+    b.enqueueAsyncAppDetailNotification=task=>{queue.push(task);return true;};
+    b.isLastDayOfMonth=()=>true;
+    assert.match(b.sendMonthlyBills(false),/Queued 1/);
+    assert.match(b.sendMonthlyBills(true,new Set([staff])),/Queued 0/);
+    assert.match(b.sendMonthlyBills(true),/Queued 0/);
+    assert.equal(b.readBillAmount(users[2][12]).cents,4100);
+    c.formatDateIST=()=> "15";
+    c.getDynamicIntConfig=()=>15;
+    assert.match(b.enforceMonthlyBillPayments(false),/Moved 1/);
+    assert.match(b.enforceMonthlyBillPayments(true),/Moved 0/);
+    assert.deepEqual(users[1],original);
+    assert.equal(users[2][3],"Pending Bill Payment");
+    assert.deepEqual(queue.map(t=>t.subject),["Monthly Bill","Payment Overdue"]);
+    b.sendMail=(subject,to,body,attachment,cc)=>{delivered.push([subject,to,cc]);return true;};
+    for (const task of queue) {
+        assert.equal(task.toEmail,customer);
+        assert(b.processSingleAsyncNotificationTask({...task,toEmail:staff}));
+        assert(b.processSingleAsyncNotificationTask(task));
+    }
+    assert.deepEqual(delivered,[["Monthly Bill",customer,manager],["Payment Overdue",customer,manager]]);
+    assert(b.processSingleAsyncNotificationTask({type:"sendMail",subject:"Monthly Finance Report",toEmail:staff}));
+    assert.equal(delivered.length,3);
+});
+
 run("daily bill accumulation uses approved access and explicit email prices once per day", () => {
     const { context, config, users } = makeServer();
     users[0] = users[0].map(header => header === "Bill Paid" ? "Bill Amount" : header);
