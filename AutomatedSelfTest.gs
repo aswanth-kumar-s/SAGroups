@@ -584,6 +584,12 @@ function runQaSuite5_TriggersAndYearEndReset() {
   return withDummyQaEnvironment_("Suite 5: Triggers & ResetSheets", function (ctx) {
     const usrToken = ctx.parseObj(loginUser("qa.member@example.com", "2468")).sessionToken;
 
+    ctx.recordTest("Only managers have portal privileges", function () {
+      ctx.assertTrue(backendServices.accountRole("Manager") === "Manager", "Manager role recognized");
+      ctx.assertTrue(backendServices.accountRole("User") === "User", "User role recognized");
+      ctx.assertTrue(backendServices.accountRole("Unknown") === "User", "Unknown roles have no manager rights");
+    });
+
     ctx.recordTest("Scheduled inactivity scan, birthday greetings, reminders & bills run without throwing", function () {
       const scopeSet = new Set(["qa.member@example.com"]);
       backendServices.processInactiveUsers(scopeSet);

@@ -191,7 +191,7 @@ function makeServer({ projectUserIdentities = false } = {}) {
         getDynamicPortalUrl: () => "https://script.google.com/example",
         checkAndBlockMaliciousInput: () => false,
         invalidateSummaryCache_: () => {},
-        requireAuthSession: data => data?.sessionToken === "admin" ? { roleLower: "admin", email: "actor@example.test" } : null,
+        requireAuthSession: data => data?.sessionToken === "manager" ? { roleLower: "manager", email: "actor@example.test" } : null,
         computeSha256Hex: value => crypto.createHash("sha256").update(value).digest("hex"),
         computeHmacSha256Hex: (value, secret) => crypto.createHmac("sha256", secret).update(value).digest("hex"),
         wrapModernEmailTemplate: (subject, body) => "<main>" + body + "</main>"
@@ -232,7 +232,7 @@ run("signup disabled in public config, OTP, and direct registration", () => {
     assert.equal(server.emails.length, 0);
     assert.equal(server.users.length, 1);
     assert.match(register(server, "", {
-        sessionToken: "admin", status: "Active", managers: ["manager@example.test"], markBillPaid: "Yes", internalEmployee: "No"
+        sessionToken: "manager", status: "Active", managers: ["manager@example.test"], markBillPaid: "Yes", internalEmployee: "No"
     }), /activated/);
 });
 
@@ -336,7 +336,7 @@ run("saving an existing schedule strips retired metadata and preserves the sched
     const previous = JSON.stringify({ organization: "Legacy organization", timezone: "Asia/Kolkata", currency: "INR", ...schedule });
     const rows = [["Key", "Value", "Note"], [bullionKey, previous, "keep"], ["emailList", "[]", "keep"]];
     context.backendServices.getAppDetailsSheet = () => fakeSheet(rows);
-    const result = context.saveAppDetail(bullionKey, previous, { sessionToken: "admin" });
+    const result = context.saveAppDetail(bullionKey, previous, { sessionToken: "manager" });
     assert.equal(result.success, true);
     assert.equal(rows[1][2], "keep");
     assert.deepEqual(rows[2], ["emailList", "[]", "keep"]);
@@ -344,7 +344,16 @@ run("saving an existing schedule strips retired metadata and preserves the sched
     assert.equal(context.tempUpdateLiveGoldSilverMarketHours_, undefined);
 });
 
-run("browser RPC surface excludes storage helpers and retired admin utilities", () => {
+run("only Manager and User are recognized and unknown roles cannot gain manager access", () => {
+    const {context:c}=makeServer(), b=c.backendServices;
+    assert.equal(b.accountRole(" mANager "),"Manager");
+    for (const role of ["User","Owner","unknown","",null]) assert.equal(b.accountRole(role),"User");
+    assert.equal(b.isPrivilegedUserRole("unknown@example.test"),false);
+    assert(frontend.includes(".managerSendResetPasswordEmail("));
+    assert.equal(typeof c.managerSendResetPasswordEmail,"function");
+});
+
+run("browser RPC surface excludes storage helpers and retired manager utilities", () => {
     const { context } = makeServer();
     assert.equal(typeof context.getOrComputeSummary_, "function");
     assert.equal(typeof context.decryptTaskField_, "function");
@@ -367,7 +376,7 @@ run("registration stores lowercase addresses, sends the welcome, and creates a S
     assert.match(register(server, otp, { referralEmail: "manager@example.test,,other@example.test" }), /referral/);
     assert.match(register(server, otp, {
         referralEmail: " MANAGER@EXAMPLE.TEST , manager@example.test ",
-        role: "Admin", status: "Active"
+        role: "Manager", status: "Active"
     }), /^Success/);
     assert.equal(server.users[1][1], "test@example.test");
     assert.equal(server.users[1][3], "Pending");
@@ -467,16 +476,16 @@ run("PIN reset resend uses the cached Gmail anchor before sent-mail search", () 
     assert.equal(sent[1].threadId, "reset-thread");
 });
 
-run("an administrative PIN reset clears the active user's PIN date and uses the common subject", () => {
+run("an manager PIN reset clears the active user's PIN date and uses the common subject", () => {
     const server = makeServer();
     server.users.push(["Test User", "test@example.test", "", "Active", "User", "uuid", "1234", "2026-11-01", "", "actor@example.test"]);
     server.users.push(["Other User", "other@example.test", "", "Active", "User", "", "", "", "", "other-manager@example.test"]);
-    assert.equal(server.context.adminSendResetPasswordEmail("other@example.test", { sessionToken: "admin" }).success, false);
+    assert.equal(server.context.managerSendResetPasswordEmail("other@example.test", { sessionToken: "manager" }).success, false);
     server.properties.set("PIN_PEPPER","dummy");
     server.properties.set("PIN_KEY_CHECK",server.context.computeSha256Hex("dummy"));
     const existing = server.context.backendServices.newPinHash("4829","uuid");
     server.users[1][6] = existing;
-    const result = server.context.adminSendResetPasswordEmail("test@example.test", { sessionToken: "admin" });
+    const result = server.context.managerSendResetPasswordEmail("test@example.test", { sessionToken: "manager" });
     assert.equal(server.users[1][6],existing);
     assert.equal(result.success, true);
     assert.equal(server.users[1][7], "");
@@ -715,7 +724,7 @@ run("two App Details edits survive reload and a failed write cannot report succe
     sheet.getDataRange = () => ({getValues: () => rows.map(r => r.slice())});
     b.getAppDetailsSheet = () => sheet;
     b.enqueueAsyncAppDetailNotification = () => true;
-    const actor = {sessionToken:"admin"};
+    const actor = {sessionToken:"manager"};
     assert(c.saveAppDetail("first","new1",actor).success);
     const second = c.saveAppDetail("second","new2",actor);
     assert(second.success);
@@ -800,12 +809,12 @@ run("App Configuration resolves a populated alias alongside a header-only App De
     const filled = { ...fakeSheet(settings), getName: () => "App Configuration" };
     const workbook = { getSheetByName: name => [empty, filled].find(sheet => sheet.getName() === name), getSheets: () => [empty, filled] };
     context.backendServices.getAppDetailsSheet = () => context.backendServices.findAppDetailsSheet(workbook);
-    const result = context.getAppDetailsData({ sessionToken: "admin" }, { page: 1 });
+    const result = context.getAppDetailsData({ sessionToken: "manager" }, { page: 1 });
     assert.equal(result.totalCount, 1);
     assert.equal(result.rows[0].value, "Example Portal");
     settings[1][1] = "Updated Portal";
-    assert.equal(context.getAppDetailsData({ sessionToken: "admin" }, { page: 1 }).rows[0].value, "Updated Portal");
-    assert.equal(context.getAppDetailsData({ sessionToken: "admin" }, { page: 1, refresh: true }).rows[0].value, "Updated Portal");
+    assert.equal(context.getAppDetailsData({ sessionToken: "manager" }, { page: 1 }).rows[0].value, "Updated Portal");
+    assert.equal(context.getAppDetailsData({ sessionToken: "manager" }, { page: 1, refresh: true }).rows[0].value, "Updated Portal");
 });
 
 run("inactive signup OTP goes only to the account mailbox", () => {
@@ -995,7 +1004,7 @@ run("approved removal queues cleanup only for the removed apps and preserves oth
     const owner = "person@example.test";
     const other = "other@example.test";
     users.push(["Example User", owner, "", "Pending Access Approval", "User", "uuid", "", "", "",
-        "manager@example.test", "Finance;Gold;Plan My Day", '{"added":[],"removed":["Finance","Plan My Day"]}', "", "No"]);
+        "actor@example.test", "Finance;Gold;Plan My Day", '{"added":[],"removed":["Finance","Plan My Day"]}', "", "No"]);
     const tabs = {
         Parties: [["P1", "Shared organiser", owner, "", "", "", "", "FALSE"],
             ["P2", "Shared organiser", other, "", "", "", "", "FALSE"],
@@ -1019,7 +1028,8 @@ run("approved removal queues cleanup only for the removed apps and preserves oth
     taskRows.push(["TSK-INACTIVE", "inactive@example.test", "Inactive", "None", "", "Normal", "Open", "", "", owner]);
     taskRows.push(["TSK-ASSIGNED", owner, "Owned by another user", "None", "", "Normal", "Open", "", "", other]);
 
-    const approval = JSON.stringify({ sessionToken: "admin", email: owner, status: "Active" });
+    context.backendServices.getAllActiveManagerEmails=()=>["actor@example.test"];
+    const approval = JSON.stringify({ sessionToken: "manager", email: owner, status: "Active" });
     const originalSchedule = context.backendServices.scheduleAsyncNotificationQueue;
     context.backendServices.scheduleAsyncNotificationQueue = () => { throw new Error("Synthetic queue failure"); };
     assert.match(context.updateUser(approval), /request is still pending/);
@@ -1086,9 +1096,10 @@ run("scoped Gold and Event cleanup preserves records owned by someone else", () 
 run("updating both status and name queues one account notice", () => {
     const { context, users, properties } = makeServer();
     users.push(["Test User", "test@example.test", "", "Active", "User", "uuid", "pin", "", "",
-        "manager@example.test", "Finance", "", "No", "No"]);
+        "actor@example.test", "Finance", "", "No", "No"]);
+    context.backendServices.getAllActiveManagerEmails=()=>["actor@example.test"];
     const result = context.updateUser(JSON.stringify({
-        sessionToken: "admin", email: "test@example.test", name: "Updated Name", status: "Inactive"
+        sessionToken: "manager", email: "test@example.test", name: "Updated Name", status: "Inactive"
     }));
     assert.match(result, /^Success/);
     assert.equal(users[1][0], "Updated Name");
@@ -1451,7 +1462,7 @@ run("a new sign-in replaces only the previous session for the same account", () 
     assert.equal(context.isCurrentLoginSession(other),false);
 });
 
-run("current-month calculation respects user, manager, and admin scope and omits closed records", () => {
+run("current-month calculation respects user, manager, and unknown role scope and omits closed records", () => {
     const { context } = makeServer();
     const parties = [
         ["one", "Own ledger", "own@example.test"],
@@ -1481,7 +1492,7 @@ run("current-month calculation respects user, manager, and admin scope and omits
         .slice(1).map(row => row[0].split("(")[0]).filter(Boolean).sort();
     assert.deepEqual(names("user"), ["Own ledger"]);
     assert.deepEqual(names("manager"), ["Managed ledger", "Own ledger"]);
-    assert.deepEqual(names("admin"), ["Managed ledger", "Other ledger", "Own ledger"]);
+    assert.deepEqual(names("unknown"), ["Own ledger"]);
     const fullGrid = context.backendServices.buildVirtualPartyGrid(parties[0]).grid;
     assert.deepEqual(Array.from(overview("user")[1].slice(1, 11)), Array.from(fullGrid[13].slice(1)));
     assert.equal(overview("user")[1][2], 0);
@@ -1700,7 +1711,7 @@ run("a ledger edit checks and writes the displayed year and rejects a stale over
     const month = svc.editLedgerMonth("Ledger");
     const previous = ["p", "2025", month, "", "", "", "", "", "", 999, "", "", "", ""];
     let ledger = [previous, ["p", "2026", month, "", "", "", "", "", "", 0, "", "", "", ""]];
-    context.requireAuthSession = () => ({email, roleLower:"admin"});
+    context.requireAuthSession = () => ({email, roleLower:"manager"});
     context.canCallerAccessRecord = () => true;
     svc.getAllUserNameEmailPairs = () => [["Owner",email]];
     svc.readDecryptedFinTab = tab => ({rows:tab === "MonthlyLedger" ? ledger : [party]});
@@ -1848,7 +1859,8 @@ run("setting a user to Inactive in Users clears PINs, dates and requested access
     users.push(["Member", "member@example.test", "", "Active", "User", "salt", "stored-current", "2026-11-01",
         "2026-12-01", "manager@example.test", "Finance", "Gold", "", "No", '["stored-old"]']);
     users.push(["Assigned Manager", "manager@example.test", "", "Active", "Manager"]);
-    const result = context.updateUser(JSON.stringify({ email: "member@example.test", status: "Inactive", sessionToken: "admin" }));
+    context.requireAuthSession=()=>({email:"manager@example.test",roleLower:"manager"});
+    const result = context.updateUser(JSON.stringify({ email: "member@example.test", status: "Inactive", sessionToken: "manager" }));
     assert.match(result, /^Success/);
     assert.equal(users[1][3], "Inactive");
     for (const col of [6, 7, 8, 11, 14]) assert.equal(users[1][col], "");
@@ -2214,7 +2226,7 @@ run("market updates address only the active subscribers for their own category a
         PORTAL_MODULES_META: [{ key: "Gold" }], getConfiguredAppsMeta: () => []
     });
     const start = frontend.indexOf("function parsePortalModulesClient(");
-    const end = frontend.indexOf("// Returns the active non-admin user's", start);
+    const end = frontend.indexOf("// Returns the active regular user's", start);
     vm.runInContext(frontend.slice(start, end), browser);
     assert.equal(browser.parsePortalModulesClient(gold).length, 0);
     assert.equal(browser.describeCurrentAccess("Gold;" + gold), "Gold, Live Gold & Price");
@@ -2316,7 +2328,7 @@ run("only inactive internal records may share an internal email and the original
     users.push(["Active internal", shared, "", "Active", "User", "salt", "1234", "", "", "manager@example.test", "Finance", "", "", "Yes"]);
     users.push(["External", "external@example.test", "", "Active", "User", "other-salt", "3333", "", "", "manager@example.test", "Finance", "", "", "No"]);
     const add = (options = {}) => context.saveNewUser(JSON.stringify({
-        sessionToken: "admin", name: "Additional internal", email: shared, role: "User",
+        sessionToken: "manager", name: "Additional internal", email: shared, role: "User",
         internalEmployee: "Yes", status: "Inactive", managers: ["manager@example.test"], ...options
     }));
     for (const request of [{ status: "Active" }, { status: "Pending" }, { internalEmployee: "No" }, { email: "external@example.test" }]) {
@@ -2332,8 +2344,8 @@ run("only inactive internal records may share an internal email and the original
     assert.equal(users[1][cols.emailCol], shared);
     assert.equal(projected[1][projectionColumns.sharedInternalEmailCol], shared);
     assert.equal(users[1][cols.statusCol], "Inactive");
-    assert.match(context.updateUser(JSON.stringify({ email: identity, status: "Active", sessionToken: "admin" })), /Set a unique email/);
-    assert.match(context.backendServices.approveUserDirectInternal(identity, { email: "actor@example.test", roleLower: "admin" }), /Set a unique email/);
+    assert.match(context.updateUser(JSON.stringify({ email: identity, status: "Active", sessionToken: "manager" })), /Set a unique email/);
+    assert.match(context.backendServices.approveUserDirectInternal(identity, { email: "actor@example.test", roleLower: "manager" }), /Set a unique email/);
     assert(context.loginUser(shared, "1234").success);
     assert.match(context.sendSignUpOtp(shared, "New applicant"), /already exists/);
     assert.equal(users.filter(row => row[1] === shared).length, 2);
@@ -2345,11 +2357,12 @@ run("managed OTP can share a directory email without merging either user's sign-
     const previous = "original@example.test", next = "shared@example.test";
     users.push(["Original", previous, "", "Inactive", "User", "salt1", "1234", "", "", "manager@example.test", "", "", "", "Yes"]);
     users.push(["Active owner", next, "", "Active", "User", "salt2", "5678", "", "", "manager@example.test", "Finance", "", "", "Yes"]);
-    context.requireAuthSession = () => ({ email: "admin@example.test", name: "Admin", roleLower: "admin" });
+    users.push(["Manager","manager@example.test","","Active","Manager"]);
+    context.requireAuthSession = () => ({ email: "manager@example.test", name: "Manager", roleLower: "manager" });
     const profile = { mode: "manage", changes: { internalEmployee: "Yes", status: "Inactive" } };
-    assert.match(context.requestUserEmailChange(previous, next, "admin", profile), /^Success/);
+    assert.match(context.requestUserEmailChange(previous, next, "manager", profile), /^Success/);
     const otp = emails[0][3].htmlBody.match(/>(\d{6})</)[1];
-    assert.match(context.confirmUserEmailChange(previous, next, otp, "admin", profile), /Shared address saved/);
+    assert.match(context.confirmUserEmailChange(previous, next, otp, "manager", profile), /Shared address saved/);
     const cols = context.getUsersColumnIndices(users[0]);
     assert.equal(cols.sharedInternalEmailCol, -1);
     assert.equal(users[1][cols.emailCol], next);
@@ -2362,7 +2375,7 @@ run("managed OTP can share a directory email without merging either user's sign-
     context.backendServices.getGoldSheet = () => null;
     context.backendServices.getEventSheet = () => null;
     context.findSheetByNames = () => null;
-    assert.match(context.backendServices.migrateRegisteredEmail(previous, unique, "Admin"), /^Success/);
+    assert.match(context.backendServices.migrateRegisteredEmail(previous, unique, "Manager"), /^Success/);
     assert.equal(users[1][cols.emailCol], unique);
     assert.equal(users[1][cols.uuidCol], "salt1");
     assert.equal(users[2][cols.emailCol], next);
@@ -2392,7 +2405,8 @@ run("Manager deactivation transfers only the affected team and queues one notice
         b.enqueueAsyncAppDetailNotification=job=>{jobs.push(job);return true;};
         b.getUserManagers=email=>b.parseUserManagers(users.find(r=>r[1]===email)?.[9]).filter(v=>[a,d].includes(v));
         if(mode==="scheduled") assert.match(b.processInactiveUsers(new Set([old])),/Actions taken: 1/);
-        if(mode==="manual") assert.match(c.updateUser(JSON.stringify({sessionToken:"admin",email:old,status:"Inactive"})),/^Success/);
+        c.requireAuthSession=()=>({email:a,roleLower:"manager"});
+        if(mode==="manual") assert.match(c.updateUser(JSON.stringify({sessionToken:"manager",email:old,status:"Inactive"})),/^Success/);
         if(mode==="closure"){
             c.requireAuthSession=()=>({email:old,roleLower:"manager"});
             c.backendServices.revokeAuthSession=()=>{};
@@ -2542,11 +2556,11 @@ run("the current Users layout keeps blank balances blank without an editor migra
     users[0] = ["Name", "Email", "Status", "Role", "Managers", "Current Access", "New Access Requested",
         "Pending Bill Amount", "Internal Employee", "Last Logged In", "Date of Birth", "Last PIN Changed On",
         "Invalid PIN Attempts Count", "Salt", "Current PIN", "Old PINs"];
-    users.push(["Blank", "blank@example.test", "Active", "Admin", "manager@example.test", "Finance", "",
+    users.push(["Blank", "blank@example.test", "Active", "Manager", "manager@example.test", "Finance", "",
         "", "No", "", "", "", "counter", "salt", "pin", "history"]);
     users.push(["Paid app", "paid@example.test", "Active", "User", "manager@example.test", "Gold", "",
         "", "No", "", "", "", "counter", "salt", "pin", "history"]);
-    context.requireAuthSession = () => ({ email: "blank@example.test", roleLower: "admin" });
+    context.requireAuthSession = () => ({ email: "blank@example.test", roleLower: "manager" });
     config.appsList = '[{"name":"Finance","price":0},{"name":"Gold","price":5}]';
     const cols = context.getUsersColumnIndices(users[0]);
     assert.equal(cols.billPaidCol, 7);
@@ -2588,26 +2602,26 @@ run("configuration notifications include public names and rates without leaking 
 
 run("directory count, queued export, and delivery honor the requester's live access", () => {
     const { context, users, emails, triggers } = makeServer();
-    const admin = "admin@example.test";
+    const second = "second@example.test";
     const manager = "requester@example.test";
     const supervisor = "manager@example.test";
     users.push(
-        ["Directory Admin", admin, "", "Active", "Admin", "admin-id", "private-pin", "", "", supervisor],
+        ["Second Manager", second, "", "Active", "Manager", "second-id", "private-pin", "", "", supervisor],
         ["Team Manager", manager, "", "Active", "Manager", "team-id", "", "", "", supervisor],
         [],
         ['=SUM(1,2)"', "team@example.test", "", "Inactive", "User", "member-id", "private-pin", "", "19 Dec 2026, 7 AM", manager],
         ["Other Team", "external@example.test", "", "Active", "User", "other-id", "", "", "", supervisor]
     );
     context.requireAuthSession = token => ({
-        admin: { email: admin, roleLower: "admin" },
+        second: { email: second, roleLower: "manager" },
         manager: { email: manager, roleLower: "manager" }
     })[token] || null;
     assert.equal(context.getUserDirectoryReportCount("bad"), null);
     assert.match(context.requestUserDirectoryReport("bad"), /do not have access/);
-    assert.equal(context.getUserDirectoryReportCount("admin").count, 4);
+    assert.equal(context.getUserDirectoryReportCount("second").count, 4);
     assert.equal(context.getUserDirectoryReportCount("manager").count, 4);
     assert.equal(context.getUserDirectoryReportCount("manager").teamOnly, true);
-    assert.deepEqual(Array.from(context.getUsersDirectoryForEmail("admin"), user => user.email), []);
+    assert.deepEqual(Array.from(context.getUsersDirectoryForEmail("second"), user => user.email), []);
     assert.deepEqual(Array.from(context.getUsersDirectoryForEmail("manager"), user => user.email), ["team@example.test"]);
     users[2][3] = "Pending Access Approval";
     assert.equal(context.getUserDirectoryReportCount("manager").count, 4);
@@ -2629,12 +2643,12 @@ run("directory count, queued export, and delivery honor the requester's live acc
     assert.equal(options.bcc, undefined);
     assert.match(csv, /"Name","Email","Status","Role","Last logged in","Sheet row"/);
     assert.match(csv, /"'=SUM\(1,2\)""","team@example\.test","Inactive","User","19 Dec 2026, 7 AM","5"/);
-    assert.doesNotMatch(csv, /private-pin|external@example\.test|admin@example\.test/);
+    assert.doesNotMatch(csv, /private-pin|external@example\.test|second@example\.test/);
 
-    assert.match(context.requestUserDirectoryReport("admin"), /will arrive by email/);
+    assert.match(context.requestUserDirectoryReport("second"), /will arrive by email/);
     flush();
-    assert.equal(emails[1][0], admin);
-    assert.match(emails[1][3].attachments[0].getDataAsString(), /external@example\.test/);
+    assert.equal(emails[1][0], second);
+    assert.doesNotMatch(emails[1][3].attachments[0].getDataAsString(), /external@example\.test/);
 
     context.requestUserDirectoryReport("manager");
     users[2][4] = "User";
@@ -2863,8 +2877,8 @@ run("security & lifecycle audit: manager team isolation, name-prefix IDOR block,
     context.requireAuthSession = (token, opts = {}) => {
         const s = services.verifyAuthSession(typeof token === "string" ? token : (token && (token.sessionToken || token.authToken)));
         if (!s) return null;
-        if (opts.requireAdmin && s.roleLower !== "admin") return null;
-        if (opts.requirePrivileged && s.roleLower !== "admin" && s.roleLower !== "manager") return null;
+
+        if (opts.requirePrivileged && s.roleLower !== "manager") return null;
         return s;
     };
 
@@ -2948,8 +2962,8 @@ run("full-lifecycle end-to-end: signup, OTP, login, forgot PIN, finance, gold, e
     context.requireAuthSession = (token, opts = {}) => {
         const s = services.verifyAuthSession(typeof token === "string" ? token : (token && (token.sessionToken || token.authToken)));
         if (!s) return null;
-        if (opts.requireAdmin && s.roleLower !== "admin") return null;
-        if (opts.requirePrivileged && s.roleLower !== "admin" && s.roleLower !== "manager") return null;
+
+        if (opts.requirePrivileged && s.roleLower !== "manager") return null;
         return s;
     };
 
@@ -2959,7 +2973,7 @@ run("full-lifecycle end-to-end: signup, OTP, login, forgot PIN, finance, gold, e
     const okLogin = context.loginUser(userEmail, "2468", "user");
     if (!okLogin || okLogin.success !== true) throw new Error("okLogin failed: " + JSON.stringify(okLogin));
     const userToken = okLogin.sessionToken;
-    const mgrLogin = context.loginUser(mgrEmail, "1357", "admin");
+    const mgrLogin = context.loginUser(mgrEmail, "1357", "manager");
     if (!mgrLogin || mgrLogin.success !== true) throw new Error("mgrLogin failed: " + JSON.stringify(mgrLogin));
     const mgrToken = mgrLogin.sessionToken;
     assert.equal(context.isCurrentLoginSession(userToken), true);
@@ -3082,7 +3096,7 @@ run("managers share unlinked non-auction schemes without sharing other teams' li
     assert.deepEqual(view("manager","b@test.example")[1].slice(1),["B","C","S"]);
     assert.deepEqual(view("manager","other@test.example")[1].slice(1),["C","S"]);
     assert.deepEqual(view("user","a@test.example")[1].slice(1),["A"]);
-    assert.deepEqual(view("admin","admin@test.example")[1].slice(1),["D","A","B","C","S"]);
+    assert.deepEqual(view("unknown","other@test.example")[1].slice(1),[]);
 });
 
 run("Suite 4 exercises delegation and locked investigation insertion on a nine-column dummy sheet", () => {
@@ -3512,8 +3526,8 @@ run("annual backup cleanup checks permissions, completed rollover IDs, live work
             setTrashed(flag){assert.equal(flag,true);moved.push(id)}};
     }};
     const review=c.reviewAnnualFinanceBackups;
-    for (const token of ["","user","admin"]) assert.throws(()=>review(token),/Manager access/);
-    assert.equal(review("manager").names.length,0);
+    for (const token of ["","user","unknown"]) assert.throws(()=>review(token),/Manager access/);
+    assert.equal(review("manager").backups.length,0);
     const record={year:2026,original:"Finance 2026",backup:"old",stage:"written",history:[
         {year:2025,backup:"older",name:"Finance 2025 Backup"},
         {year:2027,backup:"current",name:"Finance 2027 Backup"},
@@ -3524,24 +3538,26 @@ run("annual backup cleanup checks permissions, completed rollover IDs, live work
     record.stage="complete";
     properties.set(key,JSON.stringify(record));
     const preview=review("manager");
-    assert.deepEqual(Array.from(preview.names),["Finance 2025 Backup","Finance 2026 Backup"]);
+    assert.deepEqual(Array.from(preview.backups,b=>b.name),["Finance 2025 Backup","Finance 2026 Backup"]);
+    assert.equal(preview.keptUrl,"https://docs.google.com/spreadsheets/d/live/edit");
+    assert.equal(preview.backups[0].url,"https://docs.google.com/spreadsheets/d/older/edit");
     assert.match(preview.note,/2023/);
     modified++;
     assert.throws(()=>review("manager",preview.signature),/changed/);
     assert.throws(()=>review("manager","live"),/changed/);
     assert.deepEqual(moved,[]);
     const next=review("manager");
-    for (const token of ["","user","admin"]) assert.throws(()=>review(token,next.signature),/Manager access/);
+    for (const token of ["","user","unknown"]) assert.throws(()=>review(token,next.signature),/Manager access/);
     assert.match(review("manager",next.signature).message,/Moved 2/);
     assert.deepEqual(moved,["older","old"]);
     assert.equal(JSON.parse(properties.get(key)).stage,"complete");
-    assert.equal(review("manager").names.length,0);
+    assert.equal(review("manager").backups.length,0);
     assert.throws(()=>review("manager",next.signature),/changed/);
     assert.equal(moved.length,2);
 });
 
 run("resetSheets dummy-workbook test: skips closed parties, rolls over chit terms, and sends yearly report", () => {
-    const { context, users, emails } = makeServer();
+    const { context, users, emails, taskRows } = makeServer();
     const services = context.backendServices;
     users.push(["Mgr", "mgr@example.test", "", "Active", "Manager"]);
     const parties = [
@@ -3581,7 +3597,29 @@ run("resetSheets dummy-workbook test: skips closed parties, rolls over chit term
     written.MonthlyLedger[0][3]="manual change";
     assert.throws(runYear,/Ledger changed/);
     written.MonthlyLedger[0][3]=ledger[1][3];
+    assert.equal(taskRows.length,1);
+    const notices=[];
+    services.getAllActiveManagerEmails=()=>["mgr@example.test","second@example.test","mgr@example.test"];
+    let failSecond=true;
+    services.sendMailAsync=(subject,to,html)=>{
+        if(to==="second@example.test" && failSecond) return false;
+        notices.push({subject,to,html});
+        return true;
+    };
+    assert.throws(runYear,/notification could not be queued/);
+    assert.equal(taskRows.length,3);
+    failSecond=false;
     runYear();
+    assert.equal(taskRows.length,3);
+    assert.deepEqual(notices.map(n=>n.to),["mgr@example.test","second@example.test"]);
+    for(const task of taskRows.slice(1)){
+        assert.equal(task[2],"Review the yearly refresh data and update any, if needed.");
+        assert.equal(task[5],"High");
+        assert.equal(task[6],"Open");
+        assert.equal(task[7],"2027-01-07");
+        assert.equal(task[9],"System");
+        assert(notices.some(n=>n.to===task[1] && n.subject==="[Plan My Day] Task Notification" && n.html.includes(task[2])));
+    }
     runYear();
     assert.equal(copies,1);
     assert.equal(writes,1);
@@ -3646,7 +3684,7 @@ run("all manual triggers, scheduled functions, non-auction delete & sync, and ch
     services.getPartyLedgerRows = pid => sampleTabs.MonthlyLedger.filter(r => r[0] === pid).map(r => r.slice());
     services.getAllActiveManagerEmails = () => [mgr];
     services.getAllUserNameEmailPairs = () => [["Mgr", mgr]];
-    context.requireAuthSession = (tok, opts = {}) => ({ email: mgr, roleLower: "admin", name: "Mgr" });
+    context.requireAuthSession = (tok, opts = {}) => ({ email: mgr, roleLower: "manager", name: "Mgr" });
 
     context.LockService = { getScriptLock: () => ({ tryLock: () => true, waitLock: () => true, releaseLock: () => {} }) };
 
@@ -3707,7 +3745,7 @@ run("all manual triggers, scheduled functions, non-auction delete & sync, and ch
 run("Security, birthday/milestone banners, manager-user isolation & unified login UI contract", () => {
     const html = fs.readFileSync(path.join(__dirname, "WebPage.html"), "utf8");
     // 1. Unified login: no User/Manager login tabs rendered, switch-to-portal label uses white/menu text color (no var(--accent-text))
-    assert.doesNotMatch(html, /login-portal-tabs|tab-portal-user|tab-portal-admin|portalTabsHtml|isUserMaintBlocked/);
+    assert.doesNotMatch(html, /login-portal-tabs|tab-portal-user|tab-portal-manager|portalTabsHtml|isUserMaintBlocked/);
     assert.doesNotMatch(html, /syncSingleAppDetailConfig\(kVal,\s*vVal\);\s*clearClientCache\(\);\s*refreshHomeDashboardAndMilestones\(\);\s*APP_CONFIG\.appScheduledMaintanenceDate/);
     assert.match(html, /replace\(\/\\bIST\\b\/gi,\s*"GMT\+0530"\)/);
     assert.match(html, /isMaintenanceActiveNow\(/);
@@ -3727,7 +3765,7 @@ run("Security, birthday/milestone banners, manager-user isolation & unified logi
     config.goldMilestoneStep = "10000";
     const todayIso = new Date().toISOString().slice(0, 10);
     users.push(
-        ["Admin One", "admin@example.invalid", "", "Active", "Admin", "u-admin", "", "2026-12-01", "", "admin@example.invalid", "Finance;Plan My Day;Gold;Event", "", 0, ""],
+        ["Manager One", "manager@example.invalid", "", "Active", "Manager", "u-manager", "", "2026-12-01", "", "manager@example.invalid", "Finance;Plan My Day;Gold;Event", "", 0, ""],
         ["Manager A", "mgra@example.invalid", "", "Active", "Manager", "u-mgra", "", "2026-12-01", "", "mgra@example.invalid", "Finance;Plan My Day;Gold;Event", "", 0, ""],
         ["Manager B", "mgrb@example.invalid", "", "Active", "Manager", "u-mgrb", "", "2026-12-01", "", "mgrb@example.invalid", "Finance;Plan My Day;Gold;Event", "", 0, ""],
         ["User B", "userb@example.invalid", todayIso, "Active", "User", "u-userb", "", "2026-12-01", "", "mgrb@example.invalid", "Finance;Gold", "", 0, ""]
@@ -3781,7 +3819,7 @@ run("Security, birthday/milestone banners, manager-user isolation & unified logi
     }));
     assert.match(typeof updUnauthorized === "string" ? updUnauthorized : JSON.stringify(updUnauthorized), /Unauthorized|Access denied|not assigned|permission/i);
 
-    const rstUnauthorized = context.adminSendResetPasswordEmail("userb@example.invalid", "tok-mgra");
+    const rstUnauthorized = context.managerSendResetPasswordEmail("userb@example.invalid", "tok-mgra");
     assert.match(typeof rstUnauthorized === "string" ? rstUnauthorized : JSON.stringify(rstUnauthorized), /Unauthorized|Access denied|not assigned|assigned to you|permission/i);
 
     // Malicious XSS / prototype pollution payload triggers detection & emergency maintenance lock
@@ -4714,7 +4752,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                         ["New Applicant", "signup@example.test", "Pending", "User", "", "", ""],
                         ["Active Account", "active@example.test", "Active", "User", "owner@example.test", "Finance;Plan My Day", ""],
                         ["Unassigned Active", "unassigned@example.test", "Active", "User", "another@example.test", "Finance", ""],
-                        ["Owner", "owner@example.test", "Active", "Admin", "", "Finance", ""]
+                        ["Owner", "owner@example.test", "Active", "Manager", "", "Finance", ""]
                     ]));
                     else if (method === "getAppDetailsData") {
                         appDetailsRequests.push(args[1]);
@@ -4730,6 +4768,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                         }));
                         success?.({ success: true, appDetails });
                     }
+                    else if (method === "reviewAnnualFinanceBackups") success?.({kept:"Finance 2027", keptUrl:"https://docs.google.com/spreadsheets/d/live/edit",backups:[{name:"Finance 2026 Backup",url:"https://docs.google.com/spreadsheets/d/old/edit"}],signature:"sample",note:""});
                     else if (method === "getUserDirectoryReportCount") success?.({ count: 5, teamOnly: true });
                     else if (method === "isCurrentLoginSession") success?.(${Boolean(sessionTest)});
                     else failure?.(new Error("Unexpected RPC on startup: " + String(method)));
@@ -4795,10 +4834,10 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             const selectionText = getComputedStyle(activePortal).color;
             const activeAppearance = selectionAppearance(activePortal);
             const activeColors = getComputedStyle(activePortal);
-            const adminSubmit = getComputedStyle(document.getElementById("btn-embedded-auth-submit"));
+            const managerSubmit = getComputedStyle(document.getElementById("btn-embedded-auth-submit"));
             const primaryColorDifferences = ["color", "backgroundColor", "backgroundImage", "borderColor"]
-                .filter(property => activeColors[property] !== adminSubmit[property])
-                .map(property => property + " " + activeColors[property] + " / " + adminSubmit[property]);
+                .filter(property => activeColors[property] !== managerSubmit[property])
+                .map(property => property + " " + activeColors[property] + " / " + managerSubmit[property]);
             const transparent = button => getComputedStyle(button).backgroundColor === "rgba(0, 0, 0, 0)";
             const selected = button => button.getAttribute("aria-pressed") === "true" &&
                 selectionAppearance(button) === activeAppearance;
@@ -4891,7 +4930,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             const helpClosesDropdown = accessOpened && accountDropdown.style.display === "none" &&
                 accountTrigger.getAttribute("aria-expanded") === "false";
             const accountHelp = accountHelpNode?.textContent;
-            const adminHelp = document.querySelector("#manage-modules-container .sf-access-daily-rate")?.textContent;
+            const managerHelp = document.querySelector("#manage-modules-container .sf-access-daily-rate")?.textContent;
             const labelHelp = ["new-user-email", "manage-user-email"].every(id => {
                 const help = document.getElementById(id + "-help");
                 return help.previousElementSibling?.htmlFor === id && help.nextElementSibling?.id === id;
@@ -4900,7 +4939,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             const profileIcons = [...document.querySelectorAll("#accountpopup legend .material-icons")];
             const profilePolish = accountHelp?.includes("Selected total") && accountHelp.includes("Access changes require manager approval.") &&
                 accountHelpNode.nextElementSibling?.classList.contains("sf-multiselect-select-box") &&
-                adminHelp?.includes("Access changes require manager approval.") && labelHelp &&
+                managerHelp?.includes("Access changes require manager approval.") && labelHelp &&
                 profileIcons.length === 0 &&
                 [...document.querySelectorAll("#accountpopup legend")].map(heading => heading.lastChild.textContent.trim()).join("|") ===
                     "PERSONAL DETAILS|ACCESS & MANAGERS|SECURITY";
@@ -5218,8 +5257,8 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             fx.click();
             const formulaRestored = initialFormula && neutralFormula && manualSelection && balanceInput.disabled && balanceInput.value === "45";
             closePopup();
-            APP_USER_DATA[4] = "Admin";
-            window.ACTIVE_PORTAL_MODE = "admin";
+            APP_USER_DATA[4] = "Manager";
+            window.ACTIVE_PORTAL_MODE = "manager";
             showToast("Old sticky warning", true, true);
             setAuthUI(true);
             await Promise.resolve();
@@ -5370,6 +5409,14 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             await Promise.resolve();
             const triggerCards = [...document.querySelectorAll(".trigger-action-grid > .trigger-action-btn")];
             const report = document.getElementById("user-directory-report");
+            reviewAnnualFinanceBackups();
+            await Promise.resolve();
+            const workbookLinks=[...document.querySelectorAll("#modal-body a")];
+            const linkedBooks=workbookLinks.length===2 && workbookLinks[0].href.endsWith("/live/edit") &&
+              workbookLinks[1].href.endsWith("/old/edit") && workbookLinks.every(a=>a.target==="_blank") &&
+              parseFloat(getComputedStyle(workbookLinks[1].closest("ul")).paddingInlineStart)>0;
+            closePopup();
+            const triggerOrder = triggerCards.every((card,i)=>!i || triggerCards[i-1].firstElementChild.textContent.trim().localeCompare(card.firstElementChild.textContent.trim(),"en")<=0);
             const triggerAlignment = triggerCards.length > 2 && triggerCards.every(card => {
                 const style = getComputedStyle(card);
                 const title = card.firstElementChild.getBoundingClientRect();
@@ -5456,6 +5503,8 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 ["Legal copy is generic and left aligned, and signed-in avatars use name initials", policyPlain && policyAligned && initialsCorrect],
                 ["Successful sign-in clears old sticky toasts", stickyToastClosed],
                 ["Configuration row delete icons use the neutral utility treatment", Boolean(neutralConfigDelete)],
+                ["Backup preview links open separately and the list is indented",linkedBooks],
+                ["Trigger cards sort by their visible labels",triggerOrder],
                 ["All trigger cards stack their title over the description", triggerAlignment],
                 ["Replaced login switches the old browser back to sign-in", replacedSessionSignedOut],
                 ["Sign-out removes legacy email and private browser state", signOutClearsBrowser],
@@ -5464,7 +5513,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 ["The account menu opens below the account button", accountMenuBelow],
                 ["Account menu, dates, selects and text inputs use shared surfaces" + surfaceDetails, formSurfacesMatch],
                 ["Current Month Overview fetches while collapsed and shows the transactions when opened", Boolean(overviewLoaded)],
-                ["Admin Login, market tabs, and filters share lavender selection", goldSelected && marketSwitch && homeSelection && filtersMatch && lavenderSelection],
+                ["Manager Login, market tabs, and filters share lavender selection", goldSelected && marketSwitch && homeSelection && filtersMatch && lavenderSelection],
                 ["Market shows real quotes, neutral zero changes and switches metals", Boolean(readableQuotes && marketSwitch)],
                 ["Login Silver cards render the five sample weights and price changes", loginSilverCards],
                 ["Silver weight and Gold purity headings share the gold accent", matchingRateHeadings],

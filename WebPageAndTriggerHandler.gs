@@ -244,7 +244,7 @@ backendServices.verifyAuthSession = function verifyAuthSession(token) {
   );
   if (!userRow) return null;
 
-  const liveRole = String(userRow[cols.roleCol] || "User").trim();
+  const liveRole = backendServices.accountRole(userRow[cols.roleCol]);
   return {
     email: cleanEmail,
     role: liveRole,
@@ -266,8 +266,7 @@ function requireAuthSession(tokenOrObj, options = {}) {
   }
   const session = backendServices.verifyAuthSession(token);
   if (!session) return null;
-  if (options.requireAdmin && session.roleLower !== "admin") return null;
-  if (options.requirePrivileged && session.roleLower !== "admin" && session.roleLower !== "manager") return null;
+  if (options.requirePrivileged && session.roleLower !== "manager") return null;
   return session;
 }
 
@@ -542,7 +541,7 @@ function canManagerViewUserData(ownerEmailOrName, managerEmail) {
   if (!ownerEmailOrName) return false;
   const cleanMgr = extractCleanEmail(managerEmail) || String(managerEmail || "").trim().toLowerCase();
   const role = backendServices.getUserRole(cleanMgr);
-  if (role === "admin") return true;
+
   if (role !== "manager") return false;
   try {
     const ownerClean = extractCleanEmail(ownerEmailOrName) || String(ownerEmailOrName).trim().toLowerCase();
@@ -563,7 +562,7 @@ function canCallerAccessRecord(ownerEmailOrName, callerEmail) {
   : backendServices.getActiveOrLoggedInEmail(callerEmail);
   if (!cleanCaller) return false;
   const role = backendServices.getUserRole(cleanCaller);
-  if (role === "admin") return true;
+
   const cleanTarget = extractCleanEmail(ownerEmailOrName) || String(ownerEmailOrName).trim().toLowerCase();
   const cleanName = String(ownerEmailOrName).split("(")[0].trim().toLowerCase();
   const callerName = backendServices.getUserNameByEmail(cleanCaller).split("(")[0].trim().toLowerCase();
@@ -1397,7 +1396,14 @@ backendServices.createSystemTask = function createSystemTask(assigneeEmail, desc
     const dueStr = dueDateStr || Utilities.formatDate(new Date(Date.now() + 2 * 86400000), "Asia/Kolkata", "yyyy-MM-dd");
     if (!backendServices.appendSystemTasks([cleanAssignee], desc, dueStr, creator, dedupeContains).length) return false;
     if (!notify) return true;
+    backendServices.queueSystemTaskNotice(cleanAssignee, desc, dueStr, creator, mailMeta);
+    return true;
+  } catch (e) {
+    return false;
+  }
+};
 
+backendServices.queueSystemTaskNotice = function queueSystemTaskNotice(cleanAssignee, desc, dueStr, creator, mailMeta) {
     const cleanCreatorEmail = creator === "System" ? "" : extractCleanEmail(creator);
     const ccCreator = cleanCreatorEmail.includes("@") && cleanCreatorEmail !== cleanAssignee ? cleanCreatorEmail : null;
     const assigneeDisplay = backendServices.getUserNameByEmail(cleanAssignee) || cleanAssignee.split("@")[0];
@@ -1418,11 +1424,7 @@ backendServices.createSystemTask = function createSystemTask(assigneeEmail, desc
       </div>
       <br><b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
     `;
-    backendServices.sendMailAsync(PLAN_MY_DAY_TASK_SUBJECT, cleanAssignee, taskBody, ccCreator, false, null, mailMeta);
-    return true;
-  } catch (e) {
-    return false;
-  }
+    return backendServices.sendMailAsync(PLAN_MY_DAY_TASK_SUBJECT, cleanAssignee, taskBody, ccCreator, false, null, mailMeta);
 };
 
 /**
@@ -1933,16 +1935,20 @@ backendServices.getLoggedInUserEmail = function getLoggedInUserEmail() {
 };
 
 /**
-* Checks if the user has an active privileged role (Admin or Manager).
+* Checks if the user has an active privileged role (Manager).
 */
 backendServices.isPrivilegedUserRole = function isPrivilegedUserRole(email) {
   const role = backendServices.getUserRole(email);
-  return role === "manager" || role === "admin";
+  return role === "manager";
 };
 
 /**
-* Returns the normalized active user role ('admin', 'manager', or 'user').
+* Returns the normalized active user role ('manager' or 'user').
 */
+backendServices.accountRole = function accountRole(role) {
+  return String(role || "").trim().toLowerCase() === "manager" ? "Manager" : "User";
+};
+
 backendServices.getUserRole = function getUserRole(email) {
   const targetEmail = email && String(email).includes("@")
   ? extractCleanEmail(email)
@@ -1958,8 +1964,7 @@ backendServices.getUserRole = function getUserRole(email) {
     String(r[cols.statusCol] || "").trim().toLowerCase() === "active"
     );
     if (!userRow) return "user";
-    const role = String(userRow[cols.roleCol] || "User").trim().toLowerCase();
-    return role;
+    return backendServices.accountRole(userRow[cols.roleCol]).toLowerCase();
   } catch (e) {
     return "user";
   }
@@ -2556,10 +2561,7 @@ function saveNewUser(data) {
     }
 
     // Never allow public sign-up to self-assign privileged roles or Active status.
-    let role = callerSession ? (userData.role || "User") : "User";
-    if (String(role).trim().toLowerCase() === "admin" && (!callerSession || callerSession.roleLower !== "admin")) {
-      role = "User";
-    }
+    const role = callerSession ? backendServices.accountRole(userData.role) : "User";
 
     if (String(role).trim().toLowerCase() === "manager" && String(status).trim().toLowerCase() === "active") {
       let activeManagerCount = 0;
@@ -3326,8 +3328,8 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
     } catch (upgradeErr) {}
   }
 
-  const userRoleStr = String(userRow[roleCol] || "User").trim();
-  const isPrivileged = (userRoleStr === "Manager" || userRoleStr === "Admin");
+  const userRoleStr = backendServices.accountRole(userRow[roleCol]);
+  const isPrivileged = (userRoleStr === "Manager");
   const loginConfig = executionCache.routingConfig || backendServices.getAppDetailsConfig(true);
   const maintWindow = checkIsUnderMaintenance();
   const isMaintenanceActive = maintWindow.isUnderMaintenance;
@@ -3422,7 +3424,7 @@ backendServices.loginUserWithAttemptCheck = function loginUserWithAttemptCheck(i
     const isSelfRow = (email.toLowerCase() === cleanUserEmail);
     const isTeamMember = (loggedRoleLower === "manager" && rowManagers.includes(cleanUserEmail));
     const isOtherActiveMgr = (loggedRoleLower === "manager" && rowRole === "manager" && rowStatus === "active");
-    if (loggedRoleLower !== "admin" && !isSelfRow && !isTeamMember && !isOtherActiveMgr) return;
+    if (!isSelfRow && !isTeamMember && !isOtherActiveMgr) return;
     if (!seenEmails.has(email.toLowerCase())) {
       seenEmails.add(email.toLowerCase());
       const mods = normalizePortalModules(row[userCols.moduleAccessCol]);
@@ -3546,9 +3548,9 @@ function validateUser(value) {
 }
 
 /**
-* Returns list of users strictly for Administrator management preserving the Users sheet column order (supports server-side pagination). Sends a Reset PIN email to the target user, CC'd to the triggering admin/manager, with Reply-To set to groupEmail.
+* Sends a reset PIN email after verifying manager access.
 */
-function adminSendResetPasswordEmail(targetEmail, authToken) {
+function managerSendResetPasswordEmail(targetEmail, authToken) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
   if (!session) return { success: false, message: "Unauthorized: Manager session required." };
   const cleanTarget = extractCleanEmail(targetEmail);
@@ -3596,14 +3598,13 @@ function adminSendResetPasswordEmail(targetEmail, authToken) {
 function getUsers(authToken, options) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
   if (!session) return options ? JSON.stringify({ rows: [], page: 1, pageSize: 10, totalCount: 0, totalPages: 0 }) : JSON.stringify([]);
-  const isMgrScoped = session.roleLower === "manager";
-  const cacheKey = isMgrScoped ? ("usersDirectoryTeam_" + session.email) : "usersDirectoryAdmin";
+  const cacheKey = "usersDirectoryTeam_" + session.email;
   const fullJson = getOrComputeSummary_(cacheKey, () => {
     const userSheetValues = backendServices.getAllUsersSheetData();
     if (!userSheetValues || userSheetValues.length === 0) return JSON.stringify([]);
     const rawHeaders = userSheetValues[0] || [];
     const cols = getUsersColumnIndices(rawHeaders);
-    const managerEmail = isMgrScoped ? extractCleanEmail(session.email) : "";
+    const managerEmail = extractCleanEmail(session.email);
     const hiddenCols = new Set([cols.uuidCol, cols.pinCol, cols.oldPinsCol, rawHeaders.indexOf("Milestone Levels")]);
     const visibleColIndices = [];
     for (let c = 0; c < rawHeaders.length; c++) {
@@ -3611,12 +3612,10 @@ function getUsers(authToken, options) {
     }
     const filteredSourceRows = [userSheetValues[0]];
     for (let r = 1; r < userSheetValues.length; r++) {
-      if (isMgrScoped) {
-        const row = userSheetValues[r];
-        if (extractCleanEmail(row[cols.emailCol]) !== managerEmail &&
-            !backendServices.parseUserManagers(row[cols.managersCol]).includes(managerEmail)) continue;
-      }
-      filteredSourceRows.push(userSheetValues[r]);
+      const row = userSheetValues[r];
+      if (extractCleanEmail(row[cols.emailCol]) !== managerEmail &&
+          !backendServices.parseUserManagers(row[cols.managersCol]).includes(managerEmail)) continue;
+      filteredSourceRows.push(row);
     }
     const safeData = filteredSourceRows.map((row, idx) => {
       if (idx === 0) {
@@ -3697,8 +3696,8 @@ function updateUser(data) {
     }
 
     const activeEmail = session.email;
-    const isAdmin = session.roleLower === "admin";
-    const isPrivileged = isAdmin || session.roleLower === "manager";
+
+    const isPrivileged = session.roleLower === "manager";
     const targetEmail = isPrivileged
     ? extractCleanEmail(userData.email || userData.loggeduseridentifier || activeEmail)
     : activeEmail;
@@ -3751,6 +3750,7 @@ function updateUser(data) {
     }
 
     const requestedRole = userData.hasOwnProperty("role") ? String(userData.role).trim() : "";
+    if (userData.hasOwnProperty("role") && !/^(manager|user)$/i.test(requestedRole)) return "Error - Select Manager or User.";
     if (!isPrivileged && (requestedRole || userData.hasOwnProperty("status") || userData.hasOwnProperty("managerView") || userData.hasOwnProperty("managerview"))) {
       return "Error - Unauthorized: Only Managers can modify roles, status, or Manager view permissions.";
     }
@@ -3764,14 +3764,8 @@ function updateUser(data) {
         return "Error - Select at least one valid active manager for this user.";
       }
     }
-    if (!isAdmin && !isSelf && !backendServices.getManagerTeamEmailsSet(activeEmail).has(targetEmail)) {
+    if (!isSelf && !backendServices.getManagerTeamEmailsSet(activeEmail).has(targetEmail)) {
       return "Error - You can only update users assigned to your team.";
-    }
-    if (!isAdmin && !isSelf && currentRole.toLowerCase() === "admin") {
-      return "Error - Unauthorized: Managers cannot modify higher-privilege Manager accounts.";
-    }
-    if (!isAdmin && requestedRole && requestedRole.toLowerCase() === "admin" && currentRole.toLowerCase() !== "admin") {
-      return "Error - Unauthorized: Only authorized Managers can assign this role.";
     }
 
     const requestedStatus = userData.hasOwnProperty("status") ? String(userData.status).trim() : String(userStatus).trim();
@@ -3847,7 +3841,7 @@ function updateUser(data) {
       usersSheet.getRange(matchingIndex, cols.statusCol + 1).setValue(backendServices.encryptValue(nextStatus));
     }
     if (isPrivileged && userData.hasOwnProperty("role") && cols.roleCol >= 0) {
-      const nextRole = sanitizeSheetInput(String(userData.role || "").trim());
+      const nextRole = backendServices.accountRole(requestedRole);
       if (nextRole !== currentRole) {
         changes.push({ field: "Role", oldVal: currentRole || "-", newVal: nextRole || "-" });
       }
@@ -3927,7 +3921,7 @@ function updateUser(data) {
 // 32-DAY USER INACTIVITY MANAGEMENT & NOTIFICATION LIFECYCLE.
 
 /**
-* Approves a pending user account strictly after Admin or Manager session verification.
+* Approves a pending user account strictly after Manager session verification.
 */
 backendServices.sendAccountUpdateNotice = function sendAccountUpdateNotice(task) {
   const { targetEmail, actorEmail, finalStatus, approved, changes } = task;
@@ -4075,7 +4069,7 @@ backendServices.approveUserDirectInternal = function approveUserDirectInternal(u
 };
 
 /**
-* Rejects a user access or reopen request strictly after Admin or Manager session verification.
+* Rejects a user access or reopen request strictly after Manager session verification.
 */
 function rejectUserDirect(userEmail, authToken) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
@@ -4530,10 +4524,10 @@ backendServices.authorizedEmailChange = function authorizedEmailChange(authToken
   const target = backendServices.findUserRowByIdentifier(previous);
   if (!target || extractCleanEmail(target.row[target.cols.emailCol]) !== previous) return { error: "Error - Account not found." };
   const role = String(target.row[target.cols.roleCol] || "User").trim().toLowerCase();
-  const permitted = session.email === previous || session.roleLower === "admin" ||
+  const permitted = session.email === previous ||
     (session.roleLower === "manager" && role === "user" && canCallerAccessRecord(previous, session.email));
   if (!permitted) return { error: "Error - You cannot change that account's email address." };
-  const managed = profile?.mode === "manage" && ["admin", "manager"].includes(session.roleLower);
+  const managed = profile?.mode === "manage" && session.roleLower === "manager";
   const currentShared = extractCleanEmail(target.row[target.cols.sharedInternalEmailCol]);
   if (next === (currentShared || previous)) return { error: "Error - Email address: Enter a different address." };
   const changes = profile?.changes || {};
@@ -5132,7 +5126,7 @@ function getInterestSummary(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify([]);
   const targetEmail = session.email;
-  const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
+  const isPrivileged = session.roleLower === "manager";
   const cacheKey = `interestSummary_${session.roleLower}_${targetEmail}`;
   return getOrComputeSummary_(cacheKey, () => backendServices.computeInterestSummary(targetEmail));
 }
@@ -5145,7 +5139,7 @@ function getCurrentMonthData(authToken, refresh = false) {
   if (!session) return JSON.stringify({ error: "Your session has expired. Sign in again." });
 
   const month = Utilities.formatDate(new Date(), "Asia/Kolkata", "yyyyMM");
-  const scope = session.roleLower === "admin" ? "admin" : session.roleLower + "|" + session.email;
+  const scope = session.roleLower + "|" + session.email;
   const key = "current_month_interest_" + computeSha256Hex([getSummaryCacheEpoch(), month, scope].join("|"));
   const ready = refresh === true ? null : backendServices.getScriptCacheJson(key);
   if (ready) return JSON.stringify(ready);
@@ -5167,7 +5161,7 @@ function getChitSummary(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify({ matrix: [], owners: [], totals: {} });
   const targetEmail = session.email;
-  const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
+  const isPrivileged = session.roleLower === "manager";
   const cacheKey = `chitSummary_${session.roleLower}_${targetEmail}`;
   return getOrComputeSummary_(cacheKey, () => backendServices.computeChitSummary(targetEmail));
 }
@@ -5853,7 +5847,7 @@ backendServices.getScopedCurrentMonthParties = function getScopedCurrentMonthPar
   const managerScope = role === "manager" ? backendServices.getManagerTeamEmailsSet(targetEmail) : null;
   return backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows.filter(party => {
     if (!String(party[1] || "").trim() || backendServices.isClosedFinanceParty(party)) return false;
-    if (role === "admin") return true;
+
     const owner = extractCleanEmail(party[2]);
     return Boolean(targetEmail) && (owner === targetEmail || Boolean(managerScope?.has(owner)));
   });
@@ -5864,7 +5858,7 @@ backendServices.computeCurrentMonthData = function computeCurrentMonthData(clien
   const parties = backendServices.getScopedCurrentMonthParties(clientEmail, role);
   if (!parties.length) return { data, error: null };
   const monthIndex = Number(month.slice(4)) - 1;
-  const ledgerScope = role === "admin" ? null : new Set(parties.map(party => String(party[0] || "")));
+  const ledgerScope = new Set(parties.map(party => String(party[0] || "")));
   const visibleRows = [];
   parties.sort((a, b) => {
     const vA = String(a[2] || "");
@@ -6864,7 +6858,7 @@ backendServices.buildNonAuctionMatrix = function buildNonAuctionMatrix(viewer = 
       }
       return true;
     });
-    const scoped = viewer && viewer.roleLower !== "admin";
+    const scoped = Boolean(viewer);
     const activeLinks = linked.filter(p => !backendServices.isClosedFinanceParty(p) &&
       (!scoped || canCallerAccessRecord(p[2], viewer.email)));
     const shared = !linked.length && viewer?.roleLower === "manager";
@@ -6932,7 +6926,7 @@ function getFinanceContactSuggestions(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify([]);
   const targetEmail = session.email;
-  const isManager = session.roleLower === "manager" || session.roleLower === "admin";
+  const isManager = session.roleLower === "manager";
 
   const contactsMap = {};
   const parties = backendServices.readDecryptedFinTab(FIN_TABS.PARTIES).rows;
@@ -7188,8 +7182,8 @@ function getSheetData(sheetName, authToken, refresh = false) {
   const session = requireAuthSession(authToken);
   if (!session) return "[]";
   const targetEmail = session.email;
-  const isAdmin = session.roleLower === "admin";
-  const isPrivileged = isAdmin || session.roleLower === "manager";
+
+  const isPrivileged = session.roleLower === "manager";
   const isUser = !isPrivileged;
 
   const buildUserMaps = () => {
@@ -7276,9 +7270,9 @@ function getSheetData(sheetName, authToken, refresh = false) {
       if (lower.includes("non-auction")) {
         return JSON.stringify(backendServices.buildNonAuctionMatrix(session));
       }
-      const { nameToEmailMap } = !isAdmin ? buildUserMaps() : { nameToEmailMap: {} };
+      const { nameToEmailMap } = buildUserMaps();
       const data = backendServices.buildChitOverviewMatrix().values;
-      if (isAdmin || !targetEmail || !data || data.length === 0) {
+      if (!targetEmail || !data || data.length === 0) {
         return JSON.stringify(data);
       }
       const keepCols = [0];
@@ -7765,7 +7759,7 @@ function saveEditedData(sheetName, rowData, authToken, expectedSnapshot = null, 
 }
 
 /**
-* Updates auction chit overview values for privileged administrators/managers.
+* Updates auction chit overview values for privileged managers.
 */
 function updateChitSummary(data) {
   try {
@@ -7859,7 +7853,7 @@ function createNewSheet(inputData) {
   if (!organiserName || SYSTEM_SHEET_NAMES.includes(organiserName.toLowerCase())) {
     return "Error - Invalid organiser or record name.";
   }
-  const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
+  const isPrivileged = session.roleLower === "manager";
   const ownerName = isPrivileged ? sanitizeSheetInput(newSheetData.owner || session.email) : session.email;
   const transactionDate = new Date(newSheetData.date);
 
@@ -8025,12 +8019,12 @@ function createNewSheet(inputData) {
 }
 
 /**
-* Deletes an empty Non-Auction Chit Summary column (where Chits Count is empty) for privileged administrators/managers.
+* Deletes an empty Non-Auction Chit Summary column (where Chits Count is empty) for privileged managers.
 */
 function deleteNonAuctionChitColumn(organiser, chitValue, authToken, nonAuctionId) {
   const session = requireAuthSession(authToken);
   if (!session) return "Error - Unauthorized";
-  if (session.roleLower !== "admin" && session.roleLower !== "manager") {
+  if (session.roleLower !== "manager") {
     return "Error - Unauthorized. Only Managers can delete Non-Auction Chit columns.";
   }
   const cleanOrg = backendServices.normalizeOrganiserName(organiser);
@@ -8078,7 +8072,7 @@ function deleteNonAuctionChitColumn(organiser, chitValue, authToken, nonAuctionI
 }
 
 /**
-* Updates non-auction chit overview monthly terms for privileged administrators/managers.
+* Updates non-auction chit overview monthly terms for privileged managers.
 */
 function updateNonAuctionChit(data) {
   try {
@@ -8107,8 +8101,6 @@ function updateNonAuctionChit(data) {
           return String(item.row[nc.organiser] || "").trim().toLowerCase() === suppliedOrganiser && Number(item.row[nc.chitValue]) === Number(payload.originalChitValue);
         });
         rowIdx = matches.length === 1 ? matches[0].index : -1;
-      } else if (rowIdx === -1 && !suppliedOrganiser && session.roleLower === "admin") {
-        rowIdx = col - 2;
       }
       if (rowIdx < 0 || rowIdx >= nonAucRows.length) return "Error - This chit changed. Refresh the overview before editing.";
       const targetRow = nonAucRows[rowIdx];
@@ -8140,8 +8132,8 @@ function updateNonAuctionChit(data) {
       };
       const writesSharedContact = "contactNumber" in payload || "email" in payload;
       const linkedParties = partiesRows.filter(p => backendServices.normalizeOrganiserName(p[1]) === targetOrg && (writesSharedContact || matchesChit(p)));
-      const isPriv = session.roleLower === "admin" || session.roleLower === "manager";
-      if (session.roleLower !== "admin" && (!targetOrg || (!isPriv && !linkedParties.length) || linkedParties.some(p => !canCallerAccessRecord(p[2], session.email)))) {
+      const isPriv = session.roleLower === "manager";
+      if ((!targetOrg || (!isPriv && !linkedParties.length) || linkedParties.some(p => !canCallerAccessRecord(p[2], session.email)))) {
         return "Error - This chit is shared with records outside your access.";
       }
       const hasChitValue = "chitValue" in payload && payload.chitValue !== undefined;
@@ -8687,7 +8679,7 @@ function getAllActiveChitsDetails(authToken) {
   const session = requireAuthSession(authToken);
   if (!session) return JSON.stringify([]);
   const targetEmail = session.email;
-  const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
+  const isPrivileged = session.roleLower === "manager";
   const cacheKey = !isPrivileged ? `allActiveChitsDetails_${targetEmail}` : "allActiveChitsDetails";
   return getOrComputeSummary_(cacheKey, () => backendServices.computeAllActiveChitsDetails(targetEmail));
 }
@@ -9501,7 +9493,7 @@ function submitGoldData(data) {
 
   try {
     return withScriptLock(() => {
-      const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
+      const isPrivileged = session.roleLower === "manager";
       const ownerVal = isPrivileged ? sanitizeSheetInput(newSheetData.goldowner || session.email) : session.email;
       const goldSheet = backendServices.getGoldSheet();
       const headers = goldSheet.getRange(1, 1, 1, Math.max(goldSheet.getLastColumn(), 7)).getValues()[0];
@@ -9567,7 +9559,7 @@ function updateGoldTransaction(data) {
       }
 
       const formattedDate = Utilities.formatDate(new Date(editData.golddate), tz, "MMM dd, yyyy");
-      const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
+      const isPrivileged = session.roleLower === "manager";
       let ownerEmail = isPrivileged ? String(editData.goldowner || "").trim() : session.email;
       const emailMatch = ownerEmail.match(/\(([^)]+@[^)]+)\)/);
       if (emailMatch) {
@@ -9703,7 +9695,7 @@ function getTaskSheetColumnIndices(rawHeaders) {
 }
 
 /**
-* Retrieves tasks list for the authenticated user, or all tasks if Admin (supports server-side pagination).
+* Retrieves tasks list for the authenticated user, within their scope (supports server-side pagination).
 */
 function getTasks(authToken, options) {
   try {
@@ -9868,7 +9860,7 @@ backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEma
     if (!targetEmail) {
       return JSON.stringify({ openCount: 0, overdueCount: 0, dueTodayCount: 0, assignedByMeCount: 0, tasks: [] });
     }
-    const isAdmin = false;
+
     const sheet = backendServices.getTasksSheet(false);
     const rows = sheet ? sheet.getDataRange().getValues() : [];
     if (rows.length <= 1) {
@@ -9956,7 +9948,7 @@ backendServices.computeTasksSummaryForEmail = function computeTasksSummaryForEma
         assignedByMeCount++;
       }
 
-      if (targetEmail && !isAdmin && !(isAssignedToMe || isTrulyAssignedToMe || isAssignedByMe || isTrulyAssignedByMe)) return;
+      if (targetEmail && !(isAssignedToMe || isTrulyAssignedToMe || isAssignedByMe || isTrulyAssignedByMe)) return;
 
       const dueDate = decryptTaskField_(rawDueDate, "yyyy-MM-dd");
 
@@ -10223,7 +10215,7 @@ function createTask(taskDataJson) {
       return "Error - Unauthorized: Must be logged in to create tasks.";
     }
     const creatorEmail = session.email;
-    const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
+    const isPrivileged = session.roleLower === "manager";
 
     let assignee = String(payload.assignee || "").trim().toLowerCase();
     const description = sanitizeSheetInput(String(payload.description || "").trim());
@@ -10393,7 +10385,7 @@ function updateTaskStatus(taskId, newStatus, authToken) {
 backendServices.updateTaskStatus = function updateTaskStatus(taskId, newStatus, session) {
   try {
     const callerEmail = session.email;
-    const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
+    const isPrivileged = session.roleLower === "manager";
     const cleanTaskId = String(taskId || "").trim();
     const cleanStatus = sanitizeSheetInput(String(newStatus || "Closed").trim());
 
@@ -10809,7 +10801,7 @@ function deleteTask(taskId, authToken) {
     const session = requireAuthSession(authToken);
     if (!session) return "Error - Unauthorized: Valid session required.";
     const callerEmail = session.email;
-    const isPrivileged = session.roleLower === "admin" || session.roleLower === "manager";
+    const isPrivileged = session.roleLower === "manager";
     const cleanTaskId = String(taskId || "").trim();
     if (!cleanTaskId) return "Error - Task ID is required.";
 
@@ -11453,7 +11445,7 @@ function clearAppDetailsCache_(clearUrlDiscovery = false) {
 }
 
 /**
-* Returns App Details configuration key-value rows for Admin/Manager portal users (supports server-side pagination).
+* Returns App Details configuration key-value rows for Manager portal users (supports server-side pagination).
 */
 function getAppDetailsData(authToken, options) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
@@ -11708,7 +11700,7 @@ backendServices.sendPricingUpdate = function sendPricingUpdate(actorEmail, headi
 };
 
 /**
-* Creates or updates an App Details configuration setting strictly after verifying Admin session.
+* Creates or updates an App Details configuration setting strictly after verifying Manager session.
 */
 function saveAppDetail(key, value, authToken, description) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
@@ -11840,7 +11832,7 @@ function saveAppDetail(key, value, authToken, description) {
 }
 
 /**
-* Deletes an App Details configuration row for privileged administrators/managers.
+* Deletes an App Details configuration row for privileged managers.
 */
 function deleteAppDetail(key, authToken) {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
@@ -11900,7 +11892,7 @@ function cancelScheduledMaintenance(authToken) {
 }
 
 /**
-* Executes a privileged manual trigger job after verifying an Admin or Manager session.
+* Executes a privileged manual trigger job after verifying a Manager session.
 */
 backendServices.getUserDirectoryContext = function getUserDirectoryContext(requesterEmail, allowPendingAccess = false) {
   const email = extractCleanEmail(requesterEmail);
@@ -11913,17 +11905,17 @@ backendServices.getUserDirectoryContext = function getUserDirectoryContext(reque
       (allowPendingAccess && backendServices.isPendingModuleApproval(row[cols.statusCol]))));
   if (!requester) return null;
   const role = String(requester[cols.roleCol] || "").trim().toLowerCase();
-  if (role !== "admin" && role !== "manager") return null;
-  return { users, cols, teamOnly: role === "manager", requesterId: String(requester[cols.uuidCol] || ""),
+  if (role !== "manager") return null;
+  return { users, cols, teamOnly: true, requesterId: String(requester[cols.uuidCol] || ""),
     active: backendServices.isActiveAccount(requester[cols.statusCol]) };
 };
 
 backendServices.collectUserDirectoryReport = function collectUserDirectoryReport(directory, requesterEmail) {
-  const { users, cols, teamOnly } = directory;
+  const { users, cols } = directory;
   return users.flatMap((row, index) => {
     const email = extractCleanEmail(row[cols.emailCol]);
     if (!backendServices.isValidMailbox(email) ||
-      (teamOnly && email !== requesterEmail && !backendServices.parseUserManagers(row[cols.managersCol]).includes(requesterEmail))) return [];
+      (email !== requesterEmail && !backendServices.parseUserManagers(row[cols.managersCol]).includes(requesterEmail))) return [];
     const lastLogin = row[cols.lastLoginCol];
     const displayedEmail = extractCleanEmail(row[cols.sharedInternalEmailCol]) || email;
     return [[row[cols.nameCol], displayedEmail, row[cols.statusCol], row[cols.roleCol],
@@ -11968,5 +11960,5 @@ backendServices.sendUserDirectoryReport = function sendUserDirectoryReport(task)
     attachment, null, null, null,
     { directRecipient: true, replyToAccount: requesterEmail,
       replyToManagers: backendServices.getNotificationManagers(requesterEmail).join(","),
-      threadKey: directory.teamOnly ? "user-directory-team" : "user-directory-app" });
+      threadKey: "user-directory-team" });
 };

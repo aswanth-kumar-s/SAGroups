@@ -8,7 +8,7 @@ backendServices.getManualTriggerScopeSet = function getManualTriggerScopeSet(ses
 };
 
 /**
-* Executes a privileged manual trigger job after verifying an Admin or Manager session.
+* Executes a privileged manual trigger job after verifying a Manager session.
 */
 backendServices.executeManualTriggerAction = function executeManualTriggerAction(actionFn, fallbackMessage, authToken, triggerName = "ManualTrigger") {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
@@ -393,7 +393,7 @@ function checkIsUnderMaintenance() {
 }
 
 /**
-* Cancels scheduled maintenance strictly for Admin users and notifies active members. Broadcasts maintenance cancellation/restoration email to active users.
+* Cancels scheduled maintenance strictly for managers and notifies active members. Broadcasts maintenance cancellation/restoration email to active users.
 */
 backendServices.sendMemberBroadcast = function sendMemberBroadcast(subject, body, actorEmail, activeEmails) {
   const active = backendServices.mailboxes(activeEmails.join(","));
@@ -1683,15 +1683,17 @@ function reviewAnnualFinanceBackups(authToken, confirmation = "") {
           skipped.push(item.year);
           continue;
         }
-        files.set(item.backup, { file, name: item.name, modified: file.getLastUpdated().getTime() });
+        files.set(item.backup, { file, year:item.year, name: item.name, modified: file.getLastUpdated().getTime() });
       } catch (err) { skipped.push(item.year); }
     }
     const kept = live.getName();
-    const names = [...files.values()].map(entry => entry.name);
+    const link = id => "https://docs.google.com/spreadsheets/d/" + encodeURIComponent(id) + "/edit";
+    const backups = [...files].map(([id, entry]) => ({ year: entry.year, name: entry.name, url: link(id) }));
+    backups.sort((a,b) => a.year - b.year || a.name.localeCompare(b.name, "en", {numeric:true}));
     const signature = computeSha256Hex(JSON.stringify([session.email, liveId, kept, year,
       [...files].map(([id, entry]) => [id, entry.name, entry.modified])]));
     const note = skipped.length ? " Skipped unverified backups for " + skipped.join(", ") + "." : "";
-    if (!confirmation) return { names, kept, signature, note };
+    if (!confirmation) return { backups, kept, keptUrl: link(liveId), signature, note };
     if (!files.size || confirmation !== signature) throw new Error("Backup list changed. Review it again.");
     let moved = 0;
     for (const [id, entry] of files) {
@@ -1737,6 +1739,30 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
       record.stage = stage;
       store.setProperty(key,JSON.stringify(record));
     };
+    const finishReviewTasks = () => {
+      const description = "Review the yearly refresh data and update any, if needed.";
+      const due = (year + 1) + "-01-07";
+      const managers = b.mailboxes(b.getAllActiveManagerEmails().join(","));
+      if (!managers.length) throw new Error("No active managers for the yearly review.");
+      if (!record.notified) {
+        b.appendSystemTasks(managers, description, due, "System", null);
+        record.notified = [];
+        checkpoint("tasks");
+      }
+      for (const manager of managers) {
+        const recipient = computeSha256Hex(manager);
+        if (record.notified.includes(recipient)) continue;
+        if (!b.queueSystemTaskNotice(manager, description, due, "System", { requireActiveRecipients: true })) {
+          throw new Error("Annual review notification could not be queued. Retry the review step.");
+        }
+        record.notified.push(recipient);
+        checkpoint("tasks");
+      }
+      delete record.notified;
+      checkpoint("complete");
+      return "Annual reset complete";
+    };
+    if (record.stage === "tasks") return finishReviewTasks();
     const origName = record.original;
     const currYear = year;
     const nextYear = year + 1;
@@ -1859,8 +1885,8 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
       checkpoint("review");
       throw new Error("Annual delivery uncertain. Check Sent mail before retrying.");
     }
-    checkpoint("complete");
-    return "Annual reset complete";
+    checkpoint("tasks");
+    return finishReviewTasks();
   });
 };
 
@@ -2157,11 +2183,11 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
       }
 
       if (isBirthday) {
-        const isAdminOrManager = (role.toLowerCase() === "admin" || role.toLowerCase() === "manager");
+        const isManager = (role.toLowerCase() === "manager");
         let subject = "Happy Birthday!";
         let bodyContent = "";
 
-        if (isAdminOrManager) {
+        if (isManager) {
           bodyContent = `
             <div style="text-align: center; padding: 12px 0 22px 0;">
               <div style="font-size: 34px; margin-bottom: 8px;">&#127874; &#10024; &#128081;</div>
@@ -2219,7 +2245,7 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
           `;
         }
 
-        const closing = isAdminOrManager ? "With highest regards and endless gratitude" : "Warmest regards and love";
+        const closing = isManager ? "With highest regards and endless gratitude" : "Warmest regards and love";
         if (backendServices.sendMail(subject, email, bodyContent, null, backendServices.getNotificationManagers(email).join(","), null, null, { closing })) countSent++;
         else if (!failure) failure = "Birthday send was not confirmed. Check Sent before retrying.";
         try {
@@ -2903,7 +2929,7 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
   } else if (now >= startTs && now < endTs) {
     milestone = "in_progress";
     milestoneTitle = "Maintenance in Progress";
-    milestoneMessage = getDynamicAppName() + " is currently undergoing scheduled maintenance. Non-administrative logins and data submissions are temporarily paused. Live Gold and Silver prices remain accessible.";
+    milestoneMessage = getDynamicAppName() + " is currently undergoing scheduled maintenance. Regular user logins and data submissions are temporarily paused. Live Gold and Silver prices remain accessible.";
   } else if (now >= (startTs - oneDayMs) && now < startTs) {
     milestone = "1_day";
     milestoneTitle = "Scheduled Maintenance Reminder (1 Day Away)";
@@ -2941,7 +2967,7 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
         <div style="margin-bottom:8px;"><strong>Scheduled End:</strong> ${endFmt}</div>
         <div><strong>Status:</strong> <span style="display:inline-block; padding:3px 10px; border-radius:12px; background:${milestone === 'finished' ? '#dcfce7; color:#15803d' : '#fef3c7; color:#b45309'}; font-weight:700; font-size:12px;">${milestoneTitle}</span></div>
       </div>
-      <p style="font-size:13px; color:#64748b;">During scheduled maintenance, live gold and silver rates remain accessible. Non-administrative users will be shown the maintenance screen during the active window.</p>
+      <p style="font-size:13px; color:#64748b;">During scheduled maintenance, live gold and silver rates remain accessible. Regular users will be shown the maintenance screen during the active window.</p>
       <br>
       <b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
     </div>
@@ -3039,7 +3065,7 @@ function checkLoginMilestones(authToken) {
 
   const principalStep = getDynamicIntConfig("principalMilestoneStep");
   const goldStep = getDynamicIntConfig("goldMilestoneStep");
-  const isPrivileged = session.roleLower === "manager" || session.roleLower === "admin";
+  const isPrivileged = session.roleLower === "manager";
   const currMonthIdx = new Date().getMonth();
 
   let selfPrincipal = 0;
