@@ -5409,6 +5409,12 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
             await Promise.resolve();
             const triggerCards = [...document.querySelectorAll(".trigger-action-grid > .trigger-action-btn")];
             const report = document.getElementById("user-directory-report");
+            const resetCard=triggerCards.find(card=>card.firstElementChild.textContent.trim()==="Annual Finance Reset");
+            resetCard.click();
+            const notice=document.getElementById("custom-alert-message");
+            const resetInfo=notice.getBoundingClientRect().height>0 && notice.textContent.includes("December 31") &&
+                notice.textContent.includes("Manual reset is unavailable") && notice.textContent.includes("Review Annual Backups");
+            closePopup();
             reviewAnnualFinanceBackups();
             await Promise.resolve();
             const workbookLinks=[...document.querySelectorAll("#modal-body a")];
@@ -5503,6 +5509,7 @@ function buildFullPageFixture(prefilled, sessionTest = "") {
                 ["Legal copy is generic and left aligned, and signed-in avatars use name initials", policyPlain && policyAligned && initialsCorrect],
                 ["Successful sign-in clears old sticky toasts", stickyToastClosed],
                 ["Configuration row delete icons use the neutral utility treatment", Boolean(neutralConfigDelete)],
+                ["Annual Finance Reset opens a visible schedule notice",resetInfo],
                 ["Backup preview links open separately and the list is indented",linkedBooks],
                 ["Trigger cards sort by their visible labels",triggerOrder],
                 ["All trigger cards stack their title over the description", triggerAlignment],

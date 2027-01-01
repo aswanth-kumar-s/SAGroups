@@ -11462,9 +11462,9 @@
                       <span>Expire Pending OTPs</span>
                       <span>Marks pending OTP reset records older than ${getDynamicTriggerConfigInt('otpExpiryMinutes', 10)} minutes as Expired.</span>
                   </button>
-                  <button type="button" class="btn trigger-action-btn" disabled title="Runs from the scheduled trigger because it archives the shared workbook">
+                  <button type="button" class="btn trigger-action-btn" onclick="showCustomAlert('Annual Finance Reset', 'The scheduled reset runs on December 31 (India time). It backs up the Finance workbook, carries balances into January and assigns review tasks to active managers. Manual reset is unavailable. To view past backups, select Review Annual Backups.')">
                       <span>Annual Finance Reset</span>
-                      <span>Archives and resets active finance sheets for the new calendar year.</span>
+                      <span>Scheduled only. View the December 31 reset details.</span>
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualBirthdayGreetings()">
                       <span>Send Birthday Greetings</span>
