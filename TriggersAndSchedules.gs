@@ -8,7 +8,7 @@ backendServices.getManualTriggerScopeSet = function getManualTriggerScopeSet(ses
 };
 
 /**
-* Executes a privileged manual trigger job after verifying an Admin or Manager session.
+* Executes a privileged manual trigger job after verifying a Manager session.
 */
 backendServices.executeManualTriggerAction = function executeManualTriggerAction(actionFn, fallbackMessage, authToken, triggerName = "ManualTrigger") {
   const session = requireAuthSession(authToken, { requirePrivileged: true });
@@ -107,7 +107,7 @@ function executeManualTaskReminders(authToken) {
 }
 
 /**
-* Manually dispatches monthly bill emails to all active users.
+* Manually dispatches monthly bills to active non-internal users.
 */
 function executeManualMonthlyBills(authToken) {
   return backendServices.executeManualTriggerAction((s) => backendServices.sendMonthlyBills(true, backendServices.getManualTriggerScopeSet(s)), "Success - Monthly bill emails processed", authToken, "executeManualMonthlyBills");
@@ -393,7 +393,7 @@ function checkIsUnderMaintenance() {
 }
 
 /**
-* Cancels scheduled maintenance strictly for Admin users and notifies active members. Broadcasts maintenance cancellation/restoration email to active users.
+* Cancels scheduled maintenance strictly for managers and notifies active members. Broadcasts maintenance cancellation/restoration email to active users.
 */
 backendServices.sendMemberBroadcast = function sendMemberBroadcast(subject, body, actorEmail, activeEmails) {
   const active = backendServices.mailboxes(activeEmails.join(","));
@@ -659,9 +659,10 @@ backendServices.cleanupOldClosedTasks = function cleanupOldClosedTasks(daysOverr
   }
 };
 
-/**
-* Runs on the 15th of each month: sets unpaid non-internal users to Pending Bill Payment, or unchecks Mark Bill Paid if already paid.
-*/
+backendServices.isBillableUser = function isBillableUser(row, cols) {
+  return backendServices.isActiveAccount(row[cols.statusCol]) && !isTruthyUserFlag(row[cols.internalEmployeeCol]);
+};
+
 backendServices.billCents = function billCents(value) {
   if (!/^\d+(?:\.\d{1,2})?$/.test(String(value ?? "").trim())) return null;
   const cents = Math.round(Number(value) * 100);
@@ -714,9 +715,10 @@ backendServices.accrueDailyBills = function accrueDailyBills(allowedEmails = nul
     if (!backendServices.isMonetaryBillHeader(rows[0][cols.billPaidCol])) return 0;
     let updated = 0;
     const amounts = rows.slice(1).map((row, index) => {
+      if (!backendServices.isBillableUser(row, cols)) return [raw[index + 1][cols.billPaidCol]];
       const email = extractCleanEmail(row[cols.emailCol]);
       const bill = backendServices.readBillAmount(row[cols.billPaidCol]);
-      if (!email || !backendServices.isActiveAccount(row[cols.statusCol]) || (allowedEmails && !allowedEmails.has(email)) || isTruthyUserFlag(row[cols.internalEmployeeCol]) || bill.day >= day) return [raw[index + 1][cols.billPaidCol]];
+      if (!email || (allowedEmails && !allowedEmails.has(email)) || bill.day >= day) return [raw[index + 1][cols.billPaidCol]];
       const dailyCharge = backendServices.normalizeCurrentAccess(row[cols.moduleAccessCol]).reduce((total, item) => total + (rates.get(item) || 0), 0);
       if (dailyCharge === 0) return [raw[index + 1][cols.billPaidCol]];
       const cents = bill.cents + dailyCharge;
@@ -751,9 +753,10 @@ backendServices.enforceMonthlyBillPayments = function enforceMonthlyBillPayments
     const cols = getUsersColumnIndices(rows[0]);
     let blocked = 0;
     rows.slice(1).forEach((row, index) => {
+      if (!backendServices.isBillableUser(row, cols)) return;
       const email = extractCleanEmail(row[cols.emailCol]);
       const bill = backendServices.readBillAmount(row[cols.billPaidCol]);
-      if (!email || !backendServices.isActiveAccount(row[cols.statusCol]) || !bill.cents || isTruthyUserFlag(row[cols.internalEmployeeCol]) || (allowedEmails && !allowedEmails.has(email))) return;
+      if (!email || !bill.cents || (allowedEmails && !allowedEmails.has(email))) return;
       sheet.getRange(index + 2, cols.statusCol + 1).setValue(backendServices.encryptValue("Pending Bill Payment"));
       const cc = backendServices.getNotificationManagers(email).join(",");
       const body = "<p align=\"center\" style=\"text-align:center;width:100%;\">Your outstanding balance is <strong>₹" + (bill.cents / 100).toFixed(2) + "</strong>. Your sign-in is paused until payment is recorded.</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
@@ -857,12 +860,13 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     group[key] = entry;
     group.grandTotal += entry.total;
   };
-  const dispatchEstChit = (subsetOwners, toAddr, ccAddr) => {
+  const dispatchEstChit = (subsetOwners, toAddr, ccAddr, showOwner = true) => {
     const htmlPage = HtmlService.createTemplateFromFile("EstimatedChitAmountMail");
     htmlPage.appName = getDynamicAppName();
     htmlPage.lastMonth = monthNames[prevMonthIndex];
     htmlPage.currMonth = currentMonth.toLowerCase();
     htmlPage.ownersData = subsetOwners;
+    htmlPage.showOwner = showOwner;
     const htmlContent = htmlPage.evaluate().getContent();
     if (!backendServices.sendMail("Estimated Chit Amount", toAddr, htmlContent, null, ccAddr)) failures++;
   };
@@ -877,7 +881,7 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
       const group = Object.create(null);
       group.grandTotal = 0;
       addOwner(group, entry);
-      dispatchEstChit(group, email, audience || null);
+      dispatchEstChit(group, email, audience || null, false);
     } else if (audience) {
       if (!inactiveByAudience.has(audience)) inactiveByAudience.set(audience, Object.assign(Object.create(null), { grandTotal: 0 }));
       addOwner(inactiveByAudience.get(audience), entry);
@@ -1128,7 +1132,7 @@ backendServices.prepareOwnerMonthlyReport = function prepareOwnerMonthlyReport(b
   const allMgrs = backendServices.getAllActiveManagerEmails();
   const inactiveByAudience = new Map();
 
-  const dispatchOwnerReport = (arr, toAddr, ccAddr) => {
+  const dispatchOwnerReport = (arr, toAddr, ccAddr, showOwner = true) => {
     if (!arr || arr.length === 0) return;
     let tP = 0, tA = 0, tPB = 0, tIR = 0, tCT = 0, tCA = 0, tCP = 0, tCB = 0;
     arr.forEach((item) => {
@@ -1146,6 +1150,7 @@ backendServices.prepareOwnerMonthlyReport = function prepareOwnerMonthlyReport(b
     htmlPage.appName = getDynamicAppName();
     htmlPage.totalPrinciple = tP;
     htmlPage.ownerDataArr = arr;
+    htmlPage.showOwner = showOwner;
     htmlPage.totalActualInterestAmount = tA;
     htmlPage.totalPreviousMonthBalance = tPB;
     htmlPage.totalInterestAmountReceived = tIR;
@@ -1179,7 +1184,7 @@ backendServices.prepareOwnerMonthlyReport = function prepareOwnerMonthlyReport(b
     const effMgrs = mgrs.length > 0 ? mgrs : allMgrs;
 
     if (isActive && cleanEm) {
-      dispatchOwnerReport([rowObj], cleanEm, effMgrs.join(",") || null);
+      dispatchOwnerReport([rowObj], cleanEm, effMgrs.join(",") || null, false);
     } else {
       const audience = [...new Set(effMgrs)].sort().join(",");
       if (!audience) return;
@@ -1415,6 +1420,15 @@ backendServices.processSingleAsyncNotificationTask = function processSingleAsync
     return backendServices.sendEmailChangeRequestedNotice(task);
   } else if (task.type === "sendMail" && task.toEmail) {
     try {
+      if (task.subject === "Monthly Bill" || task.subject === "Payment Overdue") {
+        const users = backendServices.getAllUsersSheetData();
+        const cols = getUsersColumnIndices(users[0]);
+        const internal = new Set(users.slice(1).filter(row => isTruthyUserFlag(row[cols.internalEmployeeCol]))
+          .map(row => extractCleanEmail(row[cols.emailCol])));
+        if (internal.has(extractCleanEmail(task.toEmail))) return true;
+        const excludeInternal = list => backendServices.mailboxes(list).filter(email => !internal.has(email)).join(",");
+        task = { ...task, ccEmail: excludeInternal(task.ccEmail), bccEmail: excludeInternal(task.bccEmail) };
+      }
       let attachment = null;
       if (task.icsSpec && task.icsSpec.content) {
         const calendar = task.icsSpec.content.split(/\r?\n/).map(line => {
@@ -1634,6 +1648,69 @@ backendServices.reminderForAssigningZero = function reminderForAssigningZero(all
   });
 };
 
+backendServices.completedFinanceBackups = function completedFinanceBackups(record) {
+  if (!record || record.stage !== "complete") return [];
+  const backups = [...(record.history || [])];
+  if (record.backup && !record.trashed) {
+    const { year, original, backup } = record;
+    const base = original.replace(/\b\d{4}\b/g, "").replace(/\s{2,}/g, " ").trim();
+    const name = (original.includes(String(year)) ? original : base + " " + year) + " Backup";
+    backups.push({ year, backup, name });
+  }
+  return backups;
+};
+
+function reviewAnnualFinanceBackups(authToken, confirmation = "") {
+  const session = requireAuthSession(authToken);
+  if (session?.roleLower !== "manager") throw new Error("Manager access required.");
+  return withScriptLock(() => {
+    const live = backendServices.getSpreadsheet();
+    const liveId = live.getId();
+    const store = PropertiesService.getScriptProperties();
+    const key = "annual_rollover_" + liveId;
+    const record = JSON.parse(store.getProperty(key) || "null");
+    if (record && record.stage !== "complete") throw new Error("Finish the annual rollover before cleaning up backups.");
+    const year = Number(formatDateIST(new Date(), "yyyy-MM-dd").slice(0, 4));
+    const files = new Map();
+    const skipped = [];
+    for (const item of backendServices.completedFinanceBackups(record)) {
+      if (!Number.isInteger(item.year) || item.year >= year || !item.backup || item.backup === liveId) continue;
+      try {
+        const file = DriveApp.getFileById(item.backup);
+        if (file.isTrashed()) continue;
+        if (file.getId() !== item.backup || file.getMimeType() !== MimeType.GOOGLE_SHEETS ||
+            file.getName() !== item.name || !item.name.endsWith(" Backup")) {
+          skipped.push(item.year);
+          continue;
+        }
+        files.set(item.backup, { file, year:item.year, name: item.name, modified: file.getLastUpdated().getTime() });
+      } catch (err) { skipped.push(item.year); }
+    }
+    const kept = live.getName();
+    const link = id => "https://docs.google.com/spreadsheets/d/" + encodeURIComponent(id) + "/edit";
+    const backups = [...files].map(([id, entry]) => ({ year: entry.year, name: entry.name, url: link(id) }));
+    backups.sort((a,b) => a.year - b.year || a.name.localeCompare(b.name, "en", {numeric:true}));
+    const signature = computeSha256Hex(JSON.stringify([session.email, liveId, kept, year,
+      [...files].map(([id, entry]) => [id, entry.name, entry.modified])]));
+    const note = skipped.length ? " Skipped unverified backups for " + skipped.join(", ") + "." : "";
+    if (!confirmation) return { backups, kept, keptUrl: link(liveId), signature, note };
+    if (!files.size || confirmation !== signature) throw new Error("Backup list changed. Review it again.");
+    let moved = 0;
+    for (const [id, entry] of files) {
+      try {
+        entry.file.setTrashed(true);
+      } catch (err) {
+        throw new Error("Moved " + moved + " backup(s). Check Drive permissions and review the remaining files.");
+      }
+      moved++;
+      if (id === record.backup) record.trashed = true;
+      record.history = (record.history || []).filter(item => item.backup !== id);
+      store.setProperty(key, JSON.stringify(record));
+    }
+    return { message: "Moved " + moved + " annual backup(s) to Drive trash." + note };
+  });
+}
+
 /**
 * Annual trigger that archives and resets finance sheets for the new calendar year.
 */
@@ -1656,12 +1733,36 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
     if (previous && (previous.year > year || (previous.year < year && previous.stage !== "complete")))
       throw new Error("Review the previous annual rollover before proceeding.");
     const record = previous && previous.year === year ? previous :
-      {year,original:originalSpreadsheet.getName().trim()};
+      {year,original:originalSpreadsheet.getName().trim(),history:b.completedFinanceBackups(previous)};
     if (["sending","review"].includes(record.stage)) throw new Error("Check Sent mail and the annual rollover checkpoint. Automatic resend blocked.");
     const checkpoint = stage => {
       record.stage = stage;
       store.setProperty(key,JSON.stringify(record));
     };
+    const finishReviewTasks = () => {
+      const description = "Review the yearly refresh data and update any, if needed.";
+      const due = (year + 1) + "-01-07";
+      const managers = b.mailboxes(b.getAllActiveManagerEmails().join(","));
+      if (!managers.length) throw new Error("No active managers for the yearly review.");
+      if (!record.notified) {
+        b.appendSystemTasks(managers, description, due, "System", null);
+        record.notified = [];
+        checkpoint("tasks");
+      }
+      for (const manager of managers) {
+        const recipient = computeSha256Hex(manager);
+        if (record.notified.includes(recipient)) continue;
+        if (!b.queueSystemTaskNotice(manager, description, due, "System", { requireActiveRecipients: true })) {
+          throw new Error("Annual review notification could not be queued. Retry the review step.");
+        }
+        record.notified.push(recipient);
+        checkpoint("tasks");
+      }
+      delete record.notified;
+      checkpoint("complete");
+      return "Annual reset complete";
+    };
+    if (record.stage === "tasks") return finishReviewTasks();
     const origName = record.original;
     const currYear = year;
     const nextYear = year + 1;
@@ -1784,8 +1885,8 @@ backendServices.resetSheets = function resetSheets(date = new Date()) {
       checkpoint("review");
       throw new Error("Annual delivery uncertain. Check Sent mail before retrying.");
     }
-    checkpoint("complete");
-    return "Annual reset complete";
+    checkpoint("tasks");
+    return finishReviewTasks();
   });
 };
 
@@ -1953,7 +2054,7 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
       const ownerNameRow = usersData.find((row) => row[1] === ownerEmail);
       const ownerName = ownerNameRow ? ownerNameRow[0] : ownerEmail;
 
-      let sectionHtml = `<div align="center" style="width:100%;text-align:center;"><b><i><u>${chitName}</u></i></b><br><br><div align="center" style="text-align:center"><b>Owner:</b> ${ownerName}</div><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b></div><div style='width:100%; max-width:100%; margin:8px 0;'><table class='report-grid' border='1' bordercolor='#cbd5e1' width='100%' style='table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:center;'><tr><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Chit Term</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Paid Amount</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.8% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.9% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
+      let sectionHtml = `<div align="center" style="width:100%;text-align:center;"><b><i><u>${chitName}</u></i></b><br><br><!--OWNER_LABEL--><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b></div><div style='width:100%; max-width:100%; margin:8px 0;'><table class='report-grid' border='1' bordercolor='#cbd5e1' width='100%' style='table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:center;'><tr><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Chit Term</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Paid Amount</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.8% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.9% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
 
       for (let i = 0; i < paidChitAmt.length; i++) {
         const bgColor = i % 2 === 0 ? "#ffffff" : "#f8fafc";
@@ -1963,9 +2064,9 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
       sectionHtml += `<tr style='background-color:#f1f5f9; color:#0f172a; font-weight:bold;'><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>Total</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${totalPaidAmt}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
       const recip = backendServices.resolveProfitMailRecipients(ownerEmail);
       const bucketKey = JSON.stringify([recip.to,recip.cc || ""]);
-      if (!buckets.has(bucketKey)) buckets.set(bucketKey,{...recip,consentTarget:ownerEmail,html:"",rows:[]});
+      if (!buckets.has(bucketKey)) buckets.set(bucketKey,{...recip,consentTarget:ownerEmail,sections:[],rows:[]});
       const bucket = buckets.get(bucketKey);
-      bucket.html += sectionHtml;
+      bucket.sections.push({ sectionHtml, ownerName, ownerEmail });
       bucket.rows.push(rowNumbers.get(col));
     });
     const footerStr = "<br><b>Thanks,<br>Team " + getDynamicAppName() + "</b>";
@@ -1976,8 +2077,11 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
         }
         SpreadsheetApp.flush();
       };
+      const direct = bucket.sections.every(item => item.ownerEmail === bucket.to);
+      const content = bucket.sections.map(item => item.sectionHtml.replace("<!--OWNER_LABEL-->", () => direct ? "" :
+        `<div align="center" style="text-align:center"><b>Owner:</b> ${escapeHtml(item.ownerName)}</div>`)).join("");
       mark("pending");
-      const sent = backendServices.sendMail("Chit Earnings Report", bucket.to, htmlBody + bucket.html + footerStr, null, bucket.cc, false, null, { explicitRecipients: true, replyToAccount: bucket.consentTarget });
+      const sent = backendServices.sendMail("Chit Earnings Report", bucket.to, htmlBody + content + footerStr, null, bucket.cc, false, null, { explicitRecipients: true, replyToAccount: bucket.consentTarget });
       if (sent === true) for (const row of bucket.rows) receipts.remember(backendServices.decryptValue(data[row][0]));
       mark(sent === true ? "sent" : "review");
       if (sent !== true) review += bucket.rows.length;
@@ -2079,11 +2183,11 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
       }
 
       if (isBirthday) {
-        const isAdminOrManager = (role.toLowerCase() === "admin" || role.toLowerCase() === "manager");
+        const isManager = (role.toLowerCase() === "manager");
         let subject = "Happy Birthday!";
         let bodyContent = "";
 
-        if (isAdminOrManager) {
+        if (isManager) {
           bodyContent = `
             <div style="text-align: center; padding: 12px 0 22px 0;">
               <div style="font-size: 34px; margin-bottom: 8px;">&#127874; &#10024; &#128081;</div>
@@ -2141,7 +2245,7 @@ backendServices.sendDailyBirthdayGreetings = function sendDailyBirthdayGreetings
           `;
         }
 
-        const closing = isAdminOrManager ? "With highest regards and endless gratitude" : "Warmest regards and love";
+        const closing = isManager ? "With highest regards and endless gratitude" : "Warmest regards and love";
         if (backendServices.sendMail(subject, email, bodyContent, null, backendServices.getNotificationManagers(email).join(","), null, null, { closing })) countSent++;
         else if (!failure) failure = "Birthday send was not confirmed. Check Sent before retrying.";
         try {
@@ -2774,13 +2878,12 @@ backendServices.sendMonthlyBills = function sendMonthlyBills(bypassDateCheck = f
     const month = formatDateIST(now, "yyyy-MM");
     let sent = 0;
     rows.slice(1).forEach((row, index) => {
+      if (!backendServices.isBillableUser(row, cols)) return;
       const email = extractCleanEmail(row[cols.emailCol]);
       const bill = backendServices.readBillAmount(row[cols.billPaidCol]);
-      if (!email || !backendServices.isActiveAccount(row[cols.statusCol]) || (allowedEmails && !allowedEmails.has(email)) || bill.invoiceMonth === month) return;
+      if (!email || (allowedEmails && !allowedEmails.has(email)) || bill.invoiceMonth === month) return;
       const name = escapeHtml(String(row[cols.nameCol] || "Portal user").split("(")[0].trim());
-      const internal = isTruthyUserFlag(row[cols.internalEmployeeCol]);
-      const text = internal ? "You are listed as an internal employee. No payment action is needed." :
-        "Please settle the outstanding balance by day " + getDynamicIntConfig("billingEnforcementDay") + " of next month.";
+      const text = "Please settle the outstanding balance by day " + getDynamicIntConfig("billingEnforcementDay") + " of next month.";
       const body = "<p>Hello " + name + ",</p><p align=\"center\" style=\"text-align:center;width:100%;\">Your outstanding balance at the end of " + escapeHtml(formatDateIST(now, "MMMM yyyy")) + " is <strong>₹" + (bill.cents / 100).toFixed(2) + "</strong>.</p><p>" + text + "</p>" + backendServices.portalMailButton(getDynamicPortalUrl(), "Open the app");
       if (!backendServices.sendMailAsync("Monthly Bill", email, body, backendServices.getNotificationManagers(email).join(","), false, null, { replyToAccount: email })) return;
       sheet.getRange(index + 2, cols.billPaidCol + 1).setValue(backendServices.encodeBillAmount({ ...bill, invoiceMonth: month }));
@@ -2826,7 +2929,7 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
   } else if (now >= startTs && now < endTs) {
     milestone = "in_progress";
     milestoneTitle = "Maintenance in Progress";
-    milestoneMessage = getDynamicAppName() + " is currently undergoing scheduled maintenance. Non-administrative logins and data submissions are temporarily paused. Live Gold and Silver prices remain accessible.";
+    milestoneMessage = getDynamicAppName() + " is currently undergoing scheduled maintenance. Regular user logins and data submissions are temporarily paused. Live Gold and Silver prices remain accessible.";
   } else if (now >= (startTs - oneDayMs) && now < startTs) {
     milestone = "1_day";
     milestoneTitle = "Scheduled Maintenance Reminder (1 Day Away)";
@@ -2864,7 +2967,7 @@ backendServices.sendScheduledMaintenanceAlerts = function sendScheduledMaintenan
         <div style="margin-bottom:8px;"><strong>Scheduled End:</strong> ${endFmt}</div>
         <div><strong>Status:</strong> <span style="display:inline-block; padding:3px 10px; border-radius:12px; background:${milestone === 'finished' ? '#dcfce7; color:#15803d' : '#fef3c7; color:#b45309'}; font-weight:700; font-size:12px;">${milestoneTitle}</span></div>
       </div>
-      <p style="font-size:13px; color:#64748b;">During scheduled maintenance, live gold and silver rates remain accessible. Non-administrative users will be shown the maintenance screen during the active window.</p>
+      <p style="font-size:13px; color:#64748b;">During scheduled maintenance, live gold and silver rates remain accessible. Regular users will be shown the maintenance screen during the active window.</p>
       <br>
       <b>Thanks,<br>Team ${escapeHtml(getDynamicAppName())}</b>
     </div>
@@ -2962,7 +3065,7 @@ function checkLoginMilestones(authToken) {
 
   const principalStep = getDynamicIntConfig("principalMilestoneStep");
   const goldStep = getDynamicIntConfig("goldMilestoneStep");
-  const isPrivileged = session.roleLower === "manager" || session.roleLower === "admin";
+  const isPrivileged = session.roleLower === "manager";
   const currMonthIdx = new Date().getMonth();
 
   let selfPrincipal = 0;

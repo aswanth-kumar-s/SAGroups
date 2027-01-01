@@ -21,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (138 simulated checks and 298 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (142 simulated checks and 304 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -92,7 +92,7 @@ Use Asia/Kolkata for the project and timers. Install one trigger per handler. Re
 | checkMaxSafeUsersScheduled | Day timer, daily | Alerts managers above maxSafeUsers |
 | notifyChitsEndingInTwoMonths | Day timer, daily | First day of the month |
 | estimatedChitAmount | Month timer, 25th | Runs on every invocation |
-| enforceMonthlyBillPayments | Day timer, daily | Configured day, capped at month-end |
+| enforceMonthlyBillPayments | Day timer, daily | Configured day, capped at month-end. Internal employees are exempt. |
 | reminderForAssigningZero | Month timer, 27th | Queue one email per new consolidated Plan My Day task for the owner or assigned manager |
 | assignZeros | Month timer, 28th | Fill missing entries and carry balances forward |
 | prepareOwnerMonthlyReport, sendMonthlyBills, sendChitProfitMail | Separate daily timers | Last calendar day, after zero assignment and daily accrual |
@@ -104,7 +104,13 @@ Allow separate time windows for dependent jobs. The Manager Portal can run eithe
 
 ## Annual reset and retry recovery
 
-Keep one daily resetSheets trigger after the month-end work in India time. On December 31 the script locks the reset, checks the backup against Parties and MonthlyLedger, validates the backup URL and verifies the next ledger before mailing managers only the backup link. Drive permissions are unchanged. Current active rows roll into January. Closed parties and other years are retained. A completed run skips repeats. Leave annual_rollover_<workbook ID> in Script Properties. It holds one rolling checkpoint per Finance workbook.
+Internal employees accrue no daily charges, receive no monthly bill or overdue notices (including copies), and retain their account status during billing enforcement. Existing balances are preserved. Scheduled and manual billing use the same exemption. Queued bills recheck the employee flag before delivery.
+
+The only roles are Manager and User. A manager uses the same sign-in and can switch between User View and Manager Portal. The server checks team assignments for record access, PIN resets and exports. Unsupported role values receive User rights. Publish WebPage.html and WebPageAndTriggerHandler.gs together for the managerSendResetPasswordEmail endpoint.
+
+Selecting Annual Finance Reset in Triggers displays the schedule without starting a reset. Keep one daily resetSheets trigger after the month-end work in India time. On December 31 the script locks the reset, checks the backup against Parties and MonthlyLedger, validates the backup URL and verifies the next ledger before mailing managers only the backup link. Drive permissions are unchanged. Current active rows roll into January. Closed parties and other years are retained. After sending the annual report, the tasks checkpoint creates one open High priority Plan My Day task per active manager, due January 7. System assigns "Review the yearly refresh data and update any, if needed." Each assignee receives the standard queued task message. A December 31 retry at this checkpoint skips ledger writes, the annual report and notices already queued. A completed run skips repeats. Leave annual_rollover_<workbook ID> in Script Properties. It holds one rolling checkpoint per Finance workbook and the IDs and names of previous completed backups.
+
+Only managers can use Triggers -> Review Annual Backups. Trigger labels sort alphabetically. The live workbook and past backups open in separate tabs. Backups are listed oldest first. Review the live workbook and the exact file names before choosing Move to trash. This is manual only. It verifies recorded IDs, spreadsheet type, exact backup names, and past calendar years in India, and stops during unfinished rollovers. Files absent from the checkpoint history, including older backups made before tracking began, are excluded. Restoring a trashed backup requires Drive. Past annual email links may stop working. No permanent deletion or automatic purge is performed by the app.
 
 If a run stops, pause edits and inspect Executions, Drive, the checkpoint and Sent mail. Check the backup ID and the December rows before any recovery. A repeat December 31 run can resume a verified backup or ledger write. An interrupted copy, conflicting data, an unfinished previous year or uncertain delivery needs manual reconciliation. Never clear the checkpoint to force another run. After December 31 the daily trigger does not catch up automatically.
 
@@ -140,7 +146,7 @@ Measure cold and warm loads through visible results on a test deployment. Check 
 
 ## Email layout and delivery
 
-Publish the three Mail HTML templates together with TriggersAndSchedules.gs and WebPageAndTriggerHandler.gs. For one To address, the greeting uses the matching Users name. Unknown or multiple recipients receive a generic greeting. CC and BCC do not determine the greeting. VIP greetings prefer vipBirthdayName. Body text follows the yearly email (14px desktop, 13px mobile), with compact mobile tables. A bold italic closing and Team SA Groups precede the gray mailbox note. Login and email-change details remain restricted to their intended recipients.
+Publish the three Mail HTML templates together with TriggersAndSchedules.gs and WebPageAndTriggerHandler.gs. For one To address, the greeting uses the matching Users name. Unknown or multiple recipients receive a generic greeting. CC and BCC do not determine the greeting. Leave one blank line after the greeting. Direct reports omit the repeated owner heading. Manager summaries retain owner labels. VIP greetings prefer vipBirthdayName. Body text follows the yearly email (14px desktop, 13px mobile), with compact mobile tables. A bold italic closing and Team SA Groups precede the gray mailbox note. Login and email-change details remain restricted to their intended recipients.
 
 Monthly reports retain all 11 columns in one table per owner with shorter headings on narrow screens. Chrome automation renders the monthly report, estimated chit amounts, archive, annual report, chit profit scenarios, shared summary tables and notification wrapper at 320, 360, 390, 768 and 1024 pixels. The checks cover centered totals, use of the available message width and horizontal overflow. At the three phone widths, a second pass removes embedded and linked stylesheets and checks that borders, header colors, text and width survive. Confirm the result with a newly delivered message in the target email client after deployment.
 

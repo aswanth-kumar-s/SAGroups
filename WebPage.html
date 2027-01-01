@@ -10770,21 +10770,12 @@
       function handleBrandHeaderClick() {
           if (typeof IS_LOGGED_IN === 'undefined' || !IS_LOGGED_IN) return;
           clearClientCache();
-          if (isAdminPortalMode()) {
-              if (isAdminUser()) {
-                  const adTab = document.getElementById('appdetails');
-                  if (adTab && adTab.classList.contains('active')) {
-                      renderAppDetailsManagement(true);
-                  } else {
-                      switchTab({ currentTarget: adTab || { id: 'appdetails' } });
-                  }
+          if (isManagerPortalMode()) {
+              const usrTab = document.getElementById('users');
+              if (usrTab && usrTab.classList.contains('active')) {
+                  showUsers(true);
               } else {
-                  const usrTab = document.getElementById('users');
-                  if (usrTab && usrTab.classList.contains('active')) {
-                      showUsers(true);
-                  } else {
-                      switchTab({ currentTarget: usrTab || { id: 'users' } });
-                  }
+                  switchTab({ currentTarget: usrTab || { id: 'users' } });
               }
               return;
           }
@@ -10804,9 +10795,9 @@
       }
       window.ACTIVE_PORTAL_MODE = window.ACTIVE_PORTAL_MODE || "user";
 
-      // Returns true when an Administrator or Manager is switched into the Manager Portal view.
-      function isAdminPortalMode() {
-          return Boolean(IS_LOGGED_IN && isPrivilegedUser() && window.ACTIVE_PORTAL_MODE === "admin");
+      // Returns true when a Manager is switched into the Manager Portal view.
+      function isManagerPortalMode() {
+          return Boolean(IS_LOGGED_IN && isPrivilegedUser() && window.ACTIVE_PORTAL_MODE === "manager");
       }
 
       function syncPortalSwitchMenuItem() {
@@ -10816,7 +10807,7 @@
           const show = Boolean(IS_LOGGED_IN && typeof isPrivilegedUser === "function" && isPrivilegedUser());
           wrap.style.display = show ? "block" : "none";
           if (show) {
-              label.textContent = isAdminPortalMode() ? "Switch to User View" : "Switch to Manager Portal";
+              label.textContent = isManagerPortalMode() ? "Switch to User View" : "Switch to Manager Portal";
           }
       }
 
@@ -10829,20 +10820,20 @@
 
       function toggleActivePortalMode() {
           if (!IS_LOGGED_IN || !isPrivilegedUser()) return;
-          if (isAdminPortalMode() && isMaintenanceActiveNow()) {
+          if (isManagerPortalMode() && isMaintenanceActiveNow()) {
               showToast("User View is unavailable during scheduled maintenance.", true);
               return;
           }
-          const nextMode = isAdminPortalMode() ? "user" : "admin";
+          const nextMode = isManagerPortalMode() ? "user" : "manager";
           window.ACTIVE_PORTAL_MODE = nextMode;
           window.currentActiveTabId = null;
-          document.body.classList.toggle("admin-portal-mode", nextMode === "admin");
+          document.body.classList.toggle("manager-portal-mode", nextMode === "manager");
           applyModuleVisibilityToNavigation();
           syncPortalSwitchMenuItem();
           if (typeof updateMaintenanceScheduleBanner === "function") updateMaintenanceScheduleBanner();
           if (typeof renderPortalNotices === "function") renderPortalNotices();
-          if (nextMode === "admin") {
-              const targetTab = document.getElementById(isAdminUser() ? "appdetails" : "users");
+          if (nextMode === "manager") {
+              const targetTab = document.getElementById("users");
               if (targetTab) switchTab({ currentTarget: targetTab });
               else showUsers();
           } else {
@@ -10918,15 +10909,15 @@
           return parseCurrentAccessClient(arr).join(";");
       }
 
-      // Returns the active non-admin user's allowed Portal Modules from Column K.
+      // Returns the active regular user's allowed Portal Modules from Column K.
       function getUserAllowedModules() {
           const rawColK = (APP_USER_DATA && APP_USER_DATA.length > 10) ? APP_USER_DATA[10] : "";
           return parsePortalModulesClient(rawColK);
       }
 
-      // Checks whether the currently signed-in non-admin session has Column K access to a module or tab.
+      // Checks whether the currently signed-in regular session has Column K access to a module or tab.
       function hasModuleAccess(moduleOrTab) {
-          if (isAdminPortalMode()) return false;
+          if (isManagerPortalMode()) return false;
           const allowed = getUserAllowedModules();
           const allowedLow = allowed.map(a => String(a || "").trim().toLowerCase());
           const norm = String(moduleOrTab || "").trim().toLowerCase();
@@ -11372,11 +11363,10 @@
           return parseManagersClient(out);
       }
 
-      // Returns true when the logged-in user (Admin, Manager, or self) can view/select the given user record.
+      // Returns true when the logged-in user (Manager, or self) can view/select the given user record.
       function canClientManagerViewUser(uObj, loggedEmail) {
           if (!uObj || !uObj.email) return false;
           const role = String((APP_USER_DATA && APP_USER_DATA[4]) || "").trim().toLowerCase();
-          if (role === "admin") return true;
           const uEmail = String(uObj.email || "").trim().toLowerCase();
           const self = String(loggedEmail || (APP_USER_DATA && APP_USER_DATA[1]) || "").trim().toLowerCase();
           if (self && uEmail === self) return true;
@@ -11387,11 +11377,11 @@
           return false;
       }
 
-      // Enforces strict separation between Admin Portal tabs (Admin/Manager) and Column K non-admin navigation tabs.
+      // Enforces strict separation between Manager Portal tabs (Manager) and Column K regular navigation tabs.
       function applyModuleVisibilityToNavigation() {
-          const isAdminPortal = isAdminPortalMode();
+          const isManagerPortal = isManagerPortalMode();
           const showIds = new Set();
-          if (isAdminPortal) {
+          if (isManagerPortal) {
               ["appdetails", "users", "automatedtriggers"].forEach(id => showIds.add(id));
           } else if (IS_LOGGED_IN) {
               showIds.add("home");
@@ -11407,11 +11397,11 @@
           });
       }
 
-      // Renders the Admin/Manager Triggers tab cleanly moved out of the Home dashboard.
+      // Renders the Manager Triggers tab cleanly moved out of the Home dashboard.
       function renderAutomatedTriggersTab() {
           const tc = document.getElementById("tableContainer");
           if (!tc) return;
-          if (!IS_LOGGED_IN || !isAdminPortalMode() || document.body.classList.contains("auth-mode")) {
+          if (!IS_LOGGED_IN || !isManagerPortalMode() || document.body.classList.contains("auth-mode")) {
               endLoad();
               tc.innerHTML = "";
               return;
@@ -11428,9 +11418,13 @@
                   </div>
               </div>
               <div class="trigger-action-grid">
+                  ${canReviewAnnualBackups() ? `<button type="button" class="btn trigger-action-btn" onclick="reviewAnnualFinanceBackups()">
+                      <span>Review Annual Backups</span>
+                      <span>Review past Finance backups before moving them to Drive trash. The live workbook stays in place.</span>
+                  </button>` : ""}
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualAction('executeManualAccrueDailyBills', 'Run daily bill accrual now?', 'Daily bill accrual completed.', 'Error running daily bill accrual')">
                       <span>Accrue Daily Bills</span>
-                      <span>Calculates and accrues today's app and email access bills for active users.</span>
+                      <span>Calculates and accrues today's app and email access bills for active non-internal users.</span>
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualAction('executeManualCheckMaxSafeUsers', 'Check total user count against maxSafeUsers now?', 'Max safe users check completed.', 'Error checking max safe users')">
                       <span>Check Max Safe Users</span>
@@ -11468,9 +11462,9 @@
                       <span>Expire Pending OTPs</span>
                       <span>Marks pending OTP reset records older than ${getDynamicTriggerConfigInt('otpExpiryMinutes', 10)} minutes as Expired.</span>
                   </button>
-                  <button type="button" class="btn trigger-action-btn" disabled title="Runs from the scheduled trigger because it archives the shared workbook">
+                  <button type="button" class="btn trigger-action-btn" onclick="showCustomAlert('Annual Finance Reset', 'The scheduled reset runs on December 31 (India time). It backs up the Finance workbook, carries balances into January and assigns review tasks to active managers. Manual reset is unavailable. To view past backups, select Review Annual Backups.')">
                       <span>Annual Finance Reset</span>
-                      <span>Archives and resets active finance sheets for the new calendar year.</span>
+                      <span>Scheduled only. View the December 31 reset details.</span>
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualBirthdayGreetings()">
                       <span>Send Birthday Greetings</span>
@@ -11490,11 +11484,11 @@
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualMonthlyBills()">
                       <span>Send Monthly Bills</span>
-                      <span>Emails monthly access bills to active users (CC: group) and resets unpaid flags.</span>
+                      <span>Emails monthly bills to active non-internal users.</span>
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="triggerManualEnforceBillPayments()">
                       <span>Enforce Monthly Bill Payments</span>
-                      <span>Moves unpaid non-internal users to Pending Bill Payment or resets paid flags.</span>
+                      <span>Moves unpaid non-internal users to Pending Bill Payment.</span>
                   </button>
                   <button type="button" class="btn trigger-action-btn" onclick="openMonthTriggerPrompt('executeManualEstimatedChitEmail', 'Send Estimated Chit Email')">
                       <span>Send Estimated Chit Email</span>
@@ -11537,6 +11531,13 @@
           `;
           endLoad();
           const reportButton = document.getElementById("user-directory-report");
+          const grid = tc.querySelector(".trigger-action-grid");
+          const sortTriggers = () => {
+              const buttons = Array.from(grid.children);
+              buttons.sort((a, b) => a.firstElementChild.textContent.trim().localeCompare(b.firstElementChild.textContent.trim(), "en"));
+              grid.append(...buttons);
+          };
+          sortTriggers();
           const countLabel = document.getElementById("user-directory-count");
           const authEpoch = window.appAuthEpoch;
           const isCurrent = () => IS_LOGGED_IN && authEpoch === window.appAuthEpoch && reportButton.isConnected;
@@ -11552,7 +11553,8 @@
               }
               if (!result || !Number.isInteger(result.count)) return showUnavailable();
               countLabel.textContent = result.count + (result.count === 1 ? " user in the app" : " users in the app");
-              reportButton.firstElementChild.textContent = result.teamOnly ? "Email Me the Team Directory" : "Email Me the App Directory";
+              reportButton.firstElementChild.textContent = "Email Me the Team Directory";
+              sortTriggers();
               reportButton.disabled = result.canRequest === false;
           }).getUserDirectoryReportCount(getAuthToken());
           reportButton.onclick = () => {
@@ -11922,17 +11924,11 @@
           document.body.classList.remove("loading");
       }
 
-      // Returns true strictly if the current signed-in user has the Admin role.
-      function isAdminUser() {
-          if (!Array.isArray(APP_USER_DATA) || !APP_USER_DATA[4]) return false;
-          return String(APP_USER_DATA[4]).trim().toLowerCase() === "admin";
-      }
-
-      // Returns true if the current signed-in user has Admin or Manager role.
+      // Returns true if the current signed-in user has Manager role.
       function isPrivilegedUser() {
           if (!Array.isArray(APP_USER_DATA) || !APP_USER_DATA[4]) return false;
           const role = String(APP_USER_DATA[4]).trim().toLowerCase();
-          return (role === "manager" || role === "admin");
+          return (role === "manager");
       }
 
       // Checks whether the supplied DOB matches today's month and day.
@@ -12450,7 +12446,7 @@
           if (blessingsCard) blessingsCard.style.display = isLoggedIn ? "block" : "none";
 
           const isPrivileged = isPrivilegedUser();
-          const isAdmin = isAdminUser();
+
           const pillMyTrans = document.getElementById("pill-my-transactions");
           if (pillMyTrans) {
               pillMyTrans.style.display = (isLoggedIn && isPrivileged) ? "inline-flex" : "none";
@@ -12498,27 +12494,17 @@
               syncPortalSwitchMenuItem();
               if (typeof updateMaintenanceScheduleBanner === "function") updateMaintenanceScheduleBanner();
 
-              if (isAdminPortalMode()) {
-                  document.body.classList.add("admin-portal-mode");
-                  if (isAdminUser()) {
-                      window.currentActiveTabId = "appdetails";
-                      const adTab = document.getElementById("appdetails");
-                      if (adTab) {
-                          switchTab({ currentTarget: adTab });
-                      } else {
-                          renderAppDetailsManagement();
-                      }
+              if (isManagerPortalMode()) {
+                  document.body.classList.add("manager-portal-mode");
+                  window.currentActiveTabId = "users";
+                  const usrTab = document.getElementById("users");
+                  if (usrTab) {
+                      switchTab({ currentTarget: usrTab });
                   } else {
-                      window.currentActiveTabId = "users";
-                      const usrTab = document.getElementById("users");
-                      if (usrTab) {
-                          switchTab({ currentTarget: usrTab });
-                      } else {
-                          showUsers();
-                      }
+                      showUsers();
                   }
               } else {
-                  document.body.classList.remove("admin-portal-mode");
+                  document.body.classList.remove("manager-portal-mode");
                   window.currentActiveTabId = "home";
                   const homeTab = document.getElementById("home");
                   if (homeTab) {
@@ -12535,7 +12521,7 @@
           } else {
               if (typeof endLoad === "function") endLoad();
               document.body.classList.remove("loading");
-              document.body.classList.remove("admin-portal-mode");
+              document.body.classList.remove("manager-portal-mode");
               if (appDetailsTab) appDetailsTab.style.display = "none";
               if (usersTab) usersTab.style.display = "none";
               if (autoTriggersTab) autoTriggersTab.style.display = "none";
@@ -12890,7 +12876,7 @@
                   </div>
                   <h3 style="margin: 0 0 8px; --component-font-size: 17px; font-weight: 800; color: #f59e0b;">App Maintenance</h3>
                   <p style="--component-font-size: 13px; color: var(--text-muted); line-height: 1.5; margin: 0 0 14px;">
-                      ${escapeHtml(APP_NAME || "")} is currently undergoing scheduled maintenance. Non-administrative sign-ins and submissions are temporarily paused.
+                      ${escapeHtml(APP_NAME || "")} is currently undergoing scheduled maintenance. Regular user sign-ins and submissions are temporarily paused.
                   </p>
                   <div style="--component-font-size: 12px; color: var(--text-heading); background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 12px; display: inline-block; margin-bottom: 16px; border: 1px solid rgba(255,255,255,0.06);">
                       <strong>Window:</strong> ${escapeHtml(APP_CONFIG.maintenanceStart || 'Active')} ${APP_CONFIG.maintenanceEnd ? ' to ' + escapeHtml(APP_CONFIG.maintenanceEnd) : ''}
@@ -12989,7 +12975,7 @@
           }, { once: true });
       }
 
-      // Validates and submits the public Contact Us inquiry email to the administrator.
+      // Validates and submits the public Contact Us inquiry email to the Manager.
       function submitContact() {
           const modalBody = document.getElementById("modal-body");
           const contactText = modalBody ? modalBody.querySelector("#contact-text") : null;
@@ -14845,11 +14831,11 @@
           const filtersBar = document.querySelector(".filters-summary-bar");
 
           if (eveId === "appdetails" || eveId === "users" || eveId === "automatedtriggers") {
-              if (!isAdminPortalMode()) {
+              if (!isManagerPortalMode()) {
                   showToast("Access restricted to Manager Portal");
                   return;
               }
-          } else if (isAdminPortalMode()) {
+          } else if (isManagerPortalMode()) {
               showToast("Portfolio tabs are hidden in Manager Portal Login");
               return;
           } else if (eveId !== "home" && !hasModuleAccess(eveId)) {
@@ -14927,7 +14913,7 @@
                   break;
 
                   case "appdetails":
-                  if (!isAdminPortalMode()) {
+                  if (!isManagerPortalMode()) {
                       endLoad();
                       showToast("Access restricted to Manager Portal");
                       const fallbackTab = document.getElementById("home");
@@ -14958,7 +14944,7 @@
                   break;
 
                   case "automatedtriggers":
-                  if (!isAdminPortalMode()) {
+                  if (!isManagerPortalMode()) {
                       endLoad();
                       showToast("Access restricted to Managers");
                       switchTab({ currentTarget: document.getElementById('home') });
@@ -15000,7 +14986,7 @@
                   break;
 
                   case "users":
-                  if (!isAdminPortalMode()) {
+                  if (!isManagerPortalMode()) {
                       endLoad();
                       showToast("Access restricted to Managers");
                       switchTab({ currentTarget: document.getElementById('home') });
@@ -15335,9 +15321,9 @@
           .map(id => document.getElementById(id));
 
       function renderPortalNotices(preferredNotice) {
-          const isAdminMode = typeof isAdminPortalMode === "function" && isAdminPortalMode();
+          const isManagerMode = typeof isManagerPortalMode === "function" && isManagerPortalMode();
           const available = portalNotices.filter(notice =>
-              notice.hasAttribute("data-available") && !(isAdminMode && notice.id === "milestone-banner")
+              notice.hasAttribute("data-available") && !(isManagerMode && notice.id === "milestone-banner")
           );
           const nextButton = document.getElementById("portal-next-notice");
           const keepFocus = document.activeElement === nextButton;
@@ -15885,8 +15871,8 @@
                   if (isMaint) {
                       window.maintenanceActive = true;
                   }
-                  window.ACTIVE_PORTAL_MODE = (isMaint && isPrivilegedUser()) ? "admin" : "user";
-                  document.body.classList.toggle("admin-portal-mode", window.ACTIVE_PORTAL_MODE === "admin");
+                  window.ACTIVE_PORTAL_MODE = (isMaint && isPrivilegedUser()) ? "manager" : "user";
+                  document.body.classList.toggle("manager-portal-mode", window.ACTIVE_PORTAL_MODE === "manager");
                   clearInterval(sessionCheckTimer);
                   sessionCheckTimer = setInterval(checkCurrentLoginSession, 15000);
 
@@ -16559,7 +16545,7 @@
                           applyModuleVisibilityToNavigation();
               syncPortalSwitchMenuItem();
               if (typeof updateMaintenanceScheduleBanner === "function") updateMaintenanceScheduleBanner();
-                          if (isAdminPortalMode()) {
+                          if (isManagerPortalMode()) {
                               if (window.currentActiveTabId === "users") showUsers(true);
                           } else if (window.currentActiveTabId === "home") {
                               showDashboard(true);
@@ -16608,7 +16594,7 @@
                           applyModuleVisibilityToNavigation();
               syncPortalSwitchMenuItem();
               if (typeof updateMaintenanceScheduleBanner === "function") updateMaintenanceScheduleBanner();
-                          if (isAdminPortalMode()) {
+                          if (isManagerPortalMode()) {
                               if (window.currentActiveTabId === "users") showUsers(true);
                           } else if (window.currentActiveTabId === "home") {
                               showDashboard(true);
@@ -16647,7 +16633,7 @@
           }
       }
 
-      // Submits an administrator Add User form to create a new directory user.
+      // Submits an Manager Add User form to create a new directory user.
       function readBillAmountInput(input) {
           if (!input) return "";
           const value = input.value.trim();
@@ -17172,7 +17158,48 @@
       }
 
 
-      // Executes a server-side manual trigger endpoint with confirmation, loading state, and error handling.
+      function canReviewAnnualBackups() {
+          return IS_LOGGED_IN && isPrivilegedUser();
+      }
+
+      function reviewAnnualFinanceBackups(confirmation = "") {
+          if (!canReviewAnnualBackups() || !document.getElementById("modal") || !document.getElementById("modal-body")) return;
+          const epoch = window.appAuthEpoch;
+          beginLoad();
+          google.script.run.withFailureHandler(err => {
+              endLoad();
+              showToast(err.message || "Unable to review annual backups.");
+          }).withSuccessHandler(result => {
+              endLoad();
+              if (epoch !== window.appAuthEpoch || !canReviewAnnualBackups()) return;
+              if (result.message) return showToast(result.message);
+              if (!result.backups.length) return showToast("No verified past-year backups available." + result.note);
+              if (!document.getElementById("modal") || !document.getElementById("modal-body")) return;
+              showCustomConfirmModal("Review annual backups", "Keep the live workbook",
+                  () => reviewAnnualFinanceBackups(result.signature), "Move to trash");
+              const body = document.getElementById("modal-body").firstElementChild;
+              const workbookLink = (name, url) => {
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.target = "_blank";
+                  link.rel = "noopener noreferrer";
+                  link.textContent = name;
+                  link.style.cssText = "color:inherit;text-decoration:underline;overflow-wrap:anywhere";
+                  return link;
+              };
+              body.append(" ", workbookLink(result.kept, result.keptUrl), document.createElement("br"),
+                  "Move these backups to Drive trash?");
+              const list = document.createElement("ul");
+              list.style.cssText = "padding-inline-start:1.6em;margin:8px 0;list-style:disc outside;text-align:left";
+              for (const backup of result.backups) {
+                  const item = document.createElement("li");
+                  item.appendChild(workbookLink(backup.name, backup.url));
+                  list.appendChild(item);
+              }
+              body.append(list, "Links in past yearly emails may stop working. Restore files through Drive." + result.note);
+          }).reviewAnnualFinanceBackups(getAuthToken(), confirmation);
+      }
+
       function triggerManualAction(serverFn, confirmMsg, defaultSuccessMsg, errorPrefix, onDone) {
           const execAction = () => {
               document.body.classList.add("loading");
@@ -17587,13 +17614,12 @@
           const ownerSelect = document.getElementById("gold-owner");
           if (!ownerSelect) return;
           const currentVal = (selectedOwner || ownerSelect.value || "").trim();
-          const isAdmin = APP_USER_DATA && APP_USER_DATA[4] && !APP_USER_DATA[4].toLowerCase().includes("user");
           const loggedName = (APP_USER_DATA && APP_USER_DATA[0]) ? APP_USER_DATA[0].split('(')[0].trim() : "User";
           const loggedEmail = (APP_USER_DATA && APP_USER_DATA[1]) ? APP_USER_DATA[1].trim() : "";
           const loggedFull = loggedEmail ? `${loggedName} (${loggedEmail})` : loggedName;
 
           ownerSelect.innerHTML = '<option value="">Select Owner</option>';
-          if (!isAdmin) {
+          if (!isPrivilegedUser()) {
               const opt = document.createElement("option");
               opt.value = loggedFull;
               opt.textContent = loggedName;
@@ -17712,7 +17738,7 @@
       function triggerManualMonthlyBills() {
           triggerManualAction(
               "executeManualMonthlyBills",
-              "Send monthly bill emails to all active users now? Non-internal users will have Bill Paid? reset to unchecked.",
+              "Send monthly bills to active non-internal users now?",
               "Monthly bill emails processed",
               "Error sending monthly bills"
           );
@@ -17722,7 +17748,7 @@
       function triggerManualEnforceBillPayments() {
           triggerManualAction(
               "executeManualEnforceBillPayments",
-              "Enforce monthly bill payments now? Unpaid non-internal paid users will be set to Pending Bill Payment, and paid users will have Bill Paid? unchecked.",
+              "Enforce monthly bill payments now? Unpaid non-internal users will move to Pending Bill Payment.",
               "Bill payment enforcement completed",
               "Error enforcing bill payments",
               () => {
@@ -18014,9 +18040,9 @@
               .getUsersDirectoryForEmail(getAuthToken(), "compose");
       }
 
-      // Opens a modal listing only Inactive users so Admin can multi-select and permanently clear their data.
+      // Opens a modal listing only Inactive users so managers can multi-select and permanently clear their data.
       function openClearInactiveUserDataModal() {
-          if (!isAdminPortalMode()) {
+          if (!isManagerPortalMode()) {
               showToast("Unauthorized: Manager access required.");
               return;
           }
@@ -21137,7 +21163,7 @@
       }
     </script>
     <script>
-      // Formats a stored login timestamp string for the admin Users management table.
+      // Formats a stored login timestamp string for the manager Users management table.
       function formatLastLoggedInDate(val) {
           if (!val) return "";
           const d = new Date(val);
@@ -21278,9 +21304,9 @@
           // Keep #manageuserspopup field order consistent with #addnewuserpopup.
       }
 
-      // Fetches and renders the Admin-only Users directory table with status/action buttons.
+      // Fetches and renders the Manager Users directory table with status/action buttons.
       function showUsers(force = false) {
-          if (!isAdminPortalMode()) {
+          if (!isManagerPortalMode()) {
               endLoad();
               showToast("Access restricted to Manager Portal");
               const fallbackTab = document.getElementById("home");
@@ -21516,7 +21542,7 @@
                                                           document.body.classList.remove("loading");
                                                           showToast("Error: " + (err.message || err));
                                                       })
-                                                      .adminSendResetPasswordEmail(userEmail, getAuthToken());
+                                                      .managerSendResetPasswordEmail(userEmail, getAuthToken());
                                               },
                                               "Reset PIN"
                                           );
@@ -22660,7 +22686,7 @@
               if (sheetData?.initialSheetName && Array.isArray(sheetData.initialSheetData)) {
                   APP_CLIENT_CACHE.set("sheetData_" + sheetData.initialSheetName, sheetData.initialSheetData);
               }
-              let isUserRole = APP_USER_DATA && APP_USER_DATA[4] !== "User";
+              const canViewTeam = isPrivilegedUser();
 
               const suggestedNames = new Set();
               sheetsList.forEach(s => {
@@ -22694,7 +22720,7 @@
 
                       if (data.sheetName.toLowerCase().includes("closed")) option.textContent = "Closed " + option.textContent;
                       if (data.principalAmount) option.textContent += ` - ${data.principalAmount}`;
-                      if (!filterObj.isMyTransactionsChecked && isUserRole) option.textContent += ` (${data.owner})`;
+                      if (!filterObj.isMyTransactionsChecked && canViewTeam) option.textContent += ` (${data.owner})`;
                       dropdown.appendChild(option);
                   });
 
@@ -24796,10 +24822,10 @@
          ---------------------------------------------------------------------- */
       window.maintenanceActive = false;
 
-      // Renders the App Details configuration table for Admin/Manager portal users.
+      // Renders the App Details configuration table for Manager portal users.
       function renderAppDetailsManagement(force = false) {
           const tc = document.getElementById("tableContainer");
-          if (!IS_LOGGED_IN || !isAdminPortalMode() || document.body.classList.contains("auth-mode")) {
+          if (!IS_LOGGED_IN || !isManagerPortalMode() || document.body.classList.contains("auth-mode")) {
               endLoad();
               if (tc) tc.innerHTML = "";
               return;
@@ -24817,7 +24843,7 @@
               google.script.run
               .withSuccessHandler((data) => {
                   endLoad();
-                  if (isLoadStale(loadToken, "appdetails", authEpoch) || !isAdminPortalMode()) return;
+                  if (isLoadStale(loadToken, "appdetails", authEpoch) || !isManagerPortalMode()) return;
                   if (typeof data === "string") {
                       try { data = JSON.parse(data); } catch (err) {
                           handleLoadError("Failed to load App Details", err, tc, "Tab: App Details (getAppDetailsData)");
@@ -24834,7 +24860,7 @@
                   }
               })
               .withFailureHandler((err) => {
-                  if (isLoadStale(loadToken, "appdetails", authEpoch) || !isAdminPortalMode()) {
+                  if (isLoadStale(loadToken, "appdetails", authEpoch) || !isManagerPortalMode()) {
                       endLoad();
                       return;
                   }
@@ -25012,7 +25038,7 @@
                           google.script.run
                               .withSuccessHandler((res) => {
                                   endLoad();
-                                  if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || !isAdminPortalMode()) return;
+                                  if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || !isManagerPortalMode()) return;
                                   if (res?.success === false) {
                                       showToast(res.message || "Could not delete setting.");
                                       return;
@@ -25651,7 +25677,7 @@
               submitBtn.className = "action-btn btn-modal-submit";
               submitBtn.style.cssText = "display: inline-flex; align-items: center; gap: 6px; padding: 9px 18px; font-weight: 700; background: var(--primary); color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: var(--border-radius-sm);";
               submitBtn.onclick = function() {
-                  if (!isAdminPortalMode()) return;
+                  if (!isManagerPortalMode()) return;
                   const valTarget = document.getElementById("app-detail-val-input") || document.getElementById("app-detail-val-slot");
                   clearFieldError(valTarget);
                   let newVal;
@@ -25667,7 +25693,7 @@
                   google.script.run
                   .withSuccessHandler((res) => {
                       endLoad();
-                      if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || !isAdminPortalMode()) return;
+                      if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || !isManagerPortalMode()) return;
                       if (res?.success === false) {
                           showToast(res.message || "Could not save setting.");
                           return;
@@ -25858,7 +25884,7 @@
                   google.script.run
                   .withSuccessHandler((res) => {
                       endLoad();
-                      if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || !isAdminPortalMode()) return;
+                      if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || !isManagerPortalMode()) return;
                       closePopup();
                       clearClientCache();
                       refreshHomeDashboardAndMilestones();
@@ -25882,9 +25908,9 @@
           if (modal) modal.style.display = "flex";
       }
 
-      // Cancels active scheduled maintenance on the server after admin/manager confirmation.
+      // Cancels active scheduled maintenance on the server after Manager confirmation.
       function cancelScheduledMaintenanceFromUI() {
-          if (!isAdminPortalMode()) return;
+          if (!isManagerPortalMode()) return;
           showCustomConfirmModal(
               "Cancel Maintenance",
               "Are you sure you want to cancel the scheduled maintenance? This will immediately clear the schedule and notify users that service is active.",
@@ -25894,7 +25920,7 @@
                   google.script.run
                   .withSuccessHandler((res) => {
                       endLoad();
-                      if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || !isAdminPortalMode()) return;
+                      if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || !isManagerPortalMode()) return;
                       clearClientCache();
                       window.maintenanceActive = false;
                       if (APP_CONFIG) {
@@ -26085,7 +26111,7 @@
                   google.script.run
                   .withSuccessHandler((res) => {
                       endLoad();
-                      if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || !isAdminPortalMode()) return;
+                      if (authEpoch !== window.appAuthEpoch || !IS_LOGGED_IN || !isManagerPortalMode()) return;
                       if (res?.success === false) {
                           showToast(res.message || "Could not save setting.");
                           return;
@@ -27741,7 +27767,7 @@
                   const cleanTaskAssignee = extractCleanEmailClient(task.assignee);
                   const isAssignedByMe = Boolean(cleanCreator && myEmail && cleanCreator === myEmail);
                   const isSystemCreator = [task.createdBy, task.createdByName].some(value => /^(?:system|automated)\b/i.test(String(value || "").trim()));
-                  const adminEditBtn = (isAssignedByMe && !isClosed && !isHeld) ? `
+                  const creatorEditBtn = (isAssignedByMe && !isClosed && !isHeld) ? `
                   <button type="button" class="action-btn js-task-edit-btn" data-task-id="${escapeHtml(task.taskId || '')}" style="padding: 4px 10px; --component-font-size: 11px; height: 26px; border-radius: 7.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; background: rgba(14, 165, 233, 0.18) !important; color: #0284c7 !important; border: 1px solid rgba(14, 165, 233, 0.4) !important; cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,0.15);" title="Edit task details">
                       <i class="material-icons" style="--component-font-size: 13px; color: #0284c7;">edit</i> Edit
                   </button>
@@ -27794,7 +27820,7 @@
                           </button>
                           ` : ''}
                           ${cloneBtn}
-                          ${adminEditBtn}
+                          ${creatorEditBtn}
                           ${isAssignedByMe && !isClosed ? `<button type="button" class="action-btn inline-table-action" data-hold-task="${escapeHtml(task.taskId)}" data-task-status="${isHeld ? 'Open' : 'Hold'}">${isHeld ? 'Resume' : 'Mark on Hold'}</button>` : ''}
                           ${deleteBtn}
                           ${contactAssigneeBtnHtml}
@@ -28207,7 +28233,7 @@
               google.script.run.logoutUser(activeToken);
           }
 
-          document.body.classList.remove("admin-portal-mode");
+          document.body.classList.remove("manager-portal-mode");
           window.ACTIVE_PORTAL_MODE = "user";
 
           if (APP_CONFIG && APP_CONFIG.appScheduledMaintanenceDate) {
