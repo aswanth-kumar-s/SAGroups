@@ -11428,7 +11428,7 @@
                   </div>
               </div>
               <div class="trigger-action-grid">
-                  ${isAdminUser() ? `<button type="button" class="btn trigger-action-btn" onclick="reviewAnnualFinanceBackups()">
+                  ${canReviewAnnualBackups() ? `<button type="button" class="btn trigger-action-btn" onclick="reviewAnnualFinanceBackups()">
                       <span>Review Annual Backups</span>
                       <span>Review past Finance backups before moving them to Drive trash. The live workbook stays in place.</span>
                   </button>` : ""}
@@ -17176,8 +17176,12 @@
       }
 
 
+      function canReviewAnnualBackups() {
+          return IS_LOGGED_IN && Array.isArray(APP_USER_DATA) && String(APP_USER_DATA[4]).trim().toLowerCase() === "manager";
+      }
+
       function reviewAnnualFinanceBackups(confirmation = "") {
-          if (!isAdminUser() || !document.getElementById("modal") || !document.getElementById("modal-body")) return;
+          if (!canReviewAnnualBackups() || !document.getElementById("modal") || !document.getElementById("modal-body")) return;
           const epoch = window.appAuthEpoch;
           beginLoad();
           google.script.run.withFailureHandler(err => {
@@ -17185,7 +17189,7 @@
               showToast(err.message || "Unable to review annual backups.");
           }).withSuccessHandler(result => {
               endLoad();
-              if (epoch !== window.appAuthEpoch || !isAdminUser()) return;
+              if (epoch !== window.appAuthEpoch || !canReviewAnnualBackups()) return;
               if (result.message) return showToast(result.message);
               if (!result.names.length) return showToast("No verified past-year backups available." + result.note);
               if (!document.getElementById("modal") || !document.getElementById("modal-body")) return;

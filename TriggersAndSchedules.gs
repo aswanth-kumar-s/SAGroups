@@ -1661,8 +1661,8 @@ backendServices.completedFinanceBackups = function completedFinanceBackups(recor
 };
 
 function reviewAnnualFinanceBackups(authToken, confirmation = "") {
-  const session = requireAuthSession(authToken, { requireAdmin: true });
-  if (!session) throw new Error("Admin access required.");
+  const session = requireAuthSession(authToken);
+  if (session?.roleLower !== "manager") throw new Error("Manager access required.");
   return withScriptLock(() => {
     const live = backendServices.getSpreadsheet();
     const liveId = live.getId();
