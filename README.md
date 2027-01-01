@@ -21,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (136 simulated checks and 298 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (138 simulated checks and 298 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -104,7 +104,7 @@ Allow separate time windows for dependent jobs. The Manager Portal can run eithe
 
 ## Annual reset and retry recovery
 
-Keep one daily resetSheets trigger after the month-end work in India time. On December 31 the script locks the reset, checks the backup against Parties and MonthlyLedger, prepares a nonempty PDF and verifies the next ledger before mailing managers. Current active rows roll into January. Closed parties and other years are retained. A completed run skips repeats. Leave annual_rollover_<workbook ID> in Script Properties. It holds one rolling checkpoint per Finance workbook.
+Keep one daily resetSheets trigger after the month-end work in India time. On December 31 the script locks the reset, checks the backup against Parties and MonthlyLedger, validates the backup URL and verifies the next ledger before mailing managers only the backup link. Drive permissions are unchanged. Current active rows roll into January. Closed parties and other years are retained. A completed run skips repeats. Leave annual_rollover_<workbook ID> in Script Properties. It holds one rolling checkpoint per Finance workbook.
 
 If a run stops, pause edits and inspect Executions, Drive, the checkpoint and Sent mail. Check the backup ID and the December rows before any recovery. A repeat December 31 run can resume a verified backup or ledger write. An interrupted copy, conflicting data, an unfinished previous year or uncertain delivery needs manual reconciliation. Never clear the checkpoint to force another run. After December 31 the daily trigger does not catch up automatically.
 
@@ -140,7 +140,7 @@ Measure cold and warm loads through visible results on a test deployment. Check 
 
 ## Email layout and delivery
 
-Publish the three Mail HTML templates together with TriggersAndSchedules.gs and WebPageAndTriggerHandler.gs. For one To address, the greeting uses the matching Users name. Unknown or multiple recipients receive a generic greeting. CC and BCC do not determine the greeting.
+Publish the three Mail HTML templates together with TriggersAndSchedules.gs and WebPageAndTriggerHandler.gs. For one To address, the greeting uses the matching Users name. Unknown or multiple recipients receive a generic greeting. CC and BCC do not determine the greeting. VIP greetings prefer vipBirthdayName. Body text follows the yearly email (14px desktop, 13px mobile), with compact mobile tables. A bold italic closing and Team SA Groups precede the gray mailbox note. Login and email-change details remain restricted to their intended recipients.
 
 Monthly reports retain all 11 columns in one table per owner with shorter headings on narrow screens. Chrome automation renders the monthly report, estimated chit amounts, archive, annual report, chit profit scenarios, shared summary tables and notification wrapper at 320, 360, 390, 768 and 1024 pixels. The checks cover centered totals, use of the available message width and horizontal overflow. At the three phone widths, a second pass removes embedded and linked stylesheets and checks that borders, header colors, text and width survive. Confirm the result with a newly delivered message in the target email client after deployment.
 
@@ -150,8 +150,16 @@ Enable the Advanced Gmail service for threading. The sender checks cached and se
 
 ## Manager changes and reports
 
+Estimated chit reports route by account email, even for managers and owners with identical names. Each chit deducts only its own actual interest. Yearly interest sums the ledger year only in the anniversary month. Other Interest Total includes interest-only sheets for the same organiser, matched by owner first. When just one owner holds the chits, their report includes other owners' interest-only amounts within the run scope. If multiple owners hold chits and none owns an interest-only entry, the script logs a warning and leaves that entry unallocated. Net Payable subtracts both kinds of interest once. Owner and grand totals sum these net amounts.
+
 Scheduled monthly Finance and estimated chit reports group inactive owners by the exact set of active assigned managers. Each set gets one shared message per report run. Groups with different audiences remain separate. Manual runs retain the existing team filter.
 
 When a manager becomes inactive through User Management, the inactivity scan or account closure, team members assigned to that manager transfer to all remaining active Managers. This grants those Managers the usual team access. Existing unrelated teams stay unchanged. With no replacement available, review the Users directory and assign an active Manager before relying on team access.
 
 Each changed assignment queues a User Account Update. The worker checks the current assignment before sending. Active members receive the message with their assigned managers copied. For inactive members the managers receive it directly. Gmail Reply-To includes the assigned active managers. The MailApp fallback supports one reply address. No historical reassignment runs on deployment.
+
+## VIP birthday delivery
+
+Keep one daily time-driven trigger for `sendDailyBirthdayGreetings` on the deployment containing the fix. The scheduled VIP greeting uses `vipBirthdayEmail` and `vipBirthdayDate` (MM-DD text, India time), plus `vipBirthdaySubject` and `vipBirthdayMessage`. The VIP mailbox can be inactive or absent from Users. The usual manager CC and Reply-To rules apply, including the fallback to all active managers. Ordinary birthday greetings still require an active user. Manual manager runs retain team restrictions.
+
+Review the birthday result in Executions. The VIP status and total accepted send count are logged without addresses. A failed send raises an error. Check Sent before retrying because separate executions can send again. A run on a later date does not backfill earlier birthdays. QA suite 7 exercises an inactive VIP using the captured outbox.

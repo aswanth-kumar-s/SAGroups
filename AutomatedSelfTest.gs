@@ -693,6 +693,22 @@ function runQaSuite6_NullNonNullAndEdgeCases() {
  */
 function runQaSuite7_EmailsAndThreadHeaders() {
   return withDummyQaEnvironment_("Suite 7: Emails & Thread Headers", function (ctx) {
+    ctx.recordTest("VIP greetings use the configured mailbox even for an inactive user", function () {
+      const address = "qa.inactive@example.com";
+      const before = ctx.sentEmails.length;
+      const original = executionCache.appDetailsConfig;
+      try {
+        executionCache.appDetailsConfig = Object.assign({}, backendServices.getAppDetailsConfig(), {
+          vipBirthdayEmail: address, vipBirthdayDate: formatDateIST(new Date(), "MM-dd")
+        });
+        const result = backendServices.sendDailyBirthdayGreetings(false, address);
+        ctx.assertEqual(result.vip, "sent", "VIP greeting was skipped");
+        ctx.assertEqual(ctx.sentEmails.length, before + 1, "Expected one captured greeting");
+        ctx.assertEqual(ctx.sentEmails[before].to, address, "Wrong VIP recipient");
+      } finally {
+        executionCache.appDetailsConfig = original;
+      }
+    });
     ctx.recordTest("Direct and queued messages stay inside the QA outbox", function () {
       const address = "qa.member@example.com";
       const before = ctx.sentEmails.length;

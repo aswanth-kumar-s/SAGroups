@@ -12,7 +12,7 @@
     <title>Monthly Financial Report - <?= monthName ?></title>
     <style>
       body, div, table, td, span, h3 { box-sizing: border-box; overflow-wrap: anywhere; word-break: break-word; }
-      .report-table { margin: 12px 0 18px; font: 13px/1.35 Arial, sans-serif !important; font-variant-numeric: tabular-nums; }
+      .report-table { margin: 12px 0 18px; font-size:13px;line-height:1.35;font-family:inherit; font-variant-numeric: tabular-nums; }
       .report-table th, .report-table td { padding: 8px 3px; border: 1px solid #e2e8f0; text-align: center; overflow-wrap: anywhere; }
       .report-table th { background: #342447; color: white; border-color: #655078; }
       .td-name, .total-row td { font-weight: 700; }
@@ -22,25 +22,10 @@
       body {
         margin: 0;
         padding: 0;
-        background-color: #f1f5f9;
-        font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif;
+        background-color: #fff;
+        font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif;
         color: #1e293b;
         -webkit-font-smoothing: antialiased;
-      }
-      .email-wrapper {
-        width: 100%;
-        background-color: #f1f5f9;
-        padding: 24px 0;
-      }
-      .email-card {
-        max-width: 100%;
-        width: 100%;
-        margin: 0 auto;
-        background-color: #ffffff;
-        border-radius: 12px;
-        overflow: visible;
-        border: 1px solid #e2e8f0;
-        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.06);
       }
 
       .email-header {
@@ -67,14 +52,6 @@
         color: #92400e;
         font-weight: 700;
       }
-      .email-footer {
-        background-color: #f8fafc;
-        padding: 18px 28px;
-        border-top: 1px solid #e2e8f0;
-        text-align: center;
-        font-size: 12px;
-        color: #94a3b8;
-      }
       @media only screen and (max-width: 900px) {
         .report-table .long-label { display: none !important; }
         .report-table .short-label { display: inline !important; }
@@ -85,35 +62,25 @@
         .report-table { font-size: 9px !important; line-height: 1.25 !important; }
         .report-table th, .report-table td { padding: 5px 0 !important; }
         .report-table th { font-size: 8px !important; }
-        .email-wrapper { padding: 4px 0 !important; }
         .email-body { padding: 10px 2px !important; }
         .email-body p { margin-left: 8px; margin-right: 8px; }
       }
       @media only screen and (min-width: 481px) and (max-width: 640px) {
-        .email-wrapper {
-          padding: 8px 0 !important;
-        }
-        .email-card {
-          border-radius: 8px !important;
-        }
         .email-header,
-        .email-body,
-        .email-footer {
+        .email-body {
           padding: 14px 4px !important;
         }
 
       }
       @media only screen and (max-width: 640px) {
         .email-body p {
-          font-size: 14.5px !important;
+          font-size: 13px !important;
           line-height: 1.55 !important;
         }
       }
     </style>
   </head>
-  <body style="margin:0;padding:0;background-color:#fff;color:#1e293b;font-family:Plus Jakarta Sans,Segoe UI,Arial,sans-serif;font-size:14px;word-break:break-word;">
-    <div class="email-wrapper">
-      <div class="email-card">
+  <body style="margin:0;padding:0;background-color:#fff;color:#1e293b;font-family:Plus Jakarta Sans,Segoe UI,system-ui,sans-serif;font-size:14px;word-break:break-word;">
 
         <div class="email-header" style="box-sizing:border-box;background-color:#342447;color:#fff;padding:18px 12px;border-bottom:2px solid #d7bef7;">
           <table role="presentation" width="100%" border="0" cellspacing="0" cellpadding="0">
@@ -261,21 +228,7 @@
             </tbody>
           </table>
 
-          <p style="margin-bottom: 0; font-size: 14px; color: #64748b; line-height: 1.5;">
-            <strong>Thanks,<br>Team <?= appName ?></strong>
-          </p>
+          <!--APP_MAIL_CLOSING-->
         </div>
-
-        <div class="email-footer" style="box-sizing:border-box;background-color:#f8fafc;color:#64748b;text-align:center;padding:14px 8px;font-size:12px;">
-          <p style="margin: 0 0 4px; font-weight: 600; color: #64748b;">
-            <?= appName ?>
-          </p>
-          <p style="margin: 0;">
-            Report generated as of <?= dateAndTime ?>
-          </p>
-        </div>
-      </div>
-    </div>
-      <p style="font-size:13px;color:#475569;text-align:center;">This mailbox is not monitored. Use Contact Us in the app for help.</p>
 </body>
 </html>
