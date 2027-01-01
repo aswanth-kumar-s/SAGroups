@@ -857,12 +857,13 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
     group[key] = entry;
     group.grandTotal += entry.total;
   };
-  const dispatchEstChit = (subsetOwners, toAddr, ccAddr) => {
+  const dispatchEstChit = (subsetOwners, toAddr, ccAddr, showOwner = true) => {
     const htmlPage = HtmlService.createTemplateFromFile("EstimatedChitAmountMail");
     htmlPage.appName = getDynamicAppName();
     htmlPage.lastMonth = monthNames[prevMonthIndex];
     htmlPage.currMonth = currentMonth.toLowerCase();
     htmlPage.ownersData = subsetOwners;
+    htmlPage.showOwner = showOwner;
     const htmlContent = htmlPage.evaluate().getContent();
     if (!backendServices.sendMail("Estimated Chit Amount", toAddr, htmlContent, null, ccAddr)) failures++;
   };
@@ -877,7 +878,7 @@ backendServices.estimatedChitAmount = function estimatedChitAmount(monthMode = "
       const group = Object.create(null);
       group.grandTotal = 0;
       addOwner(group, entry);
-      dispatchEstChit(group, email, audience || null);
+      dispatchEstChit(group, email, audience || null, false);
     } else if (audience) {
       if (!inactiveByAudience.has(audience)) inactiveByAudience.set(audience, Object.assign(Object.create(null), { grandTotal: 0 }));
       addOwner(inactiveByAudience.get(audience), entry);
@@ -1128,7 +1129,7 @@ backendServices.prepareOwnerMonthlyReport = function prepareOwnerMonthlyReport(b
   const allMgrs = backendServices.getAllActiveManagerEmails();
   const inactiveByAudience = new Map();
 
-  const dispatchOwnerReport = (arr, toAddr, ccAddr) => {
+  const dispatchOwnerReport = (arr, toAddr, ccAddr, showOwner = true) => {
     if (!arr || arr.length === 0) return;
     let tP = 0, tA = 0, tPB = 0, tIR = 0, tCT = 0, tCA = 0, tCP = 0, tCB = 0;
     arr.forEach((item) => {
@@ -1146,6 +1147,7 @@ backendServices.prepareOwnerMonthlyReport = function prepareOwnerMonthlyReport(b
     htmlPage.appName = getDynamicAppName();
     htmlPage.totalPrinciple = tP;
     htmlPage.ownerDataArr = arr;
+    htmlPage.showOwner = showOwner;
     htmlPage.totalActualInterestAmount = tA;
     htmlPage.totalPreviousMonthBalance = tPB;
     htmlPage.totalInterestAmountReceived = tIR;
@@ -1179,7 +1181,7 @@ backendServices.prepareOwnerMonthlyReport = function prepareOwnerMonthlyReport(b
     const effMgrs = mgrs.length > 0 ? mgrs : allMgrs;
 
     if (isActive && cleanEm) {
-      dispatchOwnerReport([rowObj], cleanEm, effMgrs.join(",") || null);
+      dispatchOwnerReport([rowObj], cleanEm, effMgrs.join(",") || null, false);
     } else {
       const audience = [...new Set(effMgrs)].sort().join(",");
       if (!audience) return;
@@ -1953,7 +1955,7 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
       const ownerNameRow = usersData.find((row) => row[1] === ownerEmail);
       const ownerName = ownerNameRow ? ownerNameRow[0] : ownerEmail;
 
-      let sectionHtml = `<div align="center" style="width:100%;text-align:center;"><b><i><u>${chitName}</u></i></b><br><br><div align="center" style="text-align:center"><b>Owner:</b> ${ownerName}</div><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b></div><div style='width:100%; max-width:100%; margin:8px 0;'><table class='report-grid' border='1' bordercolor='#cbd5e1' width='100%' style='table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:center;'><tr><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Chit Term</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Paid Amount</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.8% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.9% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
+      let sectionHtml = `<div align="center" style="width:100%;text-align:center;"><b><i><u>${chitName}</u></i></b><br><br><!--OWNER_LABEL--><b>Organiser:</b> ${organiser}<br><b>Value:</b> ${chitValNum}<br><b>Type:</b> ${type}<br><b>Commission Percentage:</b> ${commPctNum}<br><b>Commission Amount:</b> ${commAmtNum}<br><b>Paid Amount:</b> ${paidChitAmt.join(", ")}<br><b>Total Paid Amount:</b> ${totalPaidAmt}<br><b>Profit:</b> ${profitAmt}<br><b>Profit Interest Percentage(Simple Interest | Compound Interest):</b> ${result.simpleRate * 100}% | ${result.compoundRate * 100}%<br><br><b>Imaginary Scenarios:</b></div><div style='width:100%; max-width:100%; margin:8px 0;'><table class='report-grid' border='1' bordercolor='#cbd5e1' width='100%' style='table-layout:fixed;word-break:break-word;width:100%; border-collapse:collapse; font-size:12px; background-color:#ffffff; color:#1e293b;'><thead style='background-color:#1e293b; color:#ffffff; text-align:center;'><tr><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Chit Term</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>Paid Amount</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.simpleRate * 100).toFixed(2)}% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>${(result.compoundRate * 100).toFixed(2)}% (Compound Interest)</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.8% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>0.9% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1% Interest</th><th align='center' style='text-align:center;padding:6px 2px; border:1px solid #334155;'>1.25% Interest</th></tr></thead><tbody>`;
 
       for (let i = 0; i < paidChitAmt.length; i++) {
         const bgColor = i % 2 === 0 ? "#ffffff" : "#f8fafc";
@@ -1963,9 +1965,9 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
       sectionHtml += `<tr style='background-color:#f1f5f9; color:#0f172a; font-weight:bold;'><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>Total</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${totalPaidAmt}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${result.simpleInterestArray.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${result.compoundInterestArray[result.compoundInterestArray.length - 1].toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_008Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_009Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_100Per.reduce((a, b) => a + b, 0).toFixed(2)}</td><td align='center' style='text-align:center;padding:6px 2px; border:1px solid #cbd5e1;'>${interestForChitAmt_125Per.reduce((a, b) => a + b, 0).toFixed(2)}</td></tr></tbody></table></div><br><hr>`;
       const recip = backendServices.resolveProfitMailRecipients(ownerEmail);
       const bucketKey = JSON.stringify([recip.to,recip.cc || ""]);
-      if (!buckets.has(bucketKey)) buckets.set(bucketKey,{...recip,consentTarget:ownerEmail,html:"",rows:[]});
+      if (!buckets.has(bucketKey)) buckets.set(bucketKey,{...recip,consentTarget:ownerEmail,sections:[],rows:[]});
       const bucket = buckets.get(bucketKey);
-      bucket.html += sectionHtml;
+      bucket.sections.push({ sectionHtml, ownerName, ownerEmail });
       bucket.rows.push(rowNumbers.get(col));
     });
     const footerStr = "<br><b>Thanks,<br>Team " + getDynamicAppName() + "</b>";
@@ -1976,8 +1978,11 @@ backendServices.deliverChitProfit = function deliverChitProfit(allowedEmails) {
         }
         SpreadsheetApp.flush();
       };
+      const direct = bucket.sections.every(item => item.ownerEmail === bucket.to);
+      const content = bucket.sections.map(item => item.sectionHtml.replace("<!--OWNER_LABEL-->", () => direct ? "" :
+        `<div align="center" style="text-align:center"><b>Owner:</b> ${escapeHtml(item.ownerName)}</div>`)).join("");
       mark("pending");
-      const sent = backendServices.sendMail("Chit Earnings Report", bucket.to, htmlBody + bucket.html + footerStr, null, bucket.cc, false, null, { explicitRecipients: true, replyToAccount: bucket.consentTarget });
+      const sent = backendServices.sendMail("Chit Earnings Report", bucket.to, htmlBody + content + footerStr, null, bucket.cc, false, null, { explicitRecipients: true, replyToAccount: bucket.consentTarget });
       if (sent === true) for (const row of bucket.rows) receipts.remember(backendServices.decryptValue(data[row][0]));
       mark(sent === true ? "sent" : "review");
       if (sent !== true) review += bucket.rows.length;

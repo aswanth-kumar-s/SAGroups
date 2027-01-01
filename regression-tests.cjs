@@ -1234,13 +1234,13 @@ run("Mail greets the actual To recipient once and never guesses a name from an a
         assert.equal((sent[3].htmlBody.match(/Team SA Groups/g)||[]).length,1);
         assert.equal((sent[3].htmlBody.match(/Dear /g)||[]).length,1);
         assert(sent[3].htmlBody.includes("Dear A &amp; B,"));
-        assert(sent[2].startsWith("Dear A & B,\n") && !sent[2].startsWith("Dear A & B,\n\n"));
-        assert(!/Dear A &amp; B,(?:\s*<br\s*\/?>){2}/i.test(sent[3].htmlBody));
+        assert(sent[2].startsWith("Dear A & B,\n\n"));
+        assert.match(sent[3].htmlBody,/Dear A &amp; B,(?:<br><br>Report|<\/p>Report)/);
     }
     for(const body of ["<p style='margin:0 0 16px'>Hello Owner,</p><p style='margin:20px 0'>", "<p>Good morning,</p><br><p>", "<p>"]){
         assert(b.sendMail("Notice",known,body+"First<br><br>Second</p>"));
         const sent=emails[emails.length-1][3].htmlBody;
-        assert.match(sent,/margin-bottom:4px!important;[^>]*>Dear A &amp; B,<\/p><p[^>]*margin-top:0!important;[^>]*>First<br><br>Second/);
+        assert.match(sent,/margin-bottom:1.5em!important;[^>]*>Dear A &amp; B,<\/p><p[^>]*margin-top:0!important;[^>]*>First<br><br>Second/);
     }
     for (const to of ["unknown.person@example.test",known+",copy@example.test"]) {
         assert(b.sendMail("Notice",to,"<p>Hello Owner,</p>Report"));
@@ -3235,6 +3235,7 @@ run("auction email uses the preceding month before the overview and subtracts in
     }};
     svc.estimatedChitAmount();
     svc.estimatedChitAmount("last");
+    assert.equal(templates[0].showOwner,false);
     const march = templates[0].ownersData;
     assert.equal(march.Owner.organisers.alpha.chitsData[0].currChitAmount, 1450);
     assert.equal(march.grandTotal, 1350);
@@ -3262,6 +3263,7 @@ run("auction email uses the preceding month before the overview and subtracts in
     const delivered=[];
     svc.sendMail=(subject,to)=>delivered.push(to);
     svc.estimatedChitAmount();
+    assert.equal(templates[4].showOwner,true);
     assert.deepEqual(delivered,["manager@example.test,other@example.test"]);
 });
 
@@ -4466,11 +4468,11 @@ function buildMailFixture() {
         lastChitAmountTotal:value,currChitAmountTotal:value,interestAmountTotal:200,payableAmountTotal:value,otherInterestTotal:150,netPayable:value-150 };
     const archive = { userName:long,reason:long,timestamp:"Dec 15" };
     for(const key of ["parties","ledger","gold","events","tasks"]) archive[key]=[{partyId:long,description:long,desc:long}];
-    function render(name) {
+    function render(name, showOwner=true) {
         const parts=read(name+".html").replace(/<link[^>]+>/g,"").split(/<\?([\s\S]*?)\?>/);
         const code=parts.map((part,i)=>i%2===0 ? "out+="+JSON.stringify(part)+";" :
             part.startsWith("=") ? "out+=("+part.slice(1)+");" : part).join("\n");
-        return vm.runInNewContext('let out="";\n'+code+'\nout',{...totals,archive,appName:"SA Groups",monthName:"December",
+        return vm.runInNewContext('let out="";\n'+code+'\nout',{...totals,archive,showOwner,appName:"SA Groups",monthName:"December",
             currMonth:"December",lastMonth:"November",dateAndTime:"Dec 15",ownerDataArr:[{owner:"Sample",monthData:{...totals,interest:[cell]}}],
             ownersData:{Sample:{total:value,organisers:{[long]:org}},grandTotal:value}},{timeout:1000});
     }
@@ -4493,6 +4495,10 @@ function buildMailFixture() {
     assert(notification);
     const url="https://docs.google.com/spreadsheets/d/"+"a".repeat(50)+"/edit";
     const annual=source.match(/const htmlBody = .(<p><a href=.*backupUrl.*<\/p>)/)[1].replace(/\$\{escapeHtml\(backupUrl\)\}/g,url);
+    for(const reportName of ["OwnerMonthlyReportMail","EstimatedChitAmountMail"]){
+        assert(!render(reportName,false).includes("SAMPLE"));
+        assert(render(reportName,true).includes("SAMPLE"));
+    }
     const samples=[render("OwnerMonthlyReportMail"),render("EstimatedChitAmountMail"),render("UserDataPurgeArchiveMail"),
         wrap("Example",notification.replace(/\$\{[^}]+\}/g,long)),
         wrap("Yearly Finance Report",annual),report("sectionHtml","Imaginary Scenarios"),wrap("Summary tables",summaryTables.join(""))];
@@ -4514,7 +4520,7 @@ function buildMailFixture() {
                 const centered=i>=2 || (heading.textContent.trim()==="SAMPLE" && frame.contentWindow.getComputedStyle(heading).textAlign==="center");
                 const table=doc.querySelector(".report-table");
                 const summary=doc.querySelector("table.summary-grid");
-                const compactGreeting=i>=2 || doc.querySelector(".email-body p").querySelectorAll("br").length===1;
+                const spacedGreeting=i>=2 || doc.querySelector(".email-body p").querySelectorAll("br").length===2;
                 const fields=i!==0 || (summary && summary.tBodies[0].rows.length===8 &&
                     Math.abs(summary.getBoundingClientRect().width-table.getBoundingClientRect().width)<=1 &&
                     [...summary.querySelectorAll("th,td")].every(cell=>frame.contentWindow.getComputedStyle(cell).textAlign==="center") &&
@@ -4538,7 +4544,7 @@ function buildMailFixture() {
                 }));
                 const totals=[...doc.querySelectorAll(".owner-card,.grand-total-card,.total-row td,.pocket-row td,.card th,.card td,.report-grid th,.report-grid td,.summary-table th,.summary-table td")];
                 const aligned=i===3 || i===4 || (totals.length>0 && totals.every(el=>frame.contentWindow.getComputedStyle(el).textAlign==="center"));
-                checks.push([labels[i]+" mail fits "+width+"px",flushHeader&&fit&&centered&&fields&&columns&&fullWidth&&aligned&&compactGreeting]);
+                checks.push([labels[i]+" mail fits "+width+"px",flushHeader&&fit&&centered&&fields&&columns&&fullWidth&&aligned&&spacedGreeting]);
                 if(width<=390) {
                     const before=doc.body.textContent;
                     doc.querySelectorAll("style,link").forEach(node=>node.remove());

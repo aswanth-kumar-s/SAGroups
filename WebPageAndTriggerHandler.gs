@@ -1142,7 +1142,7 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
     }
   }
   const greeting = recipientName ? "Dear " + escapeHtml(recipientName) + "," : "Dear,";
-  const greetingParagraph = '<p style="margin:0 0 4px;font-weight:600;">' + greeting + '</p>';
+  const greetingParagraph = '<p style="margin:0;font-weight:600;">' + greeting + '</p>';
   const marker = "<!--APP_MAIL_GREETING-->Dear,";
   const existing = /(<p\b[^>]*>\s*|^\s*)(?:Dear|Hello|Hi|Good morning)\b(?:\s*<(?:strong|b)>[^<]*<\/(?:strong|b)>|[^<\n]*?)?,(?=\s*(?:<\/p>|<br\s*\/?>|$))/i;
   let bodyWithGreeting;
@@ -1160,10 +1160,11 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
     const styleGap = (tag, rule) => /\sstyle\s*=\s*["']/i.test(tag)
       ? tag.replace(/(\sstyle\s*=\s*)(["'])(.*?)\2/i, (_, attr, quote, css) => attr + quote + css + ";" + rule + quote)
       : tag.slice(0, -1) + ' style="' + rule + '">';
+    const remainder = bodyWithGreeting.slice(greetingAt + greeting.length);
     const before = bodyWithGreeting.slice(0, greetingAt).replace(/<p\b[^>]*>(?=\s*$)/i,
-      tag => styleGap(tag, "margin-bottom:4px!important;"));
-    const after = bodyWithGreeting.slice(greetingAt + greeting.length)
-      .replace(/^\s*(?:<br\s*\/?>\s*)+/i, "<br>")
+      tag => /^\s*<\/p>/i.test(remainder) ? styleGap(tag, "line-height:1.5!important;margin-bottom:1.5em!important;") : tag);
+    const after = remainder
+      .replace(/^\s*(?:<br\s*\/?>\s*)+/i, "<br><br>")
       .replace(/^(\s*<\/p>\s*)(?:<br\s*\/?>\s*)*(<(?:p|div|h[1-6]|table|ul|ol)\b[^>]*>)/i,
         (_, closing, tag) => closing + styleGap(tag, "margin-top:0!important;"));
     bodyWithGreeting = before + greeting + after;
@@ -1195,7 +1196,7 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
   const htmlBody = masked.replace(closingMarker, () => loginNote + changeNote + signature + footer);
   const plainChange = changeNote ? "Your sign-in email changed from " + emailChange.previous + " to " + emailChange.next + ". Use the new address to sign in.\n\n" : "";
   const plainBackup = mailMeta?.backupUrl ? mailMeta.backupUrl + "\n\n" : "";
-  const plainBody = (recipientName ? "Dear " + recipientName + "," : "Dear,") + "\n" + plainBackup + plainChange + (loginNote ? "Use " + loginEmail + " and your PIN to sign in.\n\n" : "") + closing + ",\nTeam SA Groups\n\n" + MAIL_CONTACT_NOTE;
+  const plainBody = (recipientName ? "Dear " + recipientName + "," : "Dear,") + "\n\n" + plainBackup + plainChange + (loginNote ? "Use " + loginEmail + " and your PIN to sign in.\n\n" : "") + closing + ",\nTeam SA Groups\n\n" + MAIL_CONTACT_NOTE;
   const attachments = attachment ? (Array.isArray(attachment) ? attachment : [attachment]) : [];
 
   const delivery = queueDelivery;
