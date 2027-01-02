@@ -958,7 +958,7 @@ backendServices.encodeMimePart = function encodeMimePart(value) {
   return Utilities.base64Encode(value).match(/.{1,76}/g)?.join("\r\n") || "";
 };
 
-backendServices.findMailThreadMessage = function findMailThreadMessage(subject, mail, sender, conversation, legacyConversation, providedMessages) {
+backendServices.findMailThreadMessage = function findMailThreadMessage(subject, mail, sender, conversation, legacyConversation) {
   const key = addresses => [...addresses].sort().join(",");
   const toKey = key(mail.to);
   const match = message => {
@@ -980,71 +980,78 @@ backendServices.findMailThreadMessage = function findMailThreadMessage(subject, 
       return null;
     }
   };
-  const recent = messages => {
-    for (const message of [...(messages || [])].reverse()) {
-      const found = match(message);
-      if (found) return found;
+  let latest = null;
+  let latestTime = -1;
+  const consider = (message, time) => {
+    const sentAt = Number(time) || 0;
+    if (sentAt <= latestTime) return;
+    const found = match(message);
+    if (found) {
+      latest = found;
+      latestTime = sentAt;
     }
-    return null;
   };
-  const cached = recent(providedMessages);
-  if (cached) return cached;
   const querySubject = subject.replace(/["\\]/g, " ").trim();
   if (!querySubject) return null;
   const query = 'in:sent to:"' + mail.to[0] + '" subject:"' + querySubject + '"';
   try {
-    for (const thread of GmailApp.search(query, 0, 20)) {
-      try {
-        const found = recent(thread.getMessages());
-        if (found) return found;
-      } catch (err) { continue; }
+    const pageSize = 20;
+    for (let start = 0; ; start += pageSize) {
+      const threads = GmailApp.search(query, start, pageSize);
+      for (const thread of threads) {
+        try {
+          if (latest && Number(thread.getLastMessageDate?.()) < latestTime) continue;
+          for (const message of [...thread.getMessages()].reverse()) {
+            consider(message, message.getDate?.());
+          }
+        } catch (err) { continue; }
+      }
+      if (threads.length < pageSize) break;
     }
   } catch (err) {
     console.warn("Sent thread search unavailable. Checking Gmail message headers.");
   }
+  if (latest) return latest;
   const api = Gmail.Users.Messages;
   if (!api.list || !api.get) return null;
   const terms = querySubject.match(/[a-z0-9]+/gi) || [];
   const q = 'in:sent to:"' + mail.to[0] + '" ' + terms.slice(0,6).map(term => "subject:" + term).join(" ");
-  const page = api.list("me",{q,maxResults:10});
   const checked = new Set();
-  for (const ref of page.messages || []) {
-    if (checked.has(ref.threadId)) continue;
+  let pageToken;
+  do {
+    let page;
     try {
-      const item = api.get("me",ref.id,{format:"metadata",metadataHeaders:[
-        "Subject","From","To","Cc","Bcc","X-App-Conversation","Message-ID","References"
-      ]});
-      const headers = new Map(item.payload.headers.map(h => [h.name.toLowerCase(),h.value]));
-      const getHeader = name => headers.get(name.toLowerCase()) || "";
-      const found = match({getHeader,getFrom:()=>getHeader("From"),getTo:()=>getHeader("To"),
-        getSubject:()=>getHeader("Subject"),getThread:()=>({getId:()=>item.threadId})});
-      if (found) return found;
-      if (ref.threadId && item.threadId && getHeader("Message-ID")) checked.add(ref.threadId);
-    } catch (err) { continue; }
-  }
-  return null;
+      page = api.list("me", { q, maxResults: 20, ...(pageToken ? { pageToken } : {}) });
+    } catch (err) {
+      console.warn("Gmail metadata search unavailable.");
+      break;
+    }
+    for (const ref of page.messages || []) {
+      if (checked.has(ref.id)) continue;
+      checked.add(ref.id);
+      try {
+        const item = api.get("me",ref.id,{format:"metadata",metadataHeaders:[
+          "Subject","From","To","Cc","Bcc","X-App-Conversation","Message-ID","References"
+        ]});
+        const headers = new Map(item.payload.headers.map(h => [h.name.toLowerCase(),h.value]));
+        const getHeader = name => headers.get(name.toLowerCase()) || "";
+        consider({getHeader,getFrom:()=>getHeader("From"),getTo:()=>getHeader("To"),
+          getSubject:()=>getHeader("Subject"),getThread:()=>({getId:()=>item.threadId})}, item.internalDate);
+      } catch (err) { continue; }
+    }
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return latest;
 };
 
-backendServices.sendGmailMessage = function sendGmailMessage(subject, mail, plainBody, htmlBody, attachments, previousMessages) {
-  const sender = executionCache.mailSender || (executionCache.mailSender = extractCleanEmail(
-    Session.getEffectiveUser()?.getEmail() || Gmail.Users.getProfile("me").emailAddress
-  ));
+backendServices.sendGmailMessage = function sendGmailMessage(subject, mail, plainBody, htmlBody, attachments) {
+  const sender = extractCleanEmail(Session.getEffectiveUser()?.getEmail() || Gmail.Users.getProfile("me").emailAddress);
   if (!backendServices.isValidMailbox(sender)) throw new Error("Missing Gmail sender");
   const conversation = computeSha256Hex(JSON.stringify([subject, [...mail.to].sort(), [...mail.cc].sort(), [...mail.bcc].sort(), mail.threadKey]));
   const legacyConversation = computeSha256Hex(JSON.stringify([subject, [...mail.to].sort(), mail.threadKey]));
-  const anchorKey = "gmail_anchor_" + computeSha256Hex(sender + "|" + conversation);
-  let anchorCache;
   let previous = null;
-  let candidates = previousMessages;
   try {
-    anchorCache = CacheService.getScriptCache();
-    const anchor = anchorCache.get(anchorKey);
-    if (anchor) candidates = [...(previousMessages || []), GmailApp.getMessageById(anchor)];
-  } catch (err) {
-    // A deleted message or unavailable cache can still be recovered through the sent-mail search.
-  }
-  try {
-    previous = backendServices.findMailThreadMessage(subject, mail, sender, conversation, legacyConversation, candidates);
+    previous = backendServices.findMailThreadMessage(subject, mail, sender, conversation, legacyConversation);
   } catch (err) {
     console.error("Could not look up the Gmail conversation");
   }
@@ -1086,9 +1093,6 @@ backendServices.sendGmailMessage = function sendGmailMessage(subject, mail, plai
   if (threadId) payload.threadId = threadId;
   const sent = Gmail.Users.Messages.send(payload, "me");
   if (!sent?.id) throw new Error("Gmail delivery unconfirmed.");
-  if (sent?.id) {
-    try { anchorCache?.put(anchorKey, sent.id, 21600); } catch (err) {}
-  }
 };
 
 backendServices.stripMailTimezoneLabel = function stripMailTimezoneLabel(value) {
@@ -1097,7 +1101,7 @@ backendServices.stripMailTimezoneLabel = function stripMailTimezoneLabel(value) 
 
 // Keep the legacy positional reply address for existing calls and queued mail.
 backendServices.sendMail = function sendMail(subject, emailAddress, body, attachment = null, ccEmail = null,
-    bccEmail = null, legacyReplyTo = null, mailMeta = null, previousMessages = null) {
+    bccEmail = null, legacyReplyTo = null, mailMeta = null) {
   uncertainDelivery = false;
   const recipients = backendServices.resolveMailRecipients(emailAddress, ccEmail, bccEmail, mailMeta);
   if (!qaOutbox) {
@@ -1216,7 +1220,7 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
       return true;
     }
     if (typeof Gmail !== "undefined" && Gmail.Users?.Messages) {
-      backendServices.sendGmailMessage(cleanSubject, mail, plainBody, htmlBody, attachments, previousMessages);
+      backendServices.sendGmailMessage(cleanSubject, mail, plainBody, htmlBody, attachments);
     } else {
       console.warn("Advanced Gmail service is unavailable. MailApp cannot set conversation headers.");
       const options = { name: APP_MAIL_SENDER_NAME, htmlBody };
@@ -1243,9 +1247,9 @@ backendServices.sendMail = function sendMail(subject, emailAddress, body, attach
   }
 };
 
-// The prior message is only a thread candidate. Every delivery uses freshly resolved headers.
+// Keep the legacy argument order while resolving the conversation from Sent.
 backendServices.replyMail = function replyMail(subject, emails, emailAddress, body, attachment = null, ccEmail = null, bccEmail = null, mailMeta = null) {
-  return backendServices.sendMail(subject, emailAddress, body, attachment, ccEmail, bccEmail, null, mailMeta, emails);
+  return backendServices.sendMail(subject, emailAddress, body, attachment, ccEmail, bccEmail, null, mailMeta);
 };
 
 /**

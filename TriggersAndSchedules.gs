@@ -2785,34 +2785,26 @@ backendServices.sendDailyTaskReminders = function sendDailyTaskReminders(allowed
 
       const emailSubject = "Daily Plan My Day Briefing";
       const emailBody = `
-        <div style="font-family: Plus Jakarta Sans, Segoe UI, system-ui, sans-serif; width:100%; margin: 0 auto; color: #334155; line-height: 1.5;">
-          <div style="background: linear-gradient(135deg, #312e81 0%, #603884 50%, #7953a5 100%); padding: 24px; border-radius: 8px 8px 0 0; color: #ffffff; text-align: center;">
-            <h2 style="margin: 0; font-size: 20px; font-weight: 700;">Daily Plan My Day Briefing</h2>
-            <p style="margin: 6px 0 0; font-size: 13px; opacity: 0.9;">${escapeHtml(getDynamicAppTitle())}</p>
-          </div>
-          <div style="padding: 16px 4px; background: #ffffff; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 8px 8px;">
-            <p style="font-size: 14px; margin-top: 0;">Good morning,</p>
-            <p style="font-size: 14px;text-align:center;">Here is your summary of active tasks pending in the system as of today (<b>${todayStr}</b>):</p>
-            <div style="width: 100%; max-width: 100%; margin: 16px 0;">
-            <table class="summary-table" border="1" bordercolor="#cbd5e1" width="100%" style="table-layout:fixed;word-break:break-word;text-align:center;width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid #e2e8f0;">
-              <thead>
-                <tr bgcolor="#f8fafc" style="background-color: #f8fafc; text-align: center; border-bottom: 2px solid #e2e8f0;">
-                  <th style="padding: 10px 12px; width: 26%;">Priority</th>
-                  <th style="padding: 10px 12px;">Task Description</th>
-                  <th style="padding: 10px 12px; width: 31%; text-align: center;">Due Date</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${taskRowsHtml}
-              </tbody>
-            </table>
-            </div>
-            <div style="text-align: center; margin: 24px 0 12px;">
-              <a href="${escapeHtml(portalUrl)}" style="background-color: #7953a5; color: #ffffff; padding: 10px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block; font-size: 13.5px;">Open Plan My Day</a>
-            </div>
-            <p style="font-size: 12px; color: #94a3b8; text-align: center; margin-top: 20px;">This automated daily notification keeps your tasks on schedule.</p>
-          </div>
+        <p style="font-size: 14px; margin-top: 0;">Good morning,</p>
+        <p style="font-size: 14px;text-align:center;">Here is your summary of active tasks pending in the system as of today (<b>${todayStr}</b>):</p>
+        <div style="width: 100%; max-width: 100%; margin: 16px 0;">
+        <table class="summary-table" border="1" bordercolor="#cbd5e1" width="100%" style="table-layout:fixed;word-break:break-word;text-align:center;width: 100%; border-collapse: collapse; font-size: 13px; border: 1px solid #e2e8f0;">
+          <thead>
+            <tr bgcolor="#f8fafc" style="background-color: #f8fafc; text-align: center; border-bottom: 2px solid #e2e8f0;">
+              <th style="padding: 10px 12px; width: 26%;">Priority</th>
+              <th style="padding: 10px 12px;">Task Description</th>
+              <th style="padding: 10px 12px; width: 31%; text-align: center;">Due Date</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${taskRowsHtml}
+          </tbody>
+        </table>
         </div>
+        <div style="text-align: center; margin: 24px 0 12px;">
+          <a href="${escapeHtml(portalUrl)}" style="background-color: #7953a5; color: #ffffff; padding: 10px 24px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block; font-size: 13.5px;">Open Plan My Day</a>
+        </div>
+        <p style="font-size: 12px; color: #94a3b8; text-align: center; margin-top: 20px;">This automated daily notification keeps your tasks on schedule.</p>
       `;
 
       const hasDueTodayOrOverdue = tasks.some((t) => t.isDueToday || t.isOverdue);
