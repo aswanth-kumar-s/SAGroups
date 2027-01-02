@@ -449,31 +449,66 @@ run("a valid PIN reset is blocked after deactivation and confirmation uses the r
     assert.deepEqual(server.emails.map(email => email[1]), ["PIN Reset", "PIN Reset"]);
 });
 
-run("PIN reset resend uses the cached Gmail anchor before sent-mail search", () => {
+run("PIN reset searches live Sent mail on every send without using a cached ID", () => {
     const { context, users } = makeServer();
     users.push(["Test User", "test@example.test", "", "Active", "User", "uuid", "1234"]);
     const sent = [];
-    let searches = 0;
+    let searches = 0, byId=0;
     context.GmailApp = {
-        search: () => { searches++; return []; },
-        getMessageById: id => {
-            assert.equal(id, "first-reset");
-            return {
-                getSubject: () => "PIN Reset", getTo: () => "test@example.test", getFrom: () => "app@example.test",
-                getHeader: name => name === "Message-ID" ? "<first-reset@app.example.test>" : "",
-                getThread: () => ({ getId: () => "reset-thread" })
-            };
-        }
+        search: () => ++searches===1 ? [] : [{getMessages:()=>[{
+            getSubject: () => "PIN Reset", getTo: () => "test@example.test", getFrom: () => "app@example.test",
+            getHeader: name => name === "Message-ID" ? "<first-reset@app.example.test>" : "",
+            getThread: () => ({ getId: () => "reset-thread" }), getDate:()=>new Date(1000)
+        }]}],
+        getMessageById:()=>{byId++;throw Error("Unexpected cached ID read");}
     };
-    context.Gmail = { Users: { Messages: { send: payload => {
-        sent.push(payload);
-        return { id: sent.length === 1 ? "first-reset" : "second-reset" };
-    } } } };
+    context.Gmail = { Users: { Messages: { send: payload => ({id:String(sent.push(payload))}) } } };
     assert.match(context.handleForgotPIN("test@example.test"), /^Success/);
     assert.match(context.handleForgotPIN("test@example.test"), /^Success/);
-    assert.equal(searches, 1);
+    assert.equal(searches, 2);
+    assert.equal(byId,0);
+    assert.equal(sent.length,2);
     assert.equal(sent[0].threadId, undefined);
     assert.equal(sent[1].threadId, "reset-thread");
+    assert(!backend.includes("gmail_anchor_"));
+});
+
+run("latest sent message wins across conversations and pages even when a caller passes a stale message",()=>{
+    const {context:c}=makeServer(), sent=[], starts=[];
+    const address="member@example.test", subject="Report";
+    const message=(id,time,to=address)=>({
+        getFrom:()=>"app@example.test",getTo:()=>to,getSubject:()=>subject,getDate:()=>new Date(time),
+        getHeader:k=>k==="Message-ID"?"<"+id+"@example.test>":"",getThread:()=>({getId:()=>id})
+    });
+    const thread=(...messages)=>({getMessages:()=>messages});
+    c.GmailApp={search:(q,start,size)=>{
+        starts.push(start);
+        return start ? [thread(message("latest",600),message("earlier",500))] :
+            Array.from({length:size},(_,i)=>thread(message("prior"+i,100+i),message("wrong",900,"other@example.test")));
+    }};
+    c.Gmail={Users:{Messages:{send:payload=>({id:String(sent.push(payload))})}}};
+    assert(c.backendServices.replyMail(subject,[message("stale",1000)],address,"Update"));
+    assert.deepEqual(starts,[0,20]);
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].threadId,"latest");
+    assert(Buffer.from(sent[0].raw,"base64").toString().includes("In-Reply-To: <latest@example.test>"));
+});
+
+run("metadata recovery examines later pages and messages within the same thread before sending once",()=>{
+    const {context:c}=makeServer(), sent=[];
+    c.GmailApp={search:()=>{throw Error("search unavailable")}};
+    c.Gmail={Users:{Messages:{
+        list:(_,opts)=>opts.pageToken ? {messages:[{id:"new",threadId:"shared"}]} :
+            {messages:[{id:"old",threadId:"other"},{id:"mismatch",threadId:"shared"}],nextPageToken:"more"},
+        get:(_,id)=>({threadId:id==="old"?"other":"shared",internalDate:id==="old"?"100":"300",
+            payload:{headers:Object.entries({Subject:"Report",To:"member@example.test",From:"app@example.test",
+                Cc:id==="mismatch"?"other@example.test":"","Message-ID":"<"+id+"@example.test>"}).map(([name,value])=>({name,value}))}}),
+        send:payload=>({id:String(sent.push(payload))})
+    }}};
+    assert(c.backendServices.sendMail("Report","member@example.test","Update"));
+    assert.equal(sent.length,1);
+    assert.equal(sent[0].threadId,"shared");
+    assert(Buffer.from(sent[0].raw,"base64").toString().includes("In-Reply-To: <new@example.test>"));
 });
 
 run("an manager PIN reset clears the active user's PIN date and uses the common subject", () => {
@@ -1180,7 +1215,7 @@ run("a system review task writes its task row without a calendar attachment", ()
 run("Gmail thread reuse checks the full audience and sets the current headers", () => {
     const { context } = makeServer();
     const payloads = [];
-    context.GmailApp = { search: () => [] };
+    context.GmailApp = { search: () => [{getMessages:()=>[message]}] };
     context.Gmail = { Users: { Messages: { send: payload => ({id:String(payloads.push(payload))}) } } };
     const message = {
         getSubject: () => "Finance Report",
@@ -1209,7 +1244,39 @@ run("Gmail thread reuse checks the full audience and sets the current headers", 
     assert(!/^(?:Cc|Bcc|In-Reply-To):/im.test(fresh));
 });
 
-run("daily briefings resume the matching Gmail thread after the cache expires", () => {
+run("uncertain Gmail delivery after a failed search never falls through to a second send",()=>{
+    const {context:c,emails,properties,triggers}=makeServer();
+    let attempts=0;
+    c.GmailApp={search:()=>{throw Error("Sent unavailable")}};
+    c.Gmail={Users:{Messages:{
+        list:()=>{throw Error("metadata unavailable")},get:()=>{},
+        send:()=>{attempts++;throw Error("Delivery interrupted")}
+    }}};
+    assert(c.backendServices.sendMailAsync("Report","member@example.test","Update"));
+    c.flushAsyncNotificationQueue({triggerUid:triggers[0].getUniqueId(),authMode:clockAuth});
+    assert.equal(attempts,1);
+    assert.equal(emails.length,0);
+    assert([...properties.entries()].some(([key,value])=>key.endsWith("_mail") && value.includes("pending")));
+    assert(![...properties.keys()].some(key=>key.endsWith("_retry")));
+});
+
+run("daily briefing renders one shared header and one task table",()=>{
+    const { context:c, users, emails, wrapModernEmail, createSystemTask }=makeServer();
+    c.wrapModernEmailTemplate=wrapModernEmail;
+    c.getDynamicAppVersion=()=>"Test";
+    users.push(["Recipient","recipient@example.test","","Active","User"]);
+    assert(createSystemTask("recipient@example.test","Review quote","2025-11-11","System",null,false));
+    assert.match(c.backendServices.sendDailyTaskReminders(),/1 assignee/);
+    assert.equal(emails.length,1);
+    assert.equal(emails[0][1],"Daily Plan My Day Briefing");
+    const html=emails[0][3].htmlBody;
+    assert.equal((html.match(/class="email-title"/g)||[]).length,1);
+    assert(!/<h2\b[^>]*>Daily Plan My Day Briefing/i.test(html));
+    assert.equal((html.match(/class="summary-table"/g)||[]).length,1);
+    for(const part of ["Dear Recipient,","Review quote","OVERDUE","Open Plan My Day"]) assert(html.includes(part),part);
+});
+
+run("daily briefings use fresh Gmail results and reject a different audience", () => {
     const { context } = makeServer();
     const payloads = [];
     const subject = "Daily Plan My Day Briefing";

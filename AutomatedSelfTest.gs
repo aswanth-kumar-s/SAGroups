@@ -715,6 +715,18 @@ function runQaSuite7_EmailsAndThreadHeaders() {
         executionCache.appDetailsConfig = original;
       }
     });
+    ctx.recordTest("Daily briefing has one header and one task table", function () {
+      const address = "qa.member@example.com";
+      const before = ctx.sentEmails.length;
+      backendServices.appendSystemTasks([address], "Review the sample", "2026-01-01", "System", null);
+      backendServices.sendDailyTaskReminders(new Set([address]));
+      ctx.assertEqual(ctx.sentEmails.length, before + 1, "Expected one briefing");
+      const message = ctx.sentEmails[before];
+      ctx.assertEqual(message.subject, "Daily Plan My Day Briefing", "Briefing subject changed");
+      ctx.assertEqual((message.htmlBody.match(/class="email-title"/g) || []).length, 1, "Expected one app header");
+      ctx.assertTrue(!message.htmlBody.includes(">Daily Plan My Day Briefing</h2>"), "Duplicate briefing banner");
+      ctx.assertEqual((message.htmlBody.match(/class="summary-table"/g) || []).length, 1, "Expected one table");
+    });
     ctx.recordTest("Direct and queued messages stay inside the QA outbox", function () {
       const address = "qa.member@example.com";
       const before = ctx.sentEmails.length;

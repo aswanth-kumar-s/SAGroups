@@ -21,7 +21,7 @@ A role-based Google Apps Script Web Application and Google Sheets backend for ma
 | `EstimatedChitAmountMail.html` | HTML email template for monthly estimated chit payable notifications |
 | `OwnerMonthlyReportMail.html` | HTML email template for owner monthly finance & interest reports |
 | `UserDataPurgeArchiveMail.html` | HTML email template for user data purge/archive summaries |
-| `regression-tests.cjs` | Local Node.js regression suite (142 simulated checks and 304 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
+| `regression-tests.cjs` | Local Node.js regression suite (146 simulated checks and 304 Chrome checks covering syntax, auth, RBAC, finance, triggers, emails, and edge cases) |
 | `SA Groups Architecture v2.0.docx` | End-to-end V2.0 Architecture Document |
 | `SA Groups QA Testing Report v2.0.docx` | End-to-end V2.0 QA Testing & Validation Report |
 
@@ -152,7 +152,7 @@ Monthly reports retain all 11 columns in one table per owner with shorter headin
 
 All notifications use the SA Groups display name with the existing sending mailbox. The display name is independent of the thread key. Email buttons use HTTPS links. Keep appProdUrl set to the intended HTTPS deployment in App Details. Verify the sending account and authentication on a newly received message if Gmail displays a warning.
 
-Enable the Advanced Gmail service for threading. The sender checks cached and sent messages, then tries Gmail header metadata if needed. Thread reuse requires a matching sender, subject, audience and conversation key. Changed recipients and missing matches start separate conversations. The MailApp fallback cannot set thread headers. QA uses simulated delivery.
+Enable the Advanced Gmail service for threading. Each live Gmail send searches Sent again and uses the newest matching outgoing message across result pages. If that search finds no match, the sender checks Gmail header metadata. It ignores old message IDs and caller-provided candidates. Queue receipts remain in place to prevent a retry after confirmed or uncertain delivery. The Daily Plan My Day Briefing uses only the shared header. Thread reuse requires a matching sender, subject, audience and conversation key. Changed recipients and missing matches start separate conversations. The MailApp fallback cannot set thread headers. QA uses simulated delivery.
 
 ## Manager changes and reports
 
